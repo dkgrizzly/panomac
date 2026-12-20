@@ -375,16 +375,20 @@ module panomac_soc #(
     wire       rbv_vid_blank;
     wire       vid_vblank_25;
 
+    reg [4:0]  us_div      = 5'd0;
+    reg [31:0] reg_time_us = 32'd0;
+
     reg [31:0] sys_rd_word;
     always @(*) begin
         case (cpu_addr[4:2])
             3'd0: sys_rd_word = sys_ctrl_word;
-            3'd1: sys_rd_word = 32'h504D_0004;
+            3'd1: sys_rd_word = 32'h504D_0005;
             3'd2: sys_rd_word = pmmu_cnt;
             3'd3: sys_rd_word = reg_sys_scratch;
             3'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             3'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
             3'd6: sys_rd_word = {24'd0, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
+            3'd7: sys_rd_word = reg_time_us;
             default: sys_rd_word = 32'd0;
         endcase
     end
@@ -416,10 +420,19 @@ module panomac_soc #(
             sys_rdata        <= 16'd0;
             mac_io_pending   <= 1'b0;
             berr_pending     <= 1'b0;
+            us_div           <= 5'd0;
+            reg_time_us      <= 32'd0;
         end else begin
             cache_flush_req  <= 1'b0;
             pram_mmio_we     <= 1'b0;
             pram_clear_dirty <= 1'b0;
+
+            if (us_div == 5'd24) begin
+                us_div      <= 5'd0;
+                reg_time_us <= reg_time_us + 32'd1;
+            end else begin
+                us_div <= us_div + 5'd1;
+            end
 
             // Snoop SetupMMU fp@(-24) = 0x01800000 - vram_sz (phys LPDDR 0x017F_FFCC..CF)
             if (!reg_boot_overlay && !reg_mmu_active && bus_active && sel_lpddr &&
@@ -745,7 +758,7 @@ module panomac_soc #(
     reg  [31:0] m_hrdata;
     wire        m_hready_in;
 
-    wire        m_is_pano = (m_haddr[31:16] == 16'hF001);
+    wire        m_is_pano = (m_haddr[31:16] == 16'hF001) || (m_haddr[23:12] == 12'hFF1);
     wire        gpio_hsel = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd1);
     wire        spi_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd2);
     wire        idt_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd3);

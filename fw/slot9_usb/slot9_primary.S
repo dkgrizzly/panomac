@@ -25,10 +25,10 @@ _start:
     move.l  #3, 0x40008(%a1)
     move.l  0x40004(%a1), %d1
 
-    /* Write and readback ISP1760 HC_SCRATCH (+0x030C) */
+    /* Write and readback ISP1760 HC_SCRATCH (+0x0308) */
     move.l  #0x504D3931, %d0        /* 'PM91' */
-    move.l  %d0, 0x030C(%a1)
-    move.l  0x030C(%a1), %d2
+    move.l  %d0, 0x0308(%a1)
+    move.l  0x0308(%a1), %d2
     cmp.l   %d0, %d2
     beq.s   3f
     move.l  #0xBAD90001, (%a2)

@@ -1,0 +1,214 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Shared state structures and Mac/MMU register helpers for Slot $9 .PanoUSB9 */
+
+#ifndef USB9_STATE_H
+#define USB9_STATE_H
+
+#include <stdint.h>
+
+#define USB_SPEED_FULL 0u
+#define USB_SPEED_LOW  1u
+#define USB_SPEED_HIGH 2u
+
+#define USB_MAX_DEVS      8u
+#define USB_MAX_HID_EPS   4u
+#define USB9_MAX_HID_CTXS 8u
+
+#define HID_MAX_REPORTS     8u
+#define HID_MAX_BUTTONS     8u
+#define HID_MAX_KEY_ARRAY   6u
+#define HID_MAX_ACTIVE_KEYS 8u
+
+#define HID_CAP_KEYBOARD      (1u << 0)
+#define HID_CAP_MOUSE_REL     (1u << 1)
+#define HID_CAP_TABLET_ABS    (1u << 2)
+#define HID_CAP_BOOT_FALLBACK (1u << 3)
+
+typedef struct {
+    uint8_t  iface;
+    uint8_t  subclass;
+    uint8_t  proto;
+    uint8_t  ep_in;
+    uint8_t  interval;
+    uint8_t  dt_in;
+    uint16_t mps_in;
+    uint16_t rdesc_len;
+} usb_hid_ep_t;
+
+typedef struct {
+    uint8_t      addr;
+    uint8_t      speed;
+    uint8_t      parent_addr;
+    uint8_t      parent_port;
+    uint8_t      tt_hub;
+    uint8_t      tt_port;
+    uint8_t      is_hub;
+    uint8_t      hub_ports;
+    uint8_t      ep0_mps;
+    uint16_t     vid;
+    uint16_t     pid;
+
+    /* Mass Storage BOT interface (used in M6) */
+    uint8_t      has_msc;
+    uint8_t      msc_iface;
+    uint8_t      msc_ep_in;
+    uint8_t      msc_ep_out;
+    uint16_t     msc_mps_in;
+    uint16_t     msc_mps_out;
+    uint8_t      msc_dt_in;
+    uint8_t      msc_dt_out;
+
+    /* HID interfaces */
+    uint8_t      has_hid;
+    uint8_t      hid_ep_count;
+    usb_hid_ep_t hid_eps[USB_MAX_HID_EPS];
+} usb_device_t;
+
+typedef struct {
+    uint32_t     chip_id;
+    uint8_t      dcm_locked;
+    uint8_t      root_connected;
+    uint8_t      root_enabled;
+    uint8_t      root_speed;
+    uint32_t     portsc1;
+    uint8_t      dev_count;
+    int8_t       msc_idx;
+    int8_t       hid_idx;
+    uint32_t     last_dw3;
+    uint32_t     int_active_mask;
+    uint32_t     int_done_latch;
+    usb_device_t devs[USB_MAX_DEVS];
+} usb_bus_state_t;
+
+typedef struct {
+    uint8_t  present;
+    uint16_t bit_offset;
+    uint8_t  bit_size;
+    uint8_t  is_signed;
+    int32_t  logical_min;
+    int32_t  logical_max;
+} hid_field_t;
+
+typedef struct {
+    uint8_t     report_id;
+    uint8_t     kinds;
+    uint16_t    total_bits;
+
+    uint8_t     has_mod_bits;
+    uint16_t    mod_bit_offset;
+    uint8_t     key_array_count;
+    uint16_t    key_array_bit_offset;
+    uint8_t     nkro_present;
+    uint8_t     nkro_usage_min;
+    uint16_t    nkro_bit_offset;
+    uint16_t    nkro_bit_count;
+
+    uint8_t     button_count;
+    uint16_t    button_bit_offset[HID_MAX_BUTTONS];
+    hid_field_t rel_x;
+    hid_field_t rel_y;
+    hid_field_t abs_x;
+    hid_field_t abs_y;
+    hid_field_t wheel_v;
+    hid_field_t tip_switch;
+} hid_input_report_t;
+
+typedef struct {
+    uint8_t            valid;
+    uint8_t            is_boot;
+    uint8_t            has_report_ids;
+    uint8_t            cap_flags;
+    uint8_t            report_count;
+    hid_input_report_t reports[HID_MAX_REPORTS];
+
+    uint8_t            has_led_out;
+    uint8_t            led_report_id;
+    uint16_t           led_out_bits;
+    uint16_t           led_bit_offset[5];
+} hid_device_caps_t;
+
+typedef struct {
+    hid_device_caps_t caps;
+    uint8_t           active_mods;
+    uint8_t           active_key_count;
+    uint8_t           active_keys[HID_MAX_ACTIVE_KEYS];
+    uint8_t           last_buttons;
+    uint16_t          screen_w;
+    uint16_t          screen_h;
+} hid_input_state_t;
+
+typedef struct {
+    uint8_t           active;
+    uint8_t           dev_idx;
+    uint8_t           ep_idx;
+    uint8_t           slot;
+    hid_input_state_t hid;
+} usb9_hid_ctx_t;
+
+struct usb9_state;
+
+typedef struct __attribute__((packed)) {
+    uint32_t           qLink;
+    int16_t            qType;
+    uint32_t           vblAddr;
+    int16_t            vblCount;
+    int16_t            vblPhase;
+    struct usb9_state *st;
+} usb9_vbl_task_t;
+
+typedef struct usb9_state {
+    uint32_t        magic;
+    uint8_t         open_ok;
+    uint8_t         usb_ready;
+    volatile uint8_t in_poll;
+    uint8_t         mouse_btn_down;
+    uint16_t        hotplug_div;
+    uint32_t        poll_count;
+    uint8_t         held_usage;
+    uint8_t         held_vk;
+    uint8_t         held_ascii;
+    uint8_t         held_valid;
+    uint32_t        next_repeat_tick;
+    usb9_vbl_task_t vbl;
+    usb_bus_state_t bus;
+    uint8_t         hid_ctx_count;
+    usb9_hid_ctx_t  hid_ctxs[USB9_MAX_HID_CTXS];
+    uint8_t         rx_buf[64];
+} usb9_state_t;
+
+static inline uint8_t usb9_mmu32(void)
+{
+    return (*(volatile uint8_t *)0x0CB2U) != 0U;
+}
+
+static inline uint32_t usb9_usb_base(void)
+{
+    return usb9_mmu32() ? 0xF9000000U : 0x00900000U;
+}
+
+static inline uint32_t usb9_sys_base(void)
+{
+    return usb9_mmu32() ? 0x50FF0000U : 0x00FF0000U;
+}
+
+static inline uint32_t usb9_gpio_base(void)
+{
+    return usb9_mmu32() ? 0x50FF1000U : 0x00FF1000U;
+}
+
+/* Host Controller API */
+int  usb_isp1760_init(usb9_state_t *st);
+int  usb_scan_bus(usb9_state_t *st);
+int  usb_poll_hotplug(usb9_state_t *st);
+int  usb_ctrl_xfer(usb9_state_t *st, const usb_device_t *dev,
+                   uint8_t bmRequestType, uint8_t bRequest,
+                   uint16_t wValue, uint16_t wIndex,
+                   void *data, uint16_t wLength);
+int  usb_bulk_xfer(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint8_t dir_in,
+                   uint16_t mps, uint8_t *dt_io, void *data, uint32_t len);
+int  usb_int_in_arm_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uint8_t slot);
+int  usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
+                          void *buf, uint16_t max_len);
+void usb_int_in_clear_slots(usb9_state_t *st);
+
+#endif /* USB9_STATE_H */

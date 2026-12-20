@@ -89,6 +89,8 @@ module mac_mmu_addr (
             io_18 = io_lo[17:0];
             if (io_lo[23:12] == 12'hFF0) begin
                 sel_sys_regs = 1'b1;
+            end else if (io_lo[23:12] == 12'hFF1) begin
+                sel_gpio = 1'b1;
             end else if (io_18[17:13] == 5'b0_0000) begin
                 // $0_0000 - $0_1FFF within 256 KB block (e.g. $50F0_0000 & $50F4_0000): VIA1
                 sel_via1 = 1'b1;

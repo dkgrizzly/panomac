@@ -92,7 +92,7 @@ struct Isp1760Model {
         uint32_t val = 0;
         if (reg_off == 0x0300u) val = hc_hw_mode;
         else if (reg_off == 0x0304u) val = hc_chip_id;
-        else if (reg_off == 0x030Cu) val = hc_scratch;
+        else if (reg_off == 0x0308u) val = hc_scratch;
         else if (reg_off >= 0x0400u) val = sram[((reg_off - 0x0400u) >> 2) % sram.size()];
         return hi ? static_cast<uint16_t>(val >> 16) : static_cast<uint16_t>(val & 0xFFFFu);
     }
@@ -103,7 +103,7 @@ struct Isp1760Model {
         bool hi = (byte_off & 2u) != 0u;
         uint32_t *dst = nullptr;
         if (reg_off == 0x0300u) dst = &hc_hw_mode;
-        else if (reg_off == 0x030Cu) dst = &hc_scratch;
+        else if (reg_off == 0x0308u) dst = &hc_scratch;
         else if (reg_off >= 0x0400u) dst = &sram[((reg_off - 0x0400u) >> 2) % sram.size()];
         if (dst) {
             if (hi) *dst = (*dst & 0x0000FFFFu) | (static_cast<uint32_t>(d) << 16);
