@@ -32,14 +32,17 @@ PANOMAC_M1_VERILOG := \
 	rtl/mac/mac_rtc_pram.v \
 	rtl/mac/mac_rbv.v \
 	rtl/mac/mac_io_stubs.v \
+	rtl/video/dp_bram_512x32.v \
+	rtl/video/mac_rbv_video.v \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
 	rtl/mem/spi_master.v \
 	rtl/audio/idt_i2c_ctrl.v
 
 .PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
-        tg68k-verilog boot-rom test-m1-unit test-m2-unit test-m1-verilator test-m2-verilator \
-        panomac-m1-xst-check panomac-m2-xst-check clean
+        tg68k-verilog boot-rom test-m1-unit test-m2-unit test-m3-unit \
+        test-m1-verilator test-m2-verilator test-m3-verilator \
+        panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -47,14 +50,16 @@ help:
 	@echo "  make test-smoke         - Run Icarus Verilog smoke testbench"
 	@echo "  make test-m1-unit       - Run M1 Icarus unit tests (L1 cache, MMU, PMMU stub)"
 	@echo "  make test-m2-unit       - Run M2 Icarus unit tests (VIA1, RTC/PRAM, RBV, SCC)"
+	@echo "  make test-m3-unit       - Run M3 Icarus unit tests (RBV video, Ariel CLUT, 1/4/8bpp)"
 	@echo "  make test-m1-verilator  - Run M1 full-SoC Verilator test with 68k boot stub"
 	@echo "  make test-m2-verilator  - Run M2 unpatched Mac IIci ROM boot in Verilator"
+	@echo "  make test-m3-verilator  - Capture M3 640x480 & 512x384@1024x768 frames in Verilator"
 	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
 	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
 	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
 	@echo "  make tg68k-xst-check    - Verify TG68K.C 68020 synthesis via ISE XST"
-	@echo "  make panomac-m1-xst-check - Verify M1/M2 SoC synthesis + BRAM count via ISE XST"
-	@echo "  make panomac-m2-xst-check - Alias for panomac-m1-xst-check"
+	@echo "  make panomac-m3-xst-check - Verify M3 SoC synthesis + BRAM count via ISE XST"
+	@echo "  make panomac-m3-par-check - Run ISE XST->MAP->PAR->TRCE timing closure for M3"
 	@echo "  make clean              - Remove build artifacts"
 
 $(BUILD_DIR):
@@ -184,6 +189,39 @@ panomac-m1-xst-check: boot-rom
 	@grep -E "ERROR|Number of Slices|Number of Slice Flip Flops|Number of 4 input LUTs|Number of RAMB16s|Number of MULT18X18SIOs|Maximum Frequency" $(BUILD_DIR)/panomac_m1.syr || true
 
 panomac-m2-xst-check: panomac-m1-xst-check
+
+test-m3-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_rbv_video.vvp \
+		rtl/video/dp_bram_512x32.v rtl/video/mac_rbv_video.v sim/tb/tb_mac_rbv_video.v
+	$(VVP) $(BUILD_DIR)/tb_mac_rbv_video.vvp
+
+$(BUILD_DIR)/mac_iici_flash_512.bin: $(BUILD_DIR) $(MAC_ROM) tools/mk_sim_flash.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --mon-sense 2 -o $@
+
+test-m3-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash.bin $(BUILD_DIR)/mac_iici_flash_512.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m3.cpp
+	@mkdir -p $(BUILD_DIR)/obj_m3
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_m3 \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_m3.cpp
+	$(BUILD_DIR)/obj_m3/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash.bin 640 $(BUILD_DIR)/m3_640x480.ppm
+	$(BUILD_DIR)/obj_m3/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_512.bin 512 $(BUILD_DIR)/m3_1024x768.ppm
+
+panomac-m3-xst-check: panomac-m1-xst-check
+
+panomac-m3-par-check: panomac-m3-xst-check constraints/panomac_m3.ucf
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	ngdbuild -p $(G1_PART) -uc ../constraints/panomac_m3.ucf panomac_m1.ngc panomac_m3.ngd && \
+	map -p $(G1_PART) -pr b -w -o panomac_m3_map.ncd panomac_m3.ngd panomac_m3.pcf && \
+	par -w panomac_m3_map.ncd panomac_m3.ncd panomac_m3.pcf && \
+	trce -v 3 -s 5 -n 5 -fastpaths panomac_m3.ncd panomac_m3.pcf -o panomac_m3.twr
+	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/panomac_m3.twr | head -n 10 || true
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

@@ -15,6 +15,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_SCRATCH   (*(volatile uint32_t *)0xF001000CU)
 #define SYS_PRAM_ADDR (*(volatile uint32_t *)0xF0010010U)
 #define SYS_PRAM_DATA (*(volatile uint32_t *)0xF0010014U)
+#define SYS_VIDEO     (*(volatile uint32_t *)0xF0010018U)
 
 #define GPIO_OUT      (*(volatile uint32_t *)0xF0011000U)
 #define GPIO_IN       (*(volatile uint32_t *)0xF0011004U)
@@ -47,11 +48,16 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define PMRM_MAGIC     0x504D524DU
 #define PRAM_MAGIC     0x5052414DU
+#define PTCF_MAGIC     0x50544346U
 #define WLSC_MAGIC     0x574C5343U
 #define BANKB_WLSC     (*(volatile uint32_t *)0x047FFFE0U)
 #define FLASH_ROM_OFF  0x00090000U
+#define FLASH_PTCF_OFF 0x000FA000U
 #define FLASH_PRAM_OFF 0x000FB000U
 #define MAX_ROM_BYTES  0x00080000U
+
+#define IDT_WORD_640X480  0x347CE0U
+#define IDT_WORD_1024X768 0x311C96U
 
 static void uart_putc(char c)
 {
@@ -112,8 +118,7 @@ static uint32_t calibrate_lpddr(void)
     tap = (first_pass < 8U) ? ((first_pass + last_pass) >> 1) : 4U;
     set_rd_tap(tap);
     SYS_CTRL |= SYS_CACHE_EN;
-    if ((GPIO_IN & 1U) == 0U)
-        BANKB_WLSC = WLSC_MAGIC;
+    BANKB_WLSC = WLSC_MAGIC;
 
     cache_flush_sync();
     return tap;
@@ -151,6 +156,8 @@ static void fail_halt(const char *msg)
 void boot_main(void)
 {
     uint32_t hdr[4];
+    uint32_t ptcf[2];
+    uint32_t sense = 6U;
     uint32_t tap;
     uint32_t raw_len, lz4_len, expect_sum;
     uint32_t sum = 0U;
@@ -168,8 +175,18 @@ void boot_main(void)
     uart_putc((char)('0' + (int)tap));
     uart_puts("\r\n");
 
-    /* Program default ICS307M clock word (25.175 MHz preset word) */
-    IDT_WORD = 0x3243CAU;
+    /* Read PTCF monitor-sense config at 0x0FA000 (default 6=640x480, 2=512x384 doubled) */
+    spi_read_flash(FLASH_PTCF_OFF, ptcf, 8U);
+    if (ptcf[0] == PTCF_MAGIC) {
+        uint32_t cfg_sense = ptcf[1] & 7U;
+        if (cfg_sense == 2U || cfg_sense == 6U)
+            sense = cfg_sense;
+    }
+    if (GPIO_IN & 1U)
+        sense = (sense == 2U) ? 6U : 2U;
+
+    /* Program ICS307M pixel clock before ROM unpack so VCO settles cleanly */
+    IDT_WORD = (sense == 2U) ? IDT_WORD_1024X768 : IDT_WORD_640X480;
 
     /* Read 16-byte PMRM header from SPI flash offset 0x09_0000 */
     spi_read_flash(FLASH_ROM_OFF, hdr, 16U);
@@ -209,8 +226,8 @@ void boot_main(void)
         }
     }
 
-    if ((GPIO_IN & 1U) == 0U)
-        BANKB_WLSC = WLSC_MAGIC;
+    BANKB_WLSC = WLSC_MAGIC;
+    SYS_VIDEO = (1U << 3) | (sense & 7U);
 
     cache_flush_sync();
     uart_puts("ROM OK\r\n");

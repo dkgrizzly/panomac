@@ -9,6 +9,7 @@ module panomac_sim_top #(
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
+    input  wire        pix_clk,
 
     input  wire        lpddr_init_done,
     output wire [2:0]  lpddr_rd_tap,
@@ -41,13 +42,22 @@ module panomac_sim_top #(
     output wire        idt_data,
     output wire        idt_strobe,
 
+    output wire [7:0]  vga_r,
+    output wire [7:0]  vga_g,
+    output wire [7:0]  vga_b,
+    output wire        vga_hsync,
+    output wire        vga_vsync,
+    output wire        vga_blank_n,
+
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
     output wire [31:0] dbg_cpu_addr,
     output wire        dbg_cpu_fetch,
     output wire        dbg_berr,
     output wire        dbg_via1_irq,
-    output wire        dbg_rbv_irq
+    output wire        dbg_rbv_irq,
+    output wire        dbg_vid_dma_req,
+    output wire        dbg_vid_odd_line
 );
 
     wire audio_scl_unused, audio_sda_unused;
@@ -59,6 +69,7 @@ module panomac_sim_top #(
     ) u_soc (
         .clk_25            (clk_25),
         .rst_n             (rst_n),
+        .pix_clk           (pix_clk),
         .lpddr_init_done   (lpddr_init_done),
         .lpddr_rd_tap      (lpddr_rd_tap),
         .mem_req           (mem_req),
@@ -92,13 +103,21 @@ module panomac_sim_top #(
         .sim_audio_scl_oe_n(sim_scl_oe_n),
         .sim_audio_sda_i   (1'b1),
         .sim_audio_sda_oe_n(sim_sda_oe_n),
+        .vga_r             (vga_r),
+        .vga_g             (vga_g),
+        .vga_b             (vga_b),
+        .vga_hsync         (vga_hsync),
+        .vga_vsync         (vga_vsync),
+        .vga_blank_n       (vga_blank_n),
         .dbg_sys_scratch   (dbg_sys_scratch),
         .dbg_pmmu_cnt      (dbg_pmmu_cnt),
         .dbg_cpu_addr      (dbg_cpu_addr),
         .dbg_cpu_fetch     (dbg_cpu_fetch),
         .dbg_berr          (dbg_berr),
         .dbg_via1_irq      (dbg_via1_irq),
-        .dbg_rbv_irq       (dbg_rbv_irq)
+        .dbg_rbv_irq       (dbg_rbv_irq),
+        .dbg_vid_dma_req   (dbg_vid_dma_req),
+        .dbg_vid_odd_line  (dbg_vid_odd_line)
     );
 
 endmodule

@@ -11,9 +11,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pack_fw import lz4_compress_block  # noqa: E402
 
 PMRM_MAGIC = 0x504D524D  # "PMRM"
+PTCF_MAGIC = 0x50544346  # "PTCF"
 ROM_OFFSET = 0x090000
+PTCF_OFFSET = 0x0FA000
 FLASH_SIZE = 1024 * 1024
-MAX_REGION = 0x0FA000 - ROM_OFFSET
+MAX_REGION = PTCF_OFFSET - ROM_OFFSET
 
 
 def word_sum_be(data: bytes) -> int:
@@ -28,6 +30,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Pack ROM payload into 1 MB SPI flash image.")
     ap.add_argument("input", help="Input raw ROM binary")
     ap.add_argument("-o", "--output", required=True, help="Output 1 MB SPI flash binary")
+    ap.add_argument("--mon-sense", type=int, choices=[2, 6], default=None,
+                    help="Optional Apple monitor sense (2=512x384@1024x768, 6=640x480) written to PTCF at 0x0FA000")
     args = ap.parse_args()
 
     with open(args.input, "rb") as fh:
@@ -51,6 +55,9 @@ def main() -> int:
     image = bytearray(b"\xFF" * FLASH_SIZE)
     image[ROM_OFFSET : ROM_OFFSET + len(hdr)] = hdr
     image[ROM_OFFSET + len(hdr) : ROM_OFFSET + total_payload] = comp
+    if args.mon_sense is not None:
+        ptcf = struct.pack(">II", PTCF_MAGIC, args.mon_sense)
+        image[PTCF_OFFSET : PTCF_OFFSET + len(ptcf)] = ptcf
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "wb") as fh:

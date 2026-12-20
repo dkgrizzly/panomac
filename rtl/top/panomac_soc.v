@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac SoC Core (M2)
+// PanoMac SoC Core (M3)
 // Integrates TG68K.C (68020 mode), 24/32-bit MMU + BERR decoder, 68030 PMMU
 // opcode stub, 16 KB L1 cache, 4 KB Boot ROM BRAM, 2 KB Boot SRAM, SYS_CTRL,
-// AHB-Lite peripherals, 6522 VIA1, RBV/VIA2, 256 B RTC/PRAM, and I/O stubs.
+// AHB-Lite peripherals, 6522 VIA1, RBV/VIA2, RBV Slot $0 Video + Ariel CLUT,
+// 256 B RTC/PRAM, and I/O stubs.
 
 `timescale 1ns / 1ps
 
@@ -12,6 +13,7 @@ module panomac_soc #(
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
+    input  wire        pix_clk,
 
     // lpddr_ctrl Memory Interface (clk_25 domain)
     input  wire        lpddr_init_done,
@@ -56,6 +58,14 @@ module panomac_soc #(
     output wire        sim_audio_sda_oe_n,
 `endif
 
+    // TI THS8135 / VESA Video Outputs (pix_clk domain)
+    output wire [7:0]  vga_r,
+    output wire [7:0]  vga_g,
+    output wire [7:0]  vga_b,
+    output wire        vga_hsync,
+    output wire        vga_vsync,
+    output wire        vga_blank_n,
+
     // Status / Simulation Observability
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
@@ -63,7 +73,9 @@ module panomac_soc #(
     output wire        dbg_cpu_fetch,
     output wire        dbg_berr,
     output wire        dbg_via1_irq,
-    output wire        dbg_rbv_irq
+    output wire        dbg_rbv_irq,
+    output wire        dbg_vid_dma_req,
+    output wire        dbg_vid_odd_line
 );
 
     // -------------------------------------------------------------------------
@@ -84,6 +96,8 @@ module panomac_soc #(
     reg [2:0]  reg_rd_tap       = 3'd4;
     reg        cache_flush_req  = 1'b0;
     reg [31:0] reg_sys_scratch  = 32'd0;
+    reg [2:0]  reg_mon_sense    = 3'b110; // Default 13" RGB 640x480
+    reg        reg_vid_en       = 1'b0;   // Enabled by boot stub before Mac ROM entry
 
     // PRAM MMIO seed/readback control ($F001_0010 ADDR, $F001_0014 DATA)
     reg [7:0]  reg_pram_addr    = 8'd0;
@@ -195,6 +209,7 @@ module panomac_soc #(
     wire        sel_idt;
     wire        sel_via1;
     wire        sel_rbv;
+    wire        sel_ariel;
     wire        sel_io_stubs;
     wire        sel_mac_io;
     wire        sel_berr;
@@ -219,6 +234,7 @@ module panomac_soc #(
         .sel_idt      (sel_idt),
         .sel_via1     (sel_via1),
         .sel_rbv      (sel_rbv),
+        .sel_ariel    (sel_ariel),
         .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
         .sel_berr     (sel_berr),
@@ -329,15 +345,20 @@ module panomac_soc #(
         reg_boot_overlay
     };
 
+    wire [1:0] rbv_depth;
+    wire       rbv_vid_blank;
+    wire       vid_vblank_25;
+
     reg [31:0] sys_rd_word;
     always @(*) begin
         case (cpu_addr[4:2])
             3'd0: sys_rd_word = sys_ctrl_word;
-            3'd1: sys_rd_word = 32'h504D_0002;
+            3'd1: sys_rd_word = 32'h504D_0003;
             3'd2: sys_rd_word = pmmu_cnt;
             3'd3: sys_rd_word = reg_sys_scratch;
             3'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             3'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
+            3'd6: sys_rd_word = {24'd0, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
             default: sys_rd_word = 32'd0;
         endcase
     end
@@ -358,6 +379,8 @@ module panomac_soc #(
             reg_rd_tap       <= 3'd4;
             cache_flush_req  <= 1'b0;
             reg_sys_scratch  <= 32'd0;
+            reg_mon_sense    <= 3'b110;
+            reg_vid_en       <= 1'b0;
             reg_pram_addr    <= 8'd0;
             reg_pram_wdata   <= 8'd0;
             pram_mmio_we     <= 1'b0;
@@ -438,6 +461,12 @@ module panomac_soc #(
                                 pram_mmio_we   <= 1'b1;
                             end
                         end
+                        3'd6: begin
+                            if (cpu_wstrb[0]) begin
+                                reg_mon_sense <= cpu_wdata[2:0];
+                                reg_vid_en    <= cpu_wdata[3];
+                            end
+                        end
                         default: ;
                     endcase
                 end
@@ -505,20 +534,68 @@ module panomac_soc #(
     mac_rbv #(
         .SIM_FAST_TICK (SIM_FAST_TICK)
     ) u_rbv (
-        .clk       (clk_25),
-        .rst_n     (rst_n),
-        .req_valid (bus_active && sel_rbv),
-        .req_write (is_write),
-        .addr      (cpu_addr[4:0]),
-        .we_hi     (we_hi),
-        .we_lo     (we_lo),
-        .wdata     (cpu_wdata),
-        .req_ack   (rbv_ack),
-        .rdata     (rbv_rdata),
-        .mon_sense (3'b110),
-        .slot_irqs (6'b000000),
-        .asc_irq   (1'b0),
-        .rbv_irq   (rbv_irq)
+        .clk          (clk_25),
+        .rst_n        (rst_n),
+        .req_valid    (bus_active && sel_rbv),
+        .req_write    (is_write),
+        .addr         (cpu_addr[4:0]),
+        .we_hi        (we_hi),
+        .we_lo        (we_lo),
+        .wdata        (cpu_wdata),
+        .req_ack      (rbv_ack),
+        .rdata        (rbv_rdata),
+        .mon_sense    (reg_mon_sense),
+        .slot_irqs    (6'b000000),
+        .asc_irq      (1'b0),
+        .vid_en       (reg_vid_en),
+        .vid_vblank   (vid_vblank_25),
+        .rbv_depth    (rbv_depth),
+        .rbv_vid_blank(rbv_vid_blank),
+        .rbv_irq      (rbv_irq)
+    );
+
+    wire        ariel_ack;
+    wire [15:0] ariel_rdata;
+    wire        vid_dma_req;
+    wire        vid_dma_we;
+    wire        vid_dma_burst;
+    wire [24:2] vid_dma_addr;
+    wire        vid_dma_rvalid;
+    wire        vid_dma_ready;
+
+    assign dbg_vid_dma_req = vid_dma_req;
+
+    mac_rbv_video u_video (
+        .clk_25          (clk_25),
+        .rst_n           (rst_n),
+        .pix_clk         (pix_clk),
+        .ariel_valid     (bus_active && sel_ariel),
+        .ariel_write     (is_write),
+        .ariel_addr      (cpu_addr[3:0]),
+        .ariel_we_hi     (we_hi),
+        .ariel_we_lo     (we_lo),
+        .ariel_wdata     (cpu_wdata),
+        .ariel_ack       (ariel_ack),
+        .ariel_rdata     (ariel_rdata),
+        .vid_en          (reg_vid_en),
+        .mon_sense       (reg_mon_sense),
+        .rbv_depth       (rbv_depth),
+        .rbv_vid_blank   (rbv_vid_blank),
+        .vid_vblank_25   (vid_vblank_25),
+        .dbg_vid_odd_line(dbg_vid_odd_line),
+        .dma_req         (vid_dma_req),
+        .dma_we          (vid_dma_we),
+        .dma_burst       (vid_dma_burst),
+        .dma_addr        (vid_dma_addr),
+        .dma_rdata       (mem_rdata),
+        .dma_rvalid      (vid_dma_rvalid),
+        .dma_ready       (vid_dma_ready),
+        .vga_r           (vga_r),
+        .vga_g           (vga_g),
+        .vga_b           (vga_b),
+        .vga_hsync       (vga_hsync),
+        .vga_vsync       (vga_vsync),
+        .vga_blank_n     (vga_blank_n)
     );
 
     mac_io_stubs u_io_stubs (
@@ -535,10 +612,18 @@ module panomac_soc #(
     );
 
     // -------------------------------------------------------------------------
-    // 16 KB L1 Cache -> LPDDR Controller (9x RAMB16)
+    // 16 KB L1 Cache & Video DMA Arbiter -> LPDDR Controller (9x RAMB16)
     // -------------------------------------------------------------------------
     wire        cache_ack;
     wire [15:0] cache_rdata;
+    wire        cpu_mem_req;
+    wire        cpu_mem_we;
+    wire        cpu_mem_burst;
+    wire [24:2] cpu_mem_addr;
+    wire [31:0] cpu_mem_wdata;
+    wire [3:0]  cpu_mem_wstrb;
+    wire        cpu_mem_rvalid;
+    wire        cpu_mem_ready;
 
     mac_l1_cache u_l1_cache (
         .clk       (clk_25),
@@ -554,16 +639,64 @@ module panomac_soc #(
         .req_is_wp (is_wp),
         .req_ack   (cache_ack),
         .req_rdata (cache_rdata),
-        .mem_req   (mem_req),
-        .mem_we    (mem_we),
-        .mem_burst (mem_burst),
-        .mem_addr  (mem_addr),
-        .mem_wdata (mem_wdata),
-        .mem_wstrb (mem_wstrb),
+        .mem_req   (cpu_mem_req),
+        .mem_we    (cpu_mem_we),
+        .mem_burst (cpu_mem_burst),
+        .mem_addr  (cpu_mem_addr),
+        .mem_wdata (cpu_mem_wdata),
+        .mem_wstrb (cpu_mem_wstrb),
         .mem_rdata (mem_rdata),
-        .mem_rvalid(mem_rvalid),
-        .mem_ready (mem_ready)
+        .mem_rvalid(cpu_mem_rvalid),
+        .mem_ready (cpu_mem_ready)
     );
+
+    localparam [1:0]
+        ARB_IDLE = 2'd0,
+        ARB_HOLD = 2'd1,
+        ARB_WAIT = 2'd2;
+
+    reg [1:0] arb_state = ARB_IDLE;
+    reg       arb_owner = 1'b0;
+
+    wire arb_grant_vid = (arb_state == ARB_IDLE) && vid_dma_req;
+    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && cpu_mem_req;
+
+    assign mem_req        = arb_grant_vid || arb_grant_cpu;
+    assign mem_we         = arb_grant_vid ? vid_dma_we    : cpu_mem_we;
+    assign mem_burst      = arb_grant_vid ? vid_dma_burst : cpu_mem_burst;
+    assign mem_addr       = arb_grant_vid ? vid_dma_addr  : cpu_mem_addr;
+    assign mem_wdata      = cpu_mem_wdata;
+    assign mem_wstrb      = cpu_mem_wstrb;
+
+    assign vid_dma_ready  = (arb_state == ARB_IDLE) && mem_ready && vid_dma_req;
+    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req) ||
+                            ((arb_state == ARB_WAIT) && !arb_owner && mem_ready);
+    assign vid_dma_rvalid = (arb_state != ARB_IDLE) && arb_owner && mem_rvalid;
+    assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && !arb_owner && mem_rvalid;
+
+    always @(posedge clk_25 or negedge rst_n) begin
+        if (!rst_n) begin
+            arb_state <= ARB_IDLE;
+            arb_owner <= 1'b0;
+        end else begin
+            case (arb_state)
+                ARB_IDLE: begin
+                    if (mem_ready && (vid_dma_req || cpu_mem_req)) begin
+                        arb_owner <= vid_dma_req;
+                        arb_state <= ARB_HOLD;
+                    end
+                end
+                ARB_HOLD: begin
+                    arb_state <= ARB_WAIT;
+                end
+                ARB_WAIT: begin
+                    if (mem_ready)
+                        arb_state <= ARB_IDLE;
+                end
+                default: arb_state <= ARB_IDLE;
+            endcase
+        end
+    end
 
     // -------------------------------------------------------------------------
     // 16-bit 68k -> 32-bit AHB-Lite Bridge + Peripherals ($F001_1xxx - 3xxx)
@@ -723,6 +856,7 @@ module panomac_soc #(
                         (sel_sys_regs  && sys_pending) ||
                         (sel_via1      && via1_ack) ||
                         (sel_rbv       && rbv_ack) ||
+                        (sel_ariel     && ariel_ack) ||
                         (sel_io_stubs  && io_stubs_ack) ||
                         (sel_mac_io    && mac_io_pending) ||
                         (sel_berr      && berr_pending) ||
@@ -735,6 +869,7 @@ module panomac_soc #(
         sel_sys_regs  ? sys_rdata :
         sel_via1      ? via1_rdata :
         sel_rbv       ? rbv_rdata :
+        sel_ariel     ? ariel_rdata :
         sel_io_stubs  ? io_stubs_rdata :
         sel_lpddr     ? cache_rdata :
         (sel_gpio || sel_spi || sel_idt) ? ahb_rdata :

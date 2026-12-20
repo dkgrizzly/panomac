@@ -157,6 +157,7 @@ int main(int argc, char **argv) {
     int burst_idx = 0;
 
     top.clk_25 = 0;
+    top.pix_clk = 0;
     top.rst_n = 0;
     top.lpddr_init_done = 0;
     top.mem_rdata = 0;
@@ -239,6 +240,7 @@ int main(int argc, char **argv) {
         }
 
         top.clk_25 = 1;
+        top.pix_clk = 1;
         top.spi_miso = flash.step(top.spi_cs_n, top.spi_clk, top.spi_mosi);
         top.eval();
         uart.step(top.uart_txd);
@@ -275,6 +277,7 @@ int main(int argc, char **argv) {
         prev_rbv = top.dbg_rbv_irq;
 
         top.clk_25 = 0;
+        top.pix_clk = 0;
         top.mem_rvalid = next_rvalid;
         top.mem_rdata = next_rdata;
         top.mem_ready = next_ready;

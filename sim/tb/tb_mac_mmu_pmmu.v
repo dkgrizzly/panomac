@@ -20,7 +20,7 @@ module tb_mac_mmu_pmmu;
     reg         decl_rom_en  = 1'b0;
 
     wire        sel_boot_rom, sel_boot_sram, sel_sys_regs;
-    wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_io_stubs;
+    wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_ariel, sel_io_stubs;
     wire        sel_mac_io, sel_berr, sel_lpddr, is_wp;
     wire [24:0] lpddr_addr;
 
@@ -41,6 +41,7 @@ module tb_mac_mmu_pmmu;
         .sel_idt      (sel_idt),
         .sel_via1     (sel_via1),
         .sel_rbv      (sel_rbv),
+        .sel_ariel    (sel_ariel),
         .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
         .sel_berr     (sel_berr),
@@ -126,6 +127,8 @@ module tb_mac_mmu_pmmu;
         if (!sel_berr) begin $display("FAIL 32b diagrom berr"); $finish; end
         mmu_cpu_addr = 32'h50F2_6000; #1;
         if (!sel_rbv) begin $display("FAIL 32b rbv"); $finish; end
+        mmu_cpu_addr = 32'h50F2_4004; #1;
+        if (!sel_ariel || sel_io_stubs) begin $display("FAIL 32b ariel"); $finish; end
         mmu_cpu_addr = 32'h50F0_4000; #1;
         if (!sel_io_stubs) begin $display("FAIL 32b io_stubs"); $finish; end
         decl_rom_en = 1'b0;

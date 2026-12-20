@@ -30,12 +30,22 @@ module panomac_g1_top #(
     output wire        idt_data,
     output wire        idt_strobe,
     output wire        idt_iclk,
+    input  wire        idt_clk1,
     inout  wire        audio_scl,
     inout  wire        audio_sda,
 
+    // TI THS8135 VGA DAC Outputs
+    output wire        vga_clk,
+    output wire        vga_blank_n,
+    output wire        vga_hsync,
+    output wire        vga_vsync,
+    output wire [7:0]  vga_r,
+    output wire [7:0]  vga_g,
+    output wire [7:0]  vga_b,
+
     // Peripheral Reset Outputs
-    output wire        usb_rst_n,
-    output wire        uhub_rst_n,
+    output wire        usb_reset_n,
+    output wire        uhub_reset_n,
     output wire        eth_rst_n,
 
     // Mobile LPDDR SDRAM (MT46H8M32LFB5-6)
@@ -60,8 +70,18 @@ module panomac_g1_top #(
     wire usb_dcm_locked;
     wire rst_n;
 
+    wire clk_100_in;
+`ifdef SIMULATION
+    assign clk_100_in = osc_clk;
+`else
+    IBUFG u_ibufg_osc (
+        .I (osc_clk),
+        .O (clk_100_in)
+    );
+`endif
+
     clock_reset_gen u_clk_rst (
-        .clk_100_in     (osc_clk),
+        .clk_100_in     (clk_100_in),
         .ext_rst_n      (1'b1),
         .clk_100        (clk_100),
         .clk_50         (clk_50),
@@ -73,6 +93,37 @@ module panomac_g1_top #(
     );
 
     assign idt_iclk = clk_24;
+
+    wire pix_clk;
+`ifdef SIMULATION
+    assign pix_clk = idt_clk1;
+    assign vga_clk = ~pix_clk;
+`else
+    wire idt_clk1_ibuf;
+    IBUF u_ibuf_idt_clk1 (
+        .I (idt_clk1),
+        .O (idt_clk1_ibuf)
+    );
+    BUFG u_bufg_pix_clk (
+        .I (idt_clk1_ibuf),
+        .O (pix_clk)
+    );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_vga_clk (
+        .Q  (vga_clk),
+        .C0 (pix_clk),
+        .C1 (~pix_clk),
+        .CE (1'b1),
+        .D0 (1'b0),
+        .D1 (1'b1),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
+`endif
 
     wire        lpddr_init_done;
     wire [2:0]  lpddr_rd_tap;
@@ -124,6 +175,8 @@ module panomac_g1_top #(
     wire        dbg_berr;
     wire        dbg_via1_irq;
     wire        dbg_rbv_irq;
+    wire        dbg_vid_dma_req;
+    wire        dbg_vid_odd_line;
 
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -131,6 +184,7 @@ module panomac_g1_top #(
     ) u_soc (
         .clk_25         (clk_25),
         .rst_n          (rst_n),
+        .pix_clk        (pix_clk),
         .lpddr_init_done(lpddr_init_done),
         .lpddr_rd_tap   (lpddr_rd_tap),
         .mem_req        (mem_req),
@@ -144,29 +198,37 @@ module panomac_g1_top #(
         .mem_ready      (mem_ready),
         .button         (button),
         .led_red        (led_red),
-        .led_green      (led_green),
-        .led_blue       (led_blue),
-        .usb_rst_n      (usb_rst_n),
-        .uhub_rst_n     (uhub_rst_n),
-        .eth_rst_n      (eth_rst_n),
-        .uart_txd       (uart_txd),
-        .uart_rxd       (uart_rxd),
-        .spi_cs_n       (spi_cs_n),
-        .spi_clk        (spi_clk),
-        .spi_mosi       (spi_mosi),
-        .spi_miso       (spi_miso),
-        .idt_sclk       (idt_sclk),
-        .idt_data       (idt_data),
-        .idt_strobe     (idt_strobe),
-        .audio_scl      (audio_scl),
-        .audio_sda      (audio_sda),
-        .dbg_sys_scratch(dbg_sys_scratch),
-        .dbg_pmmu_cnt   (dbg_pmmu_cnt),
-        .dbg_cpu_addr   (dbg_cpu_addr),
-        .dbg_cpu_fetch  (dbg_cpu_fetch),
-        .dbg_berr       (dbg_berr),
-        .dbg_via1_irq   (dbg_via1_irq),
-        .dbg_rbv_irq    (dbg_rbv_irq)
+        .led_green       (led_green),
+        .led_blue        (led_blue),
+        .usb_rst_n       (usb_reset_n),
+        .uhub_rst_n      (uhub_reset_n),
+        .eth_rst_n       (eth_rst_n),
+        .uart_txd        (uart_txd),
+        .uart_rxd        (uart_rxd),
+        .spi_cs_n        (spi_cs_n),
+        .spi_clk         (spi_clk),
+        .spi_mosi        (spi_mosi),
+        .spi_miso        (spi_miso),
+        .idt_sclk        (idt_sclk),
+        .idt_data        (idt_data),
+        .idt_strobe      (idt_strobe),
+        .audio_scl       (audio_scl),
+        .audio_sda       (audio_sda),
+        .vga_r           (vga_r),
+        .vga_g           (vga_g),
+        .vga_b           (vga_b),
+        .vga_hsync       (vga_hsync),
+        .vga_vsync       (vga_vsync),
+        .vga_blank_n     (vga_blank_n),
+        .dbg_sys_scratch (dbg_sys_scratch),
+        .dbg_pmmu_cnt    (dbg_pmmu_cnt),
+        .dbg_cpu_addr    (dbg_cpu_addr),
+        .dbg_cpu_fetch   (dbg_cpu_fetch),
+        .dbg_berr        (dbg_berr),
+        .dbg_via1_irq    (dbg_via1_irq),
+        .dbg_rbv_irq     (dbg_rbv_irq),
+        .dbg_vid_dma_req (dbg_vid_dma_req),
+        .dbg_vid_odd_line(dbg_vid_odd_line)
     );
 
 endmodule

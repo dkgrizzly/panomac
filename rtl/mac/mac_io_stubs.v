@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac Motherboard I/O Probe Stubs ($50F0_4000 - $50F2_5FFF)
+// PanoMac Motherboard I/O Probe Stubs ($50F0_4000 - $50F2_3FFF)
 // Handles Z8530 SCC (0x4744 baud probe + TX ready), NCR 53C80 SCSI
-// (bus-free), Apple Sound Chip (version 0x00, empty FIFO), SWIM/IWM,
-// and Ariel CLUT VDAC registers so unpatched Mac IIci ROM boots cleanly.
+// (bus-free), Apple Sound Chip (version 0x00, empty FIFO), and SWIM/IWM
+// so unpatched Mac IIci ROM boots cleanly.
 
 `timescale 1ns / 1ps
 
@@ -31,11 +31,6 @@ module mac_io_stubs (
     reg [7:0] asc_mode = 8'h00;
     reg [7:0] asc_ctrl = 8'h00;
 
-    // Ariel CLUT VDAC stub
-    reg [7:0] ariel_addr = 8'h00;
-    reg [7:0] ariel_ctrl = 8'h00;
-    reg [7:0] ariel_lut_idx = 8'h00;
-
     // SWIM/IWM mode register stub
     reg [4:0] iwm_mode = 5'd0;
 
@@ -43,7 +38,6 @@ module mac_io_stubs (
     wire is_scsi  = (addr[17:12] == 6'h10) || (addr[17:12] == 6'h12) || (addr[17:12] == 6'h06);
     wire is_asc   = (addr[17:12] == 6'h14); // +0x14xxx (e.g. $50F1_4xxx)
     wire is_swim  = (addr[17:13] == 5'h0B); // +0x16000 - +0x17FFF ($50F1_6000 - $50F1_7FFF)
-    wire is_ariel = (addr[17:12] == 6'h24); // +0x24xxx (e.g. $50F2_4xxx)
 
     function [7:0] read_byte;
         input [11:0] lo;
@@ -87,12 +81,6 @@ module mac_io_stubs (
                 endcase
             end else if (is_swim) begin
                 read_byte = (addr[12:9] == 4'hE) ? {3'b000, iwm_mode} : 8'h00;
-            end else if (is_ariel) begin
-                case (lo[3:0])
-                    4'h0:    read_byte = ariel_addr;
-                    4'h8:    read_byte = ariel_ctrl;
-                    default: read_byte = 8'h00;
-                endcase
             end else begin
                 read_byte = 8'h00;
             end
@@ -144,23 +132,6 @@ module mac_io_stubs (
             end else if (is_swim) begin
                 if (addr[12:9] == 4'hF)
                     iwm_mode <= val[4:0];
-            end else if (is_ariel) begin
-                case (lo[3:0])
-                    4'h0: begin
-                        ariel_addr    <= val;
-                        ariel_lut_idx <= 8'd0;
-                    end
-                    4'h4: begin
-                        if (ariel_lut_idx == 8'd2) begin
-                            ariel_lut_idx <= 8'd0;
-                            ariel_addr    <= ariel_addr + 8'd1;
-                        end else begin
-                            ariel_lut_idx <= ariel_lut_idx + 8'd1;
-                        end
-                    end
-                    4'h8: ariel_ctrl <= val;
-                    default: ;
-                endcase
             end
         end
     endtask
@@ -180,9 +151,6 @@ module mac_io_stubs (
             scc_wr14_b    <= 8'd0;
             asc_mode      <= 8'h00;
             asc_ctrl      <= 8'h00;
-            ariel_addr    <= 8'h00;
-            ariel_ctrl    <= 8'h00;
-            ariel_lut_idx <= 8'h00;
             iwm_mode      <= 5'd0;
             req_ack       <= 1'b0;
             rdata         <= 16'd0;

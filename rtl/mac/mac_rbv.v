@@ -24,7 +24,11 @@ module mac_rbv #(
     input  wire [2:0]  mon_sense,
     input  wire [5:0]  slot_irqs,
     input  wire        asc_irq,
+    input  wire        vid_en,
+    input  wire        vid_vblank,
 
+    output wire [1:0]  rbv_depth,
+    output wire        rbv_vid_blank,
     output wire        rbv_irq
 );
 
@@ -38,6 +42,10 @@ module mac_rbv #(
     reg [4:0]  ier   = 5'h00;      // bits [4:0], bits 6:5 always read 0, bit 7 reads 1
     reg [4:0]  ifr   = 5'h00;      // [4]=ASC, [3]=SCSI IRQ, [1]=any slot/VBL IRQ, [0]=SCSI DRQ
     reg [18:0] vbl_cnt = 19'd0;
+    reg        vid_vblank_d = 1'b0;
+
+    assign rbv_depth     = mon_p[1:0];
+    assign rbv_vid_blank = mon_p[6];
 
     // Active-low rSIFR: bit 6 = video VBL (!vbl_irq_raw), bits [5:0] = !slot_irqs
     wire [6:0] sifr_lo = {~vbl_irq_raw, ~slot_irqs};
@@ -123,16 +131,25 @@ module mac_rbv #(
             ier         <= 5'h00;
             ifr         <= 5'h00;
             vbl_cnt     <= 19'd0;
+            vid_vblank_d<= 1'b0;
             req_ack     <= 1'b0;
             rdata       <= 16'd0;
         end else begin
-            req_ack <= 1'b0;
+            req_ack      <= 1'b0;
+            vid_vblank_d <= vid_vblank;
 
-            if (vbl_cnt + 19'd1 >= VBL_CYCS) begin
-                vbl_cnt     <= 19'd0;
-                vbl_irq_raw <= 1'b1;
+            if (vid_en) begin
+                if (vid_vblank && !vid_vblank_d)
+                    vbl_irq_raw <= 1'b1;
+                else if (!vid_vblank && vid_vblank_d)
+                    vbl_irq_raw <= 1'b0;
             end else begin
-                vbl_cnt <= vbl_cnt + 19'd1;
+                if (vbl_cnt + 19'd1 >= VBL_CYCS) begin
+                    vbl_cnt     <= 19'd0;
+                    vbl_irq_raw <= 1'b1;
+                end else begin
+                    vbl_cnt <= vbl_cnt + 19'd1;
+                end
             end
 
             if (req_valid && !req_ack) begin

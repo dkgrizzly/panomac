@@ -78,21 +78,28 @@ module tb_mac_via_rbv;
     wire [15:0] r_rdata;
     wire        rbv_irq;
 
+    wire [1:0] rbv_depth_unused;
+    wire       rbv_blank_unused;
+
     mac_rbv #(.SIM_FAST_TICK(1)) u_rbv (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .req_valid (r_valid),
-        .req_write (r_write),
-        .addr      (r_addr),
-        .we_hi     (r_we_hi),
-        .we_lo     (r_we_lo),
-        .wdata     (r_wdata),
-        .req_ack   (r_ack),
-        .rdata     (r_rdata),
-        .mon_sense (3'b110),
-        .slot_irqs (6'b000000),
-        .asc_irq   (1'b0),
-        .rbv_irq   (rbv_irq)
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .req_valid    (r_valid),
+        .req_write    (r_write),
+        .addr         (r_addr),
+        .we_hi        (r_we_hi),
+        .we_lo        (r_we_lo),
+        .wdata        (r_wdata),
+        .req_ack      (r_ack),
+        .rdata        (r_rdata),
+        .mon_sense    (3'b110),
+        .slot_irqs    (6'b000000),
+        .asc_irq      (1'b0),
+        .vid_en       (1'b0),
+        .vid_vblank   (1'b0),
+        .rbv_depth    (rbv_depth_unused),
+        .rbv_vid_blank(rbv_blank_unused),
+        .rbv_irq      (rbv_irq)
     );
 
     // -------------------------------------------------------------------------
