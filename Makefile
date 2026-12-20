@@ -11,7 +11,9 @@ VERILATOR    ?= verilator
 GHDL         ?= ghdl
 PYTHON       ?= python3
 M68K_PREFIX  ?= m68k-linux-gnu-
+M68K_AS      := $(M68K_PREFIX)as
 M68K_CC      := $(M68K_PREFIX)gcc
+M68K_LD      := $(M68K_PREFIX)ld
 M68K_OBJCOPY := $(M68K_PREFIX)objcopy
 M68K_SIZE    := $(M68K_PREFIX)size
 BUILD_DIR    := build
@@ -37,12 +39,14 @@ PANOMAC_M1_VERILOG := \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
 	rtl/mem/spi_master.v \
-	rtl/audio/idt_i2c_ctrl.v
+	rtl/audio/idt_i2c_ctrl.v \
+	rtl/usb/isp1760_bridge.v
 
 .PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
-        tg68k-verilog boot-rom test-m1-unit test-m2-unit test-m3-unit \
-        test-m1-verilator test-m2-verilator test-m3-verilator \
-        panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check clean
+        tg68k-verilog boot-rom slot9-decl test-m1-unit test-m2-unit test-m3-unit test-m4-unit \
+        test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator \
+        panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
+        panomac-m4-xst-check clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -51,15 +55,18 @@ help:
 	@echo "  make test-m1-unit       - Run M1 Icarus unit tests (L1 cache, MMU, PMMU stub)"
 	@echo "  make test-m2-unit       - Run M2 Icarus unit tests (VIA1, RTC/PRAM, RBV, SCC)"
 	@echo "  make test-m3-unit       - Run M3 Icarus unit tests (RBV video, Ariel CLUT, 1/4/8bpp)"
+	@echo "  make test-m4-unit       - Run M4 Icarus unit tests (NuBus Slot 9 ISP1760 bridge)"
 	@echo "  make test-m1-verilator  - Run M1 full-SoC Verilator test with 68k boot stub"
 	@echo "  make test-m2-verilator  - Run M2 unpatched Mac IIci ROM boot in Verilator"
 	@echo "  make test-m3-verilator  - Capture M3 640x480 & 512x384@1024x768 frames in Verilator"
+	@echo "  make test-m4-verilator  - Verify Slot 9 Decl ROM & .PanoUSB9 open in Verilator"
 	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
 	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
 	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
 	@echo "  make tg68k-xst-check    - Verify TG68K.C 68020 synthesis via ISE XST"
 	@echo "  make panomac-m3-xst-check - Verify M3 SoC synthesis + BRAM count via ISE XST"
 	@echo "  make panomac-m3-par-check - Run ISE XST->MAP->PAR->TRCE timing closure for M3"
+	@echo "  make panomac-m4-xst-check - Verify M4 SoC + Slot 9 USB synthesis via ISE XST"
 	@echo "  make clean              - Remove build artifacts"
 
 $(BUILD_DIR):
@@ -222,6 +229,55 @@ panomac-m3-par-check: panomac-m3-xst-check constraints/panomac_m3.ucf
 	par -w panomac_m3_map.ncd panomac_m3.ncd panomac_m3.pcf && \
 	trce -v 3 -s 5 -n 5 -fastpaths panomac_m3.ncd panomac_m3.pcf -o panomac_m3.twr
 	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/panomac_m3.twr | head -n 10 || true
+
+$(BUILD_DIR)/slot9_primary.bin: $(BUILD_DIR) fw/slot9_usb/slot9_primary.S
+	$(M68K_AS) -m68020 fw/slot9_usb/slot9_primary.S -o $(BUILD_DIR)/slot9_primary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slot9_primary.o $@
+
+$(BUILD_DIR)/slot9_secondary.bin: $(BUILD_DIR) fw/slot9_usb/slot9_secondary.S
+	$(M68K_AS) -m68020 fw/slot9_usb/slot9_secondary.S -o $(BUILD_DIR)/slot9_secondary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slot9_secondary.o $@
+
+$(BUILD_DIR)/slot9_drvr.bin: $(BUILD_DIR) fw/slot9_usb/slot9_drvr.S
+	$(M68K_AS) -m68020 fw/slot9_usb/slot9_drvr.S -o $(BUILD_DIR)/slot9_drvr.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slot9_drvr.o $@
+
+$(BUILD_DIR)/slot9_bootrec.bin: $(BUILD_DIR) fw/slot9_usb/slot9_bootrec.S
+	$(M68K_AS) -m68020 fw/slot9_usb/slot9_bootrec.S -o $(BUILD_DIR)/slot9_bootrec.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slot9_bootrec.o $@
+
+$(BUILD_DIR)/slot9_decl.bin: $(BUILD_DIR)/slot9_primary.bin $(BUILD_DIR)/slot9_secondary.bin $(BUILD_DIR)/slot9_drvr.bin $(BUILD_DIR)/slot9_bootrec.bin tools/mk_decl_rom.py
+	$(PYTHON) tools/mk_decl_rom.py \
+		--primary $(BUILD_DIR)/slot9_primary.bin \
+		--secondary $(BUILD_DIR)/slot9_secondary.bin \
+		--driver $(BUILD_DIR)/slot9_drvr.bin \
+		--bootrec $(BUILD_DIR)/slot9_bootrec.bin \
+		-o $@
+
+slot9-decl: $(BUILD_DIR)/slot9_decl.bin
+
+$(BUILD_DIR)/mac_iici_flash_m4.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin tools/mk_sim_flash.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --slot9 $(BUILD_DIR)/slot9_decl.bin -o $@
+
+test-m4-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_slot9_usb.vvp \
+		rtl/mac/m68k_ahb_bridge.v rtl/usb/isp1760_bridge.v sim/tb/tb_slot9_usb.v
+	$(VVP) $(BUILD_DIR)/tb_slot9_usb.vvp
+
+test-m4-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_m4.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m4.cpp
+	@mkdir -p $(BUILD_DIR)/obj_m4
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_m4 \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_m4.cpp
+	$(BUILD_DIR)/obj_m4/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_m4.bin
+
+panomac-m4-xst-check: panomac-m1-xst-check
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

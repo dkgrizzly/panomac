@@ -271,6 +271,54 @@ module tb_mac_via_rbv;
         via_wr(13'h0000, 8'hFF);
         if (v !== 8'hA7 || !pram_dirty) begin $display("FAIL xpram read=%h dirty=%b", v, pram_dirty); $finish; end
 
+        // 2b. Classic PRAM write/read via 0x41/0xC1 (pram[0x00]) and 0x21/0xA1 (pram[0x10])
+        via_wr(13'h0400, 8'hFF); // dirB all output
+        via_wr(13'h0000, 8'hFF); // enb_n=1
+        rtc_shift_byte_out(8'h41);
+        rtc_shift_byte_out(8'hA8);
+        via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h21);
+        rtc_shift_byte_out(8'h13);
+        via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'hC1);
+        via_wr(13'h0400, 8'hFE); // Port B[0] input
+        rtc_shift_byte_in(v);
+        via_wr(13'h0400, 8'hFF);
+        via_wr(13'h0000, 8'hFF);
+        if (v !== 8'hA8) begin $display("FAIL classic pram 0x00=%h", v); $finish; end
+        rtc_shift_byte_out(8'hA1);
+        via_wr(13'h0400, 8'hFE); // Port B[0] input
+        rtc_shift_byte_in(v);
+        via_wr(13'h0400, 8'hFF);
+        via_wr(13'h0000, 8'hFF);
+        if (v !== 8'h13) begin $display("FAIL classic pram 0x10=%h", v); $finish; end
+
+        // 2c. VIA1 ADB ST1:ST0 shift-in completion and active-low vFDBInt (Port B[3])
+        via_wr(13'h1C00, 8'h7F); // disable all IRQs
+        via_wr(13'h1A00, 8'h7F); // clear all IFR
+        via_wr(13'h0400, 8'h30); // Port B[5:4] outputs, [3] input
+        via_wr(13'h0000, 8'h30); // ST=11 idle before starting ADB transaction
+        via_wr(13'h1600, 8'h0C); // ACR[3:2]=11 (external shift clock, shift-in)
+        via_wr(13'h1C00, 8'h84); // enable SR IRQ (IER[2])
+        via_wr(13'h0000, 8'h00); // ST=00 command
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b1) begin $display("FAIL adb ST=00 pin_b[3]=%b", v[3]); $finish; end
+        via_rd(13'h1400, v);     // read SR, clears IFR[2]
+        via_wr(13'h0000, 8'h10); // ST=01 even byte
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b0) begin $display("FAIL adb ST=01 pin_b[3]=%b", v[3]); $finish; end
+        via_rd(13'h1400, v);     // read SR, clears IFR[2]
+        via_wr(13'h0000, 8'h30); // ST=11 idle
+        @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b1 || via1_irq !== 1'b0) begin
+            $display("FAIL adb ST=11 pin_b[3]=%b irq=%b", v[3], via1_irq);
+            $finish;
+        end
+        via_wr(13'h1C00, 8'h7F); // restore disabled IRQs
+
         // 3. RBV IER probe (matching 40803150 masked with 0x9F) & VBL IRQ
         rbv_wr(5'h13, 8'h7F);
         rbv_rd(5'h13, v);

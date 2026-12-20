@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac SoC Core (M3)
+// PanoMac SoC Core (M4)
 // Integrates TG68K.C (68020 mode), 24/32-bit MMU + BERR decoder, 68030 PMMU
 // opcode stub, 16 KB L1 cache, 4 KB Boot ROM BRAM, 2 KB Boot SRAM, SYS_CTRL,
-// AHB-Lite peripherals, 6522 VIA1, RBV/VIA2, RBV Slot $0 Video + Ariel CLUT,
-// 256 B RTC/PRAM, and I/O stubs.
+// AHB-Lite peripherals (GPIO/UART, SPI, IDT/I2C, Slot $9 ISP1760 USB), 6522 VIA1,
+// RBV/VIA2, RBV Slot $0 Video + Ariel CLUT, 256 B RTC/PRAM, and I/O stubs.
 
 `timescale 1ns / 1ps
 
@@ -14,6 +14,7 @@ module panomac_soc #(
     input  wire        clk_25,
     input  wire        rst_n,
     input  wire        pix_clk,
+    input  wire        usb_dcm_locked,
 
     // lpddr_ctrl Memory Interface (clk_25 domain)
     input  wire        lpddr_init_done,
@@ -66,6 +67,26 @@ module panomac_soc #(
     output wire        vga_vsync,
     output wire        vga_blank_n,
 
+    // NuBus Slot $9 USB Host (NXP ISP1760BE + SMSC USB2513)
+    output wire        usb_cs_n,
+    output wire        usb_rd_n,
+    output wire        usb_wr_n,
+    input  wire        usb_irq,
+    output wire [17:1] usb_a,
+    inout  wire [15:0] usb_d,
+    input  wire        uhub_hs_ind,
+    inout  wire        uhub_scl,
+    inout  wire        uhub_sda,
+`ifdef VERILATOR
+    input  wire [15:0] sim_usb_d_i,
+    output wire [15:0] sim_usb_d_o,
+    output wire        sim_usb_d_oe,
+    input  wire        sim_uhub_scl_i,
+    output wire        sim_uhub_scl_oe_n,
+    input  wire        sim_uhub_sda_i,
+    output wire        sim_uhub_sda_oe_n,
+`endif
+
     // Status / Simulation Observability
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
@@ -86,7 +107,8 @@ module panomac_soc #(
     reg        reg_rom_wp       = 1'b0;
     reg        reg_mmu_32bit    = 1'b1;
     reg        reg_cache_en     = 1'b1;
-    reg        reg_decl_rom_en  = 1'b0;
+    reg        reg_slot9_en     = 1'b0;
+    reg        reg_slotA_en     = 1'b0;
     reg        reg_mmu_active   = 1'b0;
     reg [3:0]  reg_fp24_hi      = 4'd0;
     reg        reg_fp24_lo15    = 1'b0;
@@ -210,6 +232,7 @@ module panomac_soc #(
     wire        sel_via1;
     wire        sel_rbv;
     wire        sel_ariel;
+    wire        sel_slot9_usb;
     wire        sel_io_stubs;
     wire        sel_mac_io;
     wire        sel_berr;
@@ -225,7 +248,8 @@ module panomac_soc #(
         .mmu_32bit    (reg_mmu_32bit),
         .mmu_active   (reg_mmu_active),
         .vram_32k     (vram_32k),
-        .decl_rom_en  (reg_decl_rom_en),
+        .slot9_en     (reg_slot9_en),
+        .slotA_en     (reg_slotA_en),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
@@ -235,6 +259,7 @@ module panomac_soc #(
         .sel_via1     (sel_via1),
         .sel_rbv      (sel_rbv),
         .sel_ariel    (sel_ariel),
+        .sel_slot9_usb(sel_slot9_usb),
         .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
         .sel_berr     (sel_berr),
@@ -333,10 +358,11 @@ module panomac_soc #(
         13'd0,
         cache_flushing,
         lpddr_init_done,
-        5'd0,
+        4'd0,
+        reg_slotA_en,
         reg_rd_tap,
         reg_mmu_active,
-        reg_decl_rom_en,
+        reg_slot9_en,
         1'b0,
         reg_cache_en,
         reg_mmu_32bit,
@@ -353,7 +379,7 @@ module panomac_soc #(
     always @(*) begin
         case (cpu_addr[4:2])
             3'd0: sys_rd_word = sys_ctrl_word;
-            3'd1: sys_rd_word = 32'h504D_0003;
+            3'd1: sys_rd_word = 32'h504D_0004;
             3'd2: sys_rd_word = pmmu_cnt;
             3'd3: sys_rd_word = reg_sys_scratch;
             3'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
@@ -370,7 +396,8 @@ module panomac_soc #(
             reg_rom_wp       <= 1'b0;
             reg_mmu_32bit    <= 1'b1;
             reg_cache_en     <= 1'b1;
-            reg_decl_rom_en  <= 1'b0;
+            reg_slot9_en     <= 1'b0;
+            reg_slotA_en     <= 1'b0;
             reg_mmu_active   <= 1'b0;
             reg_fp24_hi      <= 4'd0;
             reg_fp24_lo15    <= 1'b0;
@@ -435,11 +462,13 @@ module panomac_soc #(
                                 reg_cache_en     <= cpu_wdata[4];
                                 if (cpu_wdata[5])
                                     cache_flush_req <= 1'b1;
-                                reg_decl_rom_en  <= cpu_wdata[6];
+                                reg_slot9_en     <= cpu_wdata[6];
                                 reg_mmu_active   <= cpu_wdata[7];
                             end
-                            if (cpu_wstrb[1])
-                                reg_rd_tap <= cpu_wdata[10:8];
+                            if (cpu_wstrb[1]) begin
+                                reg_rd_tap   <= cpu_wdata[10:8];
+                                reg_slotA_en <= cpu_wdata[11];
+                            end
                             if (cpu_wstrb[3])
                                 reg_pmmu_stub_en <= cpu_wdata[15];
                         end
@@ -531,6 +560,8 @@ module panomac_soc #(
         .via1_irq    (via1_irq)
     );
 
+    wire usb_irq_out;
+
     mac_rbv #(
         .SIM_FAST_TICK (SIM_FAST_TICK)
     ) u_rbv (
@@ -545,7 +576,7 @@ module panomac_soc #(
         .req_ack      (rbv_ack),
         .rdata        (rbv_rdata),
         .mon_sense    (reg_mon_sense),
-        .slot_irqs    (6'b000000),
+        .slot_irqs    ({5'b00000, usb_irq_out}),
         .asc_irq      (1'b0),
         .vid_en       (reg_vid_en),
         .vid_vblank   (vid_vblank_25),
@@ -699,9 +730,9 @@ module panomac_soc #(
     end
 
     // -------------------------------------------------------------------------
-    // 16-bit 68k -> 32-bit AHB-Lite Bridge + Peripherals ($F001_1xxx - 3xxx)
+    // 16-bit 68k -> 32-bit AHB-Lite Bridge + Peripherals ($F001_1xxx-3xxx, Slot $9 USB)
     // -------------------------------------------------------------------------
-    wire        ahb_sel_bus = bus_active && (sel_gpio || sel_spi || sel_idt);
+    wire        ahb_sel_bus = bus_active && (sel_gpio || sel_spi || sel_idt || sel_slot9_usb);
     wire        ahb_ack;
     wire [15:0] ahb_rdata;
 
@@ -714,27 +745,32 @@ module panomac_soc #(
     reg  [31:0] m_hrdata;
     wire        m_hready_in;
 
-    wire        gpio_hsel = m_hsel && (m_haddr[13:12] == 2'd1);
-    wire        spi_hsel  = m_hsel && (m_haddr[13:12] == 2'd2);
-    wire        idt_hsel  = m_hsel && (m_haddr[13:12] == 2'd3);
+    wire        m_is_pano = (m_haddr[31:16] == 16'hF001);
+    wire        gpio_hsel = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd1);
+    wire        spi_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd2);
+    wire        idt_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd3);
+    wire        usb_hsel  = m_hsel && !m_is_pano;
 
     reg         dph_gpio = 1'b0;
     reg         dph_spi  = 1'b0;
     reg         dph_idt  = 1'b0;
+    reg         dph_usb  = 1'b0;
 
-    wire [31:0] gpio_hrdata, spi_hrdata, idt_hrdata;
-    wire        gpio_hreadyout, spi_hreadyout, idt_hreadyout;
-    wire        gpio_hresp, spi_hresp, idt_hresp;
+    wire [31:0] gpio_hrdata, spi_hrdata, idt_hrdata, usb_hrdata;
+    wire        gpio_hreadyout, spi_hreadyout, idt_hreadyout, usb_hreadyout;
+    wire        gpio_hresp, spi_hresp, idt_hresp, usb_hresp;
     wire        gpio_btn_irq, uart_rx_irq, idt_mclk_sel_44k1;
 
     assign m_hready_in = (dph_gpio ? gpio_hreadyout : 1'b1) &&
                          (dph_spi  ? spi_hreadyout  : 1'b1) &&
-                         (dph_idt  ? idt_hreadyout  : 1'b1);
+                         (dph_idt  ? idt_hreadyout  : 1'b1) &&
+                         (dph_usb  ? usb_hreadyout  : 1'b1);
 
     always @(*) begin
         if (dph_gpio)      m_hrdata = gpio_hrdata;
         else if (dph_spi)  m_hrdata = spi_hrdata;
         else if (dph_idt)  m_hrdata = idt_hrdata;
+        else if (dph_usb)  m_hrdata = usb_hrdata;
         else               m_hrdata = 32'd0;
     end
 
@@ -743,10 +779,12 @@ module panomac_soc #(
             dph_gpio <= 1'b0;
             dph_spi  <= 1'b0;
             dph_idt  <= 1'b0;
+            dph_usb  <= 1'b0;
         end else if (m_hready_in) begin
             dph_gpio <= gpio_hsel && m_htrans[1];
             dph_spi  <= spi_hsel  && m_htrans[1];
             dph_idt  <= idt_hsel  && m_htrans[1];
+            dph_usb  <= usb_hsel  && m_htrans[1];
         end
     end
 
@@ -847,6 +885,42 @@ module panomac_soc #(
 `endif
     );
 
+    isp1760_bridge u_usb (
+        .clk               (clk_25),
+        .rst_n             (rst_n),
+        .usb_dcm_locked    (usb_dcm_locked),
+        .hsel              (usb_hsel),
+        .htrans            (m_htrans),
+        .hwrite            (m_hwrite),
+        .hsize             (3'b010),
+        .haddr             (m_haddr),
+        .hwdata            (m_hwdata),
+        .hready_in         (m_hready),
+        .hrdata            (usb_hrdata),
+        .hreadyout         (usb_hreadyout),
+        .hresp             (usb_hresp),
+        .usb_irq_out       (usb_irq_out),
+        .usb_cs_n          (usb_cs_n),
+        .usb_rd_n          (usb_rd_n),
+        .usb_wr_n          (usb_wr_n),
+        .usb_irq           (usb_irq),
+        .usb_a             (usb_a),
+        .usb_d             (usb_d),
+        .uhub_hs_ind       (uhub_hs_ind),
+        .uhub_scl          (uhub_scl),
+        .uhub_sda          (uhub_sda)
+`ifdef VERILATOR
+        ,
+        .sim_usb_d_i       (sim_usb_d_i),
+        .sim_usb_d_o       (sim_usb_d_o),
+        .sim_usb_d_oe      (sim_usb_d_oe),
+        .sim_uhub_scl_i    (sim_uhub_scl_i),
+        .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
+        .sim_uhub_sda_i    (sim_uhub_sda_i),
+        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
+`endif
+    );
+
     // -------------------------------------------------------------------------
     // CPU Ack & Data Return Mux
     // -------------------------------------------------------------------------
@@ -861,7 +935,7 @@ module panomac_soc #(
                         (sel_mac_io    && mac_io_pending) ||
                         (sel_berr      && berr_pending) ||
                         (sel_lpddr     && cache_ack) ||
-                        ((sel_gpio || sel_spi || sel_idt) && ahb_ack);
+                        ((sel_gpio || sel_spi || sel_idt || sel_slot9_usb) && ahb_ack);
 
     assign cpu_rdata_raw =
         sel_boot_rom  ? boot_rom_rdata :
@@ -872,7 +946,7 @@ module panomac_soc #(
         sel_ariel     ? ariel_rdata :
         sel_io_stubs  ? io_stubs_rdata :
         sel_lpddr     ? cache_rdata :
-        (sel_gpio || sel_spi || sel_idt) ? ahb_rdata :
+        (sel_gpio || sel_spi || sel_idt || sel_slot9_usb) ? ahb_rdata :
         16'h0000;
 
 endmodule

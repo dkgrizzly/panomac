@@ -43,10 +43,22 @@ module panomac_g1_top #(
     output wire [7:0]  vga_g,
     output wire [7:0]  vga_b,
 
-    // Peripheral Reset Outputs
+    // Peripheral Reset & USB Host Outputs
     output wire        usb_reset_n,
     output wire        uhub_reset_n,
     output wire        eth_rst_n,
+
+    output wire        usb_cs_n,
+    output wire        usb_rd_n,
+    output wire        usb_wr_n,
+    input  wire        usb_irq,
+    output wire        usb_clkin,
+    output wire [17:1] usb_a,
+    inout  wire [15:0] usb_d,
+    output wire        uhub_clkin,
+    input  wire        uhub_hs_ind,
+    inout  wire        uhub_scl,
+    inout  wire        uhub_sda,
 
     // Mobile LPDDR SDRAM (MT46H8M32LFB5-6)
     output wire        lpddr_ck_p,
@@ -94,10 +106,20 @@ module panomac_g1_top #(
 
     assign idt_iclk = clk_24;
 
+    reg clk_12_q = 1'b0;
+    always @(posedge clk_24 or negedge rst_n) begin
+        if (!rst_n)
+            clk_12_q <= 1'b0;
+        else
+            clk_12_q <= ~clk_12_q;
+    end
+
     wire pix_clk;
 `ifdef SIMULATION
-    assign pix_clk = idt_clk1;
-    assign vga_clk = ~pix_clk;
+    assign pix_clk    = idt_clk1;
+    assign vga_clk    = ~pix_clk;
+    assign uhub_clkin = clk_24;
+    assign usb_clkin  = clk_12_q;
 `else
     wire idt_clk1_ibuf;
     IBUF u_ibuf_idt_clk1 (
@@ -107,6 +129,36 @@ module panomac_g1_top #(
     BUFG u_bufg_pix_clk (
         .I (idt_clk1_ibuf),
         .O (pix_clk)
+    );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_uhub_clkin (
+        .Q  (uhub_clkin),
+        .C0 (clk_24),
+        .C1 (~clk_24),
+        .CE (1'b1),
+        .D0 (1'b1),
+        .D1 (1'b0),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_usb_clkin (
+        .Q  (usb_clkin),
+        .C0 (clk_24),
+        .C1 (~clk_24),
+        .CE (1'b1),
+        .D0 (clk_12_q),
+        .D1 (clk_12_q),
+        .R  (1'b0),
+        .S  (1'b0)
     );
 
     ODDR2 #(
@@ -185,6 +237,7 @@ module panomac_g1_top #(
         .clk_25         (clk_25),
         .rst_n          (rst_n),
         .pix_clk        (pix_clk),
+        .usb_dcm_locked (usb_dcm_locked),
         .lpddr_init_done(lpddr_init_done),
         .lpddr_rd_tap   (lpddr_rd_tap),
         .mem_req        (mem_req),
@@ -220,6 +273,15 @@ module panomac_g1_top #(
         .vga_hsync       (vga_hsync),
         .vga_vsync       (vga_vsync),
         .vga_blank_n     (vga_blank_n),
+        .usb_cs_n        (usb_cs_n),
+        .usb_rd_n        (usb_rd_n),
+        .usb_wr_n        (usb_wr_n),
+        .usb_irq         (usb_irq),
+        .usb_a           (usb_a),
+        .usb_d           (usb_d),
+        .uhub_hs_ind     (uhub_hs_ind),
+        .uhub_scl        (uhub_scl),
+        .uhub_sda        (uhub_sda),
         .dbg_sys_scratch (dbg_sys_scratch),
         .dbg_pmmu_cnt    (dbg_pmmu_cnt),
         .dbg_cpu_addr    (dbg_cpu_addr),

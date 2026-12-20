@@ -166,6 +166,11 @@ int main(int argc, char **argv) {
     top.button = 0;
     top.uart_rxd = 1;
     top.spi_miso = 1;
+    top.usb_irq = 1;
+    top.uhub_hs_ind = 0;
+    top.sim_usb_d_i = 0;
+    top.sim_uhub_scl_i = 1;
+    top.sim_uhub_sda_i = 1;
     top.eval();
 
     constexpr uint64_t kMaxCycles = 250000000;

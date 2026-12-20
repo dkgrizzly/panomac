@@ -14,7 +14,8 @@ module mac_mmu_addr (
     input  wire        mmu_32bit,
     input  wire        mmu_active,
     input  wire [4:0]  vram_32k,
-    input  wire        decl_rom_en,
+    input  wire        slot9_en,
+    input  wire        slotA_en,
 
     output reg         sel_boot_rom,
     output reg         sel_boot_sram,
@@ -25,6 +26,7 @@ module mac_mmu_addr (
     output reg         sel_via1,
     output reg         sel_rbv,
     output reg         sel_ariel,
+    output reg         sel_slot9_usb,
     output reg         sel_io_stubs,
     output reg         sel_mac_io,
     output reg         sel_berr,
@@ -113,6 +115,7 @@ module mac_mmu_addr (
         sel_via1      = 1'b0;
         sel_rbv       = 1'b0;
         sel_ariel     = 1'b0;
+        sel_slot9_usb = 1'b0;
         sel_io_stubs  = 1'b0;
         sel_mac_io    = 1'b0;
         sel_berr      = 1'b0;
@@ -159,11 +162,13 @@ module mac_mmu_addr (
                 is_wp      = rom_wp;
             end else if (a24[23:20] != 4'hF) begin
                 // $90_0000 - $EF_FFFF: NuBus Slots $9 - $E (incl. RBV VRAM at $B0_0000)
-                if (decl_rom_en && (a24[23:16] == 8'h9F)) begin
+                if (slot9_en && (a24[23:19] == 5'b1001_0)) begin
+                    sel_slot9_usb = 1'b1;
+                end else if (slot9_en && (a24[23:16] == 8'h9F)) begin
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {9'b1_1000_1000, a24[15:0]};
                     is_wp      = rom_wp;
-                end else if (decl_rom_en && (a24[23:16] == 8'hAF)) begin
+                end else if (slotA_en && (a24[23:16] == 8'hAF)) begin
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {9'b1_1000_1100, a24[15:0]};
                     is_wp      = rom_wp;
@@ -216,11 +221,14 @@ module mac_mmu_addr (
             end else if (cpu_addr[31:24] == 8'h50) begin
                 // $5000_0000 - $50FF_FFFF: Mac IIci Motherboard I/O + $50FF_0000 SYS_REGS alias
                 decode_mac_io(cpu_addr[23:0]);
-            end else if (decl_rom_en && (cpu_addr[31:16] == 16'hF9FF)) begin
+            end else if (slot9_en && (cpu_addr[31:19] == 13'h1F20)) begin
+                // $F900_0000 - $F907_FFFF: NuBus Slot $9 USB Host (ISP1760 + USB2513)
+                sel_slot9_usb = 1'b1;
+            end else if (slot9_en && (cpu_addr[31:16] == 16'hF9FF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1000, cpu_addr[15:0]};
                 is_wp      = rom_wp;
-            end else if (decl_rom_en && (cpu_addr[31:16] == 16'hFAFF)) begin
+            end else if (slotA_en && (cpu_addr[31:16] == 16'hFAFF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1100, cpu_addr[15:0]};
                 is_wp      = rom_wp;

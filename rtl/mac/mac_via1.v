@@ -62,13 +62,14 @@ module mac_via1 #(
     reg [19:0] hz_cnt  = 20'd0;
     reg        hz_pulse = 1'b0;
 
+    wire       adb_no_data = (dir_b[5:4] == 2'b11) && (out_b[5:4] == 2'b01 || out_b[5:4] == 2'b10);
     wire [7:0] pin_a = (out_a & dir_a) | (porta_strap & ~dir_a);
     wire [7:0] pin_b = {
         (dir_b[7] ? out_b[7] : 1'b1),
         (dir_b[6] ? out_b[6] : 1'b1),
         (dir_b[5] ? out_b[5] : 1'b1),
         (dir_b[4] ? out_b[4] : 1'b1),
-        (dir_b[3] ? out_b[3] : 1'b1), // ADB interrupt inactive (1)
+        (dir_b[3] ? out_b[3] : ~adb_no_data), // active-low vFDBInt
         (dir_b[2] ? out_b[2] : 1'b1), // rtc_enb_n
         (dir_b[1] ? out_b[1] : 1'b0), // rtc_clk
         (dir_b[0] ? out_b[0] : rtc_data_in)
@@ -170,7 +171,8 @@ module mac_via1 #(
                     if (sr_cnt == 4'd0) begin
                         sr_busy <= 1'b0;
                         ifr[2]  <= 1'b1;
-                        sr      <= 8'hFF; // No ADB device response / timeout byte
+                        if (!acr[4])
+                            sr  <= 8'hFF; // No ADB device response / timeout byte
                     end else begin
                         sr_cnt <= sr_cnt - 4'd1;
                     end
@@ -201,7 +203,17 @@ module mac_via1 #(
 
                 if (any_we) begin
                     case (reg_sel)
-                        4'h0: out_b <= wbyte;
+                        4'h0: begin
+                            out_b <= wbyte;
+                            if (dir_b[5:4] == 2'b11 && acr[3:2] == 2'b11 && wbyte[5:4] != out_b[5:4]) begin
+                                if (wbyte[5:4] == 2'b11) begin
+                                    sr_busy <= 1'b0;
+                                end else begin
+                                    sr_busy <= 1'b1;
+                                    sr_cnt  <= 4'd8;
+                                end
+                            end
+                        end
                         4'h1: begin
                             out_a    <= wbyte;
                             ifr[1:0] <= 2'b00;

@@ -11,11 +11,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pack_fw import lz4_compress_block  # noqa: E402
 
 PMRM_MAGIC = 0x504D524D  # "PMRM"
+PMDR_MAGIC = 0x504D4452  # "PMDR"
 PTCF_MAGIC = 0x50544346  # "PTCF"
 ROM_OFFSET = 0x090000
+DECL_OFFSET = 0x0EC000
 PTCF_OFFSET = 0x0FA000
 FLASH_SIZE = 1024 * 1024
-MAX_REGION = PTCF_OFFSET - ROM_OFFSET
+MAX_ROM_REGION = DECL_OFFSET - ROM_OFFSET
+MAX_DECL_REGION = PTCF_OFFSET - DECL_OFFSET
 
 
 def word_sum_be(data: bytes) -> int:
@@ -32,6 +35,8 @@ def main() -> int:
     ap.add_argument("-o", "--output", required=True, help="Output 1 MB SPI flash binary")
     ap.add_argument("--mon-sense", type=int, choices=[2, 6], default=None,
                     help="Optional Apple monitor sense (2=512x384@1024x768, 6=640x480) written to PTCF at 0x0FA000")
+    ap.add_argument("--slot9", default=None, help="Optional Slot $9 Decl ROM binary")
+    ap.add_argument("--slotA", default=None, help="Optional Slot $A Decl ROM binary")
     args = ap.parse_args()
 
     with open(args.input, "rb") as fh:
@@ -45,9 +50,10 @@ def main() -> int:
     hdr = struct.pack(">IIII", PMRM_MAGIC, len(raw), len(comp), word_sum_be(raw))
     total_payload = len(hdr) + len(comp)
 
-    if total_payload > MAX_REGION:
+    max_rom = MAX_ROM_REGION if (args.slot9 or args.slotA) else (PTCF_OFFSET - ROM_OFFSET)
+    if total_payload > max_rom:
         print(
-            f"ERROR: compressed ROM {total_payload} B exceeds 1 MB flash slot ({MAX_REGION} B)",
+            f"ERROR: compressed ROM {total_payload} B exceeds 1 MB flash slot ({max_rom} B)",
             file=sys.stderr,
         )
         return 1
@@ -55,6 +61,35 @@ def main() -> int:
     image = bytearray(b"\xFF" * FLASH_SIZE)
     image[ROM_OFFSET : ROM_OFFSET + len(hdr)] = hdr
     image[ROM_OFFSET + len(hdr) : ROM_OFFSET + total_payload] = comp
+
+    if args.slot9 or args.slotA:
+        def prep_decl(path):
+            if not path:
+                return 0, b"", 0
+            d = open(path, "rb").read()
+            if len(d) == 0 or (len(d) % 4) != 0 or len(d) > 65536:
+                raise ValueError(f"{path}: Decl ROM size {len(d)} must be 4..65536 and multiple of 4")
+            return len(d), lz4_compress_block(d), word_sum_be(d)
+
+        s9_raw, s9_comp, s9_sum = prep_decl(args.slot9)
+        sa_raw, sa_comp, sa_sum = prep_decl(args.slotA)
+        s9_pad = s9_comp + b"\x00" * ((4 - len(s9_comp) % 4) % 4)
+        sa_pad = sa_comp + b"\x00" * ((4 - len(sa_comp) % 4) % 4)
+        decl_hdr = struct.pack(
+            ">IIIIIIII",
+            PMDR_MAGIC, s9_raw, len(s9_comp), s9_sum, sa_raw, len(sa_comp), sa_sum, 0,
+        )
+        decl_total = len(decl_hdr) + len(s9_pad) + len(sa_pad)
+        if decl_total > MAX_DECL_REGION:
+            print(f"ERROR: Decl ROM container {decl_total} B > {MAX_DECL_REGION} B", file=sys.stderr)
+            return 1
+        p = DECL_OFFSET
+        image[p : p + len(decl_hdr)] = decl_hdr
+        p += len(decl_hdr)
+        image[p : p + len(s9_pad)] = s9_pad
+        p += len(s9_pad)
+        image[p : p + len(sa_pad)] = sa_pad
+
     if args.mon_sense is not None:
         ptcf = struct.pack(">II", PTCF_MAGIC, args.mon_sense)
         image[PTCF_OFFSET : PTCF_OFFSET + len(ptcf)] = ptcf
@@ -66,7 +101,7 @@ def main() -> int:
     ratio = 100.0 * len(comp) / len(raw)
     print(
         f"Packed {args.input}: raw={len(raw)} B -> lz4={len(comp)} B ({ratio:.1f}%), "
-        f"total={total_payload} / {MAX_REGION} B at 0x{ROM_OFFSET:06X}"
+        f"total={total_payload} / {max_rom} B at 0x{ROM_OFFSET:06X}"
     )
     return 0
 

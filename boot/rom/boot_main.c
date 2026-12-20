@@ -35,8 +35,10 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_MMU_32BIT (1U << 3)
 #define SYS_CACHE_EN  (1U << 4)
 #define SYS_FLUSH     (1U << 5)
+#define SYS_SLOT9_EN  (1U << 6)
 #define SYS_TAP_SHIFT 8U
 #define SYS_TAP_MASK  (7U << 8)
+#define SYS_SLOTA_EN  (1U << 11)
 #define SYS_LPDDR_RDY (1U << 16)
 #define SYS_FLUSHING  (1U << 17)
 #define SYS_PMMU_EN   (1U << 31)
@@ -47,11 +49,13 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define MAC_ROM_HDR    ((volatile uint32_t *)0x40800000U)
 
 #define PMRM_MAGIC     0x504D524DU
+#define PMDR_MAGIC     0x504D4452U
 #define PRAM_MAGIC     0x5052414DU
 #define PTCF_MAGIC     0x50544346U
 #define WLSC_MAGIC     0x574C5343U
 #define BANKB_WLSC     (*(volatile uint32_t *)0x047FFFE0U)
 #define FLASH_ROM_OFF  0x00090000U
+#define FLASH_DECL_OFF 0x000EC000U
 #define FLASH_PTCF_OFF 0x000FA000U
 #define FLASH_PRAM_OFF 0x000FB000U
 #define MAX_ROM_BYTES  0x00080000U
@@ -153,6 +157,35 @@ static void fail_halt(const char *msg)
     }
 }
 
+static void load_decl_rom(uint32_t flash_off, uint32_t raw_len, uint32_t lz4_len,
+                          uint32_t expect_sum, uint32_t slot_top, uint32_t en_bit,
+                          const char *ok_msg)
+{
+    uint32_t sum = 0U;
+    uint32_t i;
+    uint8_t *dst;
+    volatile uint32_t *dst_w;
+
+    if (raw_len == 0U || raw_len > 65536U || (raw_len & 3U) != 0U ||
+        lz4_len == 0U || lz4_len > 65536U)
+        return;
+
+    SYS_CTRL |= en_bit;
+    dst = (uint8_t *)(uintptr_t)(slot_top - raw_len);
+    dst_w = (volatile uint32_t *)dst;
+
+    spi_read_flash(flash_off, (uint32_t *)SPI_STAGING, lz4_len);
+    if (lz4_decompress_block(SPI_STAGING, lz4_len, dst, raw_len) != (int)raw_len)
+        fail_halt("ERR DLZ\r\n");
+
+    for (i = 0U; i < (raw_len >> 2); i++)
+        sum += dst_w[i];
+    if (sum != expect_sum)
+        fail_halt("ERR DSUM\r\n");
+
+    uart_puts(ok_msg);
+}
+
 void boot_main(void)
 {
     uint32_t hdr[4];
@@ -210,7 +243,21 @@ void boot_main(void)
     if (sum != expect_sum)
         fail_halt("ERR SUM\r\n");
 
-    /* Seed 256-byte PRAM from SPI flash 0x0F_B000 if PRAM header is present */
+    /* Unpack NuBus Slot $9 / $A Decl ROMs if PMDR container exists at 0x0E_C000 */
+    {
+        uint32_t pmdr[8];
+        spi_read_flash(FLASH_DECL_OFF, pmdr, 32U);
+        if (pmdr[0] == PMDR_MAGIC) {
+            uint32_t s9_off = FLASH_DECL_OFF + 32U;
+            uint32_t sa_off = s9_off + ((pmdr[2] + 3U) & ~3U);
+            load_decl_rom(s9_off, pmdr[1], pmdr[2], pmdr[3], 0xFA000000U, SYS_SLOT9_EN, "SLOT9 OK\r\n");
+            load_decl_rom(sa_off, pmdr[4], pmdr[5], pmdr[6], 0xFB000000U, SYS_SLOTA_EN, "SLOTA OK\r\n");
+        }
+    }
+
+    /* Seed 256-byte PRAM from SPI flash 0x0F_B000 if PRAM header is present,
+     * otherwise seed valid default PRAM + Slot $9 startup when Slot $9 is enabled.
+     */
     {
         uint32_t pram_magic = 0U;
         spi_read_flash(FLASH_PRAM_OFF, &pram_magic, 4U);
@@ -223,6 +270,24 @@ void boot_main(void)
             }
             SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
             uart_puts("PRAM SEED\r\n");
+        } else if ((SYS_CTRL & SYS_SLOT9_EN) != 0U) {
+            static const uint8_t s9_pram_addrs[] = {
+                0x00U, 0x04U, 0x05U, 0x06U, 0x07U,
+                0x0CU, 0x0DU, 0x0EU, 0x0FU,
+                0x10U, 0x11U, 0x12U, 0x13U,
+                0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x7BU
+            };
+            static const uint8_t s9_pram_vals[] = {
+                0xA8U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
+                0x4EU, 0x75U, 0x4DU, 0x63U,
+                0x13U, 0x88U, 0x00U, 0x4CU,
+                0x00U, 0x01U, 0x00U, 0x00U, 0x09U, 0x80U
+            };
+            for (i = 0U; i < (uint32_t)sizeof(s9_pram_addrs); i++) {
+                SYS_PRAM_ADDR = s9_pram_addrs[i];
+                SYS_PRAM_DATA = s9_pram_vals[i];
+            }
+            SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
         }
     }
 

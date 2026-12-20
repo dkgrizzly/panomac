@@ -49,6 +49,20 @@ module panomac_sim_top #(
     output wire        vga_vsync,
     output wire        vga_blank_n,
 
+    output wire        usb_cs_n,
+    output wire        usb_rd_n,
+    output wire        usb_wr_n,
+    input  wire        usb_irq,
+    output wire [17:1] usb_a,
+    input  wire [15:0] sim_usb_d_i,
+    output wire [15:0] sim_usb_d_o,
+    output wire        sim_usb_d_oe,
+    input  wire        uhub_hs_ind,
+    input  wire        sim_uhub_scl_i,
+    output wire        sim_uhub_scl_oe_n,
+    input  wire        sim_uhub_sda_i,
+    output wire        sim_uhub_sda_oe_n,
+
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
     output wire [31:0] dbg_cpu_addr,
@@ -62,6 +76,8 @@ module panomac_sim_top #(
 
     wire audio_scl_unused, audio_sda_unused;
     wire sim_scl_oe_n, sim_sda_oe_n;
+    wire [15:0] usb_d_unused;
+    wire uhub_scl_unused, uhub_sda_unused;
 
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -70,6 +86,7 @@ module panomac_sim_top #(
         .clk_25            (clk_25),
         .rst_n             (rst_n),
         .pix_clk           (pix_clk),
+        .usb_dcm_locked    (1'b1),
         .lpddr_init_done   (lpddr_init_done),
         .lpddr_rd_tap      (lpddr_rd_tap),
         .mem_req           (mem_req),
@@ -109,6 +126,22 @@ module panomac_sim_top #(
         .vga_hsync         (vga_hsync),
         .vga_vsync         (vga_vsync),
         .vga_blank_n       (vga_blank_n),
+        .usb_cs_n          (usb_cs_n),
+        .usb_rd_n          (usb_rd_n),
+        .usb_wr_n          (usb_wr_n),
+        .usb_irq           (usb_irq),
+        .usb_a             (usb_a),
+        .usb_d             (usb_d_unused),
+        .uhub_hs_ind       (uhub_hs_ind),
+        .uhub_scl          (uhub_scl_unused),
+        .uhub_sda          (uhub_sda_unused),
+        .sim_usb_d_i       (sim_usb_d_i),
+        .sim_usb_d_o       (sim_usb_d_o),
+        .sim_usb_d_oe      (sim_usb_d_oe),
+        .sim_uhub_scl_i    (sim_uhub_scl_i),
+        .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
+        .sim_uhub_sda_i    (sim_uhub_sda_i),
+        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n),
         .dbg_sys_scratch   (dbg_sys_scratch),
         .dbg_pmmu_cnt      (dbg_pmmu_cnt),
         .dbg_cpu_addr      (dbg_cpu_addr),

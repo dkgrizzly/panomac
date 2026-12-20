@@ -58,7 +58,7 @@ module mac_rtc_pram (
     // Muxed serial read address so distributed RAM needs only one serial read port
     wire [7:0] next_byte = {shift_in[6:0], rtc_data_in};
     wire [7:0] ser_rd_addr =
-        ((state == ST_CMD1) && shift_in[6])                    ? {4'h0, shift_in[5:2]} :
+        ((state == ST_CMD1) && next_byte[6])                   ? {4'h0, next_byte[5:2]} :
         ((state == ST_CMD1) && (next_byte[6:4] == 3'b010))     ? {4'h1, 2'b00, next_byte[3:2]} :
         {cmd1[2:0], next_byte[6:2]};
     wire [7:0] ser_pram_byte = pram[ser_rd_addr];
