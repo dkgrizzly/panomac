@@ -25,12 +25,14 @@ _start:
     move.l  #3, 0x40008(%a1)
     move.l  0x40004(%a1), %d1
 
-    /* Write and readback ISP1760 HC_SCRATCH (+0x0308) */
+    /* Write and readback ISP1760 HC_SCRATCH (+0x0308); allow PMRD-only fallback if SYS_ROMDISK != 0 */
     move.l  #0x504D3931, %d0        /* 'PM91' */
     move.l  %d0, 0x0308(%a1)
     move.l  0x0308(%a1), %d2
     cmp.l   %d0, %d2
     beq.s   3f
+    tst.l   0x14(%a2)               /* SYS_ROMDISK (+0x20 relative to +0x0C) */
+    bne.s   3f
     move.l  #0xBAD90001, (%a2)
     bra.s   4f
 3:

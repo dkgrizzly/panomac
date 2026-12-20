@@ -168,6 +168,7 @@ typedef struct {
     uint8_t       dev_idx;
     uint8_t       is_ufi;
     uint8_t       is_cbi;
+    uint8_t       is_romdisk;
     uint8_t       ready;
     uint8_t       write_prot;
     uint8_t       media_present;
@@ -266,5 +267,6 @@ int  usb_int_in_arm_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, ui
 int  usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
                           void *buf, uint16_t max_len);
 void usb_int_in_clear_slots(usb9_state_t *st);
+int  usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
 
 #endif /* USB9_STATE_H */

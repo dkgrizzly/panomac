@@ -19,6 +19,7 @@ module tb_mac_mmu_pmmu;
     reg  [4:0]  vram_32k     = 5'd0;
     reg         slot9_en     = 1'b0;
     reg         slotA_en     = 1'b0;
+    reg  [6:0]  rd_page      = 7'd0;
 
     wire        sel_boot_rom, sel_boot_sram, sel_sys_regs;
     wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_ariel, sel_slot9_usb, sel_io_stubs;
@@ -35,6 +36,7 @@ module tb_mac_mmu_pmmu;
         .vram_32k     (vram_32k),
         .slot9_en     (slot9_en),
         .slotA_en     (slotA_en),
+        .rd_page      (rd_page),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
@@ -165,9 +167,15 @@ module tb_mac_mmu_pmmu;
         if (!sel_gpio) begin $display("FAIL 24b FF gpio alias"); $finish; end
         mmu_cpu_addr = 32'hEEF0_4000; #1;
         if (!sel_io_stubs) begin $display("FAIL 24b mac_io"); $finish; end
+        rd_page = 7'd5;
+        mmu_cpu_addr = 32'h00FF_8200; #1;
+        if (!sel_lpddr || lpddr_addr !== (25'h190_0000 + (25'd5 << 15) + 25'h200)) begin $display("FAIL 24b romdisk=%x", lpddr_addr); $finish; end
 
         // --- Mac IIci Post-SetupMMU logical translation (vram_32k = 10 -> 320 KB) ---
         mmu_active = 1'b1; vram_32k = 5'd10; mmu_32bit = 1'b1;
+        rd_page = 7'd17;
+        mmu_cpu_addr = 32'h50FF_9400; #1;
+        if (!sel_lpddr || lpddr_addr !== (25'h190_0000 + (25'd17 << 15) + 25'h1400)) begin $display("FAIL 32b romdisk=%x", lpddr_addr); $finish; end
         mmu_cpu_addr = 32'h0000_0108; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h100_0108) begin $display("FAIL mmu log low=%x", lpddr_addr); $finish; end
         mmu_cpu_addr = 32'h007A_FFFF; #1;

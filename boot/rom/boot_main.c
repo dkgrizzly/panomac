@@ -16,6 +16,9 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_PRAM_ADDR (*(volatile uint32_t *)0xF0010010U)
 #define SYS_PRAM_DATA (*(volatile uint32_t *)0xF0010014U)
 #define SYS_VIDEO     (*(volatile uint32_t *)0xF0010018U)
+#define SYS_TIME_US   (*(volatile uint32_t *)0xF001001CU)
+#define SYS_ROMDISK   (*(volatile uint32_t *)0xF0010020U)
+#define SYS_RD_PAGE   (*(volatile uint32_t *)0xF0010024U)
 
 #define GPIO_OUT      (*(volatile uint32_t *)0xF0011000U)
 #define GPIO_IN       (*(volatile uint32_t *)0xF0011004U)
@@ -28,6 +31,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SPI_XFER32    (*(volatile uint32_t *)0xF001200CU)
 
 #define IDT_WORD      (*(volatile uint32_t *)0xF0013000U)
+#define IDT_STAT      (*(volatile uint32_t *)0xF0013004U)
 
 #define SYS_BOOT_OVL  (1U << 0)
 #define SYS_ROM_OVL   (1U << 1)
@@ -43,25 +47,28 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_FLUSHING  (1U << 17)
 #define SYS_PMMU_EN   (1U << 31)
 
-#define LPDDR_CAL_BUF  ((volatile uint32_t *)0x01900000U)
-#define SPI_STAGING    ((uint8_t *)0x01910000U)
+#define LPDDR_CAL_BUF  ((volatile uint32_t *)0x01F00000U)
+#define SPI_STAGING    ((uint8_t *)0x01D00000U)
+#define ROMDISK_DST    ((uint8_t *)0x01900000U)
+#define ROMDISK_HDR    ((volatile uint32_t *)0x01900000U)
 #define MAC_ROM_DST    ((uint8_t *)0x40800000U)
 #define MAC_ROM_HDR    ((volatile uint32_t *)0x40800000U)
 
 #define PMRM_MAGIC     0x504D524DU
 #define PMDR_MAGIC     0x504D4452U
+#define PMRD_MAGIC     0x504D5244U
 #define PRAM_MAGIC     0x5052414DU
 #define PTCF_MAGIC     0x50544346U
 #define WLSC_MAGIC     0x574C5343U
 #define BANKB_WLSC     (*(volatile uint32_t *)0x047FFFE0U)
-#define FLASH_ROM_OFF  0x00090000U
-#define FLASH_DECL_OFF 0x000EC000U
-#define FLASH_PTCF_OFF 0x000FA000U
-#define FLASH_PRAM_OFF 0x000FB000U
-#define MAX_ROM_BYTES  0x00080000U
+#define FLASH_ROM_OFF_4MB 0x000C0000U
+#define FLASH_ROM_OFF_1MB 0x00090000U
+#define MAX_ROM_BYTES     0x00080000U
+#define MAX_RD_BYTES      0x00400000U
+#define MAX_RD_LZ4        0x002F0000U
 
-#define IDT_WORD_640X480  0x347CE0U
-#define IDT_WORD_1024X768 0x311C96U
+#define IDT_WORD_640X480  0x325CACU
+#define IDT_WORD_1024X768 0x331C8AU
 
 static void uart_putc(char c)
 {
@@ -128,12 +135,40 @@ static uint32_t calibrate_lpddr(void)
     return tap;
 }
 
+static void spi_wakeup(void)
+{
+    uint32_t t0;
+
+    /* Release SPI flash from Deep Power-Down (G1 MX25L3233F / M25P40). */
+    SPI_CTRL = 0x0101U; /* CS active, clk_div=1 (6.25 MHz) */
+    while (SPI_STAT & 1U) {
+    }
+    SPI_XFER8 = 0xFFU;
+    while (SPI_STAT & 1U) {
+    }
+    SPI_CTRL = 0x0100U;
+    t0 = SYS_TIME_US;
+    while ((SYS_TIME_US - t0) < 10U) {
+    }
+
+    SPI_CTRL = 0x0101U;
+    while (SPI_STAT & 1U) {
+    }
+    SPI_XFER8 = 0xABU;
+    while (SPI_STAT & 1U) {
+    }
+    SPI_CTRL = 0x0100U;
+    t0 = SYS_TIME_US;
+    while ((SYS_TIME_US - t0) < 100U) {
+    }
+}
+
 static void spi_read_flash(uint32_t addr, uint32_t *dst_words, uint32_t nbytes)
 {
     uint32_t i;
     uint32_t nwords = (nbytes + 3U) >> 2;
 
-    SPI_CTRL = 0x0001U; /* CS active, clk_div=0 (fastest) */
+    SPI_CTRL = 0x0101U; /* CS active, clk_div=1 (6.25 MHz) */
     while (SPI_STAT & 1U) {
     }
     SPI_XFER32 = (0x03U << 24) | (addr & 0x00FFFFFFU);
@@ -145,13 +180,13 @@ static void spi_read_flash(uint32_t addr, uint32_t *dst_words, uint32_t nbytes)
         }
         dst_words[i] = SPI_XFER32;
     }
-    SPI_CTRL = 0x0000U;
+    SPI_CTRL = 0x0100U;
 }
 
 static void fail_halt(const char *msg)
 {
     uart_puts(msg);
-    GPIO_OUT = 0x01U; /* Red LED on */
+    GPIO_OUT = 0x71U; /* Red LED on, keep resets released */
     SYS_SCRATCH = 0xDEAD0001U;
     for (;;) {
     }
@@ -192,12 +227,14 @@ void boot_main(void)
     uint32_t ptcf[2];
     uint32_t sense = 6U;
     uint32_t tap;
+    uint32_t rom_off = FLASH_ROM_OFF_4MB;
+    uint32_t decl_off, ptcf_off, pram_off, rd_off;
     uint32_t raw_len, lz4_len, expect_sum;
     uint32_t sum = 0U;
     uint32_t i;
     int dec_len;
 
-    GPIO_OUT = 0x72U; /* Release usb_rst_n/uhub_rst_n/eth_rst_n; green LED */
+    GPIO_OUT = 0x74U; /* Release usb_rst_n/uhub_rst_n/eth_rst_n; blue LED (boot start) */
     uart_puts("PanoMac M1 Boot\r\n");
 
     while (!(SYS_CTRL & SYS_LPDDR_RDY)) {
@@ -208,8 +245,25 @@ void boot_main(void)
     uart_putc((char)('0' + (int)tap));
     uart_puts("\r\n");
 
-    /* Read PTCF monitor-sense config at 0x0FA000 (default 6=640x480, 2=512x384 doubled) */
-    spi_read_flash(FLASH_PTCF_OFF, ptcf, 8U);
+    GPIO_OUT = 0x76U; /* Cyan LED (SPI flash / ROM unpack) */
+    spi_wakeup();
+
+    /* Locate PMRM header at 0x0C_0000 (4 MB G1 layout) or fall back to 0x09_0000 (1 MB/sim) */
+    spi_read_flash(rom_off, hdr, 16U);
+    if (hdr[0] != PMRM_MAGIC) {
+        rom_off = FLASH_ROM_OFF_1MB;
+        spi_read_flash(rom_off, hdr, 16U);
+    }
+    if (hdr[0] != PMRM_MAGIC)
+        fail_halt("ERR HDR\r\n");
+
+    decl_off = rom_off + 0x0005C000U;
+    ptcf_off = rom_off + 0x0006A000U;
+    pram_off = rom_off + 0x0006B000U;
+    rd_off   = rom_off + 0x00070000U;
+
+    /* Read PTCF monitor-sense config (default 6=640x480, 2=512x384 doubled) */
+    spi_read_flash(ptcf_off, ptcf, 8U);
     if (ptcf[0] == PTCF_MAGIC) {
         uint32_t cfg_sense = ptcf[1] & 7U;
         if (cfg_sense == 2U || cfg_sense == 6U)
@@ -220,11 +274,8 @@ void boot_main(void)
 
     /* Program ICS307M pixel clock before ROM unpack so VCO settles cleanly */
     IDT_WORD = (sense == 2U) ? IDT_WORD_1024X768 : IDT_WORD_640X480;
-
-    /* Read 16-byte PMRM header from SPI flash offset 0x09_0000 */
-    spi_read_flash(FLASH_ROM_OFF, hdr, 16U);
-    if (hdr[0] != PMRM_MAGIC)
-        fail_halt("ERR HDR\r\n");
+    while (IDT_STAT & 1U) {
+    }
 
     raw_len = hdr[1];
     lz4_len = hdr[2];
@@ -232,7 +283,7 @@ void boot_main(void)
     if (raw_len == 0U || raw_len > MAX_ROM_BYTES || lz4_len == 0U || lz4_len > MAX_ROM_BYTES)
         fail_halt("ERR LEN\r\n");
 
-    spi_read_flash(FLASH_ROM_OFF + 16U, (uint32_t *)SPI_STAGING, lz4_len);
+    spi_read_flash(rom_off + 16U, (uint32_t *)SPI_STAGING, lz4_len);
 
     dec_len = lz4_decompress_block(SPI_STAGING, lz4_len, MAC_ROM_DST, MAX_ROM_BYTES);
     if (dec_len != (int)raw_len)
@@ -243,27 +294,53 @@ void boot_main(void)
     if (sum != expect_sum)
         fail_halt("ERR SUM\r\n");
 
-    /* Unpack NuBus Slot $9 / $A Decl ROMs if PMDR container exists at 0x0E_C000 */
+    /* Unpack NuBus Slot $9 / $A Decl ROMs if PMDR container exists */
     {
         uint32_t pmdr[8];
-        spi_read_flash(FLASH_DECL_OFF, pmdr, 32U);
+        spi_read_flash(decl_off, pmdr, 32U);
         if (pmdr[0] == PMDR_MAGIC) {
-            uint32_t s9_off = FLASH_DECL_OFF + 32U;
+            uint32_t s9_off = decl_off + 32U;
             uint32_t sa_off = s9_off + ((pmdr[2] + 3U) & ~3U);
             load_decl_rom(s9_off, pmdr[1], pmdr[2], pmdr[3], 0xFA000000U, SYS_SLOT9_EN, "SLOT9 OK\r\n");
             load_decl_rom(sa_off, pmdr[4], pmdr[5], pmdr[6], 0xFB000000U, SYS_SLOTA_EN, "SLOTA OK\r\n");
         }
     }
 
-    /* Seed 256-byte PRAM from SPI flash 0x0F_B000 if PRAM header is present,
+    /* Unpack optional 4 MB Flash PMRD ROM disk into LPDDR $0190_0000..$01CF_FFFF */
+    SYS_ROMDISK = 0U;
+    SYS_RD_PAGE = 0U;
+    {
+        uint32_t rdhdr[4];
+        spi_read_flash(rd_off, rdhdr, 16U);
+        if (rdhdr[0] == PMRD_MAGIC) {
+            uint32_t rd_raw = rdhdr[1];
+            uint32_t rd_lz4 = rdhdr[2];
+            uint32_t rd_exp = rdhdr[3];
+            uint32_t rd_sum = 0U;
+            if (rd_raw > 0U && rd_raw <= MAX_RD_BYTES && (rd_raw & 511U) == 0U &&
+                rd_lz4 > 0U && rd_lz4 <= MAX_RD_LZ4) {
+                spi_read_flash(rd_off + 16U, (uint32_t *)SPI_STAGING, rd_lz4);
+                if (lz4_decompress_block(SPI_STAGING, rd_lz4, ROMDISK_DST, MAX_RD_BYTES) != (int)rd_raw)
+                    fail_halt("ERR RDLZ\r\n");
+                for (i = 0U; i < (rd_raw >> 2); i++)
+                    rd_sum += ROMDISK_HDR[i];
+                if (rd_sum != rd_exp)
+                    fail_halt("ERR RDSUM\r\n");
+                SYS_ROMDISK = rd_raw >> 9;
+                uart_puts("ROMDISK OK\r\n");
+            }
+        }
+    }
+
+    /* Seed 256-byte PRAM from SPI flash if PRAM header is present,
      * otherwise seed valid default PRAM + Slot $9 startup when Slot $9 is enabled.
      */
     {
         uint32_t pram_magic = 0U;
-        spi_read_flash(FLASH_PRAM_OFF, &pram_magic, 4U);
+        spi_read_flash(pram_off, &pram_magic, 4U);
         if (pram_magic == PRAM_MAGIC) {
             uint8_t *pram_buf = SPI_STAGING;
-            spi_read_flash(FLASH_PRAM_OFF + 4U, (uint32_t *)pram_buf, 256U);
+            spi_read_flash(pram_off + 4U, (uint32_t *)pram_buf, 256U);
             for (i = 0U; i < 256U; i++) {
                 SYS_PRAM_ADDR = i;
                 SYS_PRAM_DATA = pram_buf[i];
@@ -295,6 +372,7 @@ void boot_main(void)
     SYS_VIDEO = (1U << 3) | (sense & 7U);
 
     cache_flush_sync();
+    GPIO_OUT = 0x72U; /* Green LED: Mac ROM handoff */
     uart_puts("ROM OK\r\n");
 
     /* Write-protect ROM shadows and drop boot/ROM overlays so Bank A starts at $0 */

@@ -46,7 +46,8 @@ PANOMAC_M1_VERILOG := \
         tg68k-verilog boot-rom slot9-decl test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
-        panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check clean
+        panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check \
+        panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -72,8 +73,12 @@ help:
 	@echo "  make panomac-m3-par-check - Run ISE XST->MAP->PAR->TRCE timing closure for M3"
 	@echo "  make panomac-m4-xst-check - Verify M4 SoC + Slot 9 USB synthesis via ISE XST"
 	@echo "  make panomac-m5-xst-check - Verify M5 SoC synthesis + BRAM count via ISE XST"
-	@echo "  make panomac-m6-xst-check - Verify M6 SoC synthesis + BRAM count via ISE XST"
-	@echo "  make clean              - Remove build artifacts"
+	@echo "  make panomac-m6-xst-check  - Verify M6 SoC synthesis + BRAM count via ISE XST"
+	@echo "  make panomac-g1-bit        - Build full Panologic G1 bitstream + compressed .bin"
+	@echo "  make spi-over-jtag-g1-bit  - Build XC3S1600E SPI-over-JTAG bridge bitstream"
+	@echo "  make panomac-g1-images     - Pack 1 MB & 4 MB (macrd/macrd7) SPI flash images"
+	@echo "  make test-romdisk-verilator - Verify PMRD ROM disk boot in Verilator"
+	@echo "  make clean                 - Remove build artifacts"
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
@@ -344,6 +349,77 @@ test-m6-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_fl
 	$(BUILD_DIR)/obj_m6/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_m4.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m6_usb_floppy.img
 
 panomac-m6-xst-check: panomac-m1-xst-check
+
+panomac-g1-bit: boot-rom constraints/panomac_g1.ucf
+	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
+	@rm -f $(BUILD_DIR)/panomac_g1.prj $(BUILD_DIR)/panomac_g1.xst
+	@for f in $(TG68K_VHDL_SRCS); do echo "vhdl work \"../$$f\"" >> $(BUILD_DIR)/panomac_g1.prj; done
+	@echo "verilog work \"../rtl/top/clock_reset_gen.v\"" >> $(BUILD_DIR)/panomac_g1.prj
+	@echo "verilog work \"../rtl/mem/lpddr_ctrl.v\"" >> $(BUILD_DIR)/panomac_g1.prj
+	@echo "verilog work \"../rtl/mem/lpddr_phy_s3e.v\"" >> $(BUILD_DIR)/panomac_g1.prj
+	@for f in $(PANOMAC_M1_VERILOG); do echo "verilog work \"../$$f\"" >> $(BUILD_DIR)/panomac_g1.prj; done
+	@echo "verilog work \"../rtl/top/panomac_g1_top.v\"" >> $(BUILD_DIR)/panomac_g1.prj
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_g1.prj -ifmt mixed -ofn panomac_g1 -ofmt NGC -p $(G1_PART) -top panomac_g1_top -opt_mode Speed -opt_level 1 -use_new_parser yes -fsm_extract NO\n" > $(BUILD_DIR)/panomac_g1.xst
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	xst -ifn panomac_g1.xst -ofn panomac_g1.syr && \
+	ngdbuild -p $(G1_PART) -uc ../constraints/panomac_g1.ucf panomac_g1.ngc panomac_g1.ngd && \
+	map -p $(G1_PART) -pr b -ol high -w -o panomac_g1_map.ncd panomac_g1.ngd panomac_g1.pcf && \
+	par -ol high -w panomac_g1_map.ncd panomac_g1.ncd panomac_g1.pcf && \
+	trce -v 3 -s 5 -n 5 -fastpaths panomac_g1.ncd panomac_g1.pcf -o panomac_g1.twr && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g Compress panomac_g1.ncd panomac_g1.bit panomac_g1.pcf && \
+	$(PYTHON) ../tools/bit2bin.py panomac_g1.bit -o panomac_g1.bin && \
+	bitgen -w -g StartupClk:JtagClk panomac_g1.ncd panomac_g1_jtag.bit panomac_g1.pcf
+	@ls -lh $(BUILD_DIR)/panomac_g1.bit $(BUILD_DIR)/panomac_g1.bin $(BUILD_DIR)/panomac_g1_jtag.bit
+	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/panomac_g1.twr | head -n 10 || true
+
+spi-over-jtag-g1-bit: $(BUILD_DIR) rtl/top/spi_over_jtag_g1.v constraints/spi_over_jtag_g1.ucf
+	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
+	@printf "verilog work \"../rtl/top/spi_over_jtag_g1.v\"\n" > $(BUILD_DIR)/spi_over_jtag_g1.prj
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn spi_over_jtag_g1.prj -ifmt mixed -ofn spi_over_jtag_g1 -ofmt NGC -p $(G1_PART) -top spi_over_jtag_g1 -opt_mode Speed -opt_level 1 -use_new_parser yes\n" > $(BUILD_DIR)/spi_over_jtag_g1.xst
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	xst -ifn spi_over_jtag_g1.xst -ofn spi_over_jtag_g1.syr && \
+	ngdbuild -p $(G1_PART) -uc ../constraints/spi_over_jtag_g1.ucf spi_over_jtag_g1.ngc spi_over_jtag_g1.ngd && \
+	map -p $(G1_PART) -pr b -w -o spi_over_jtag_g1_map.ncd spi_over_jtag_g1.ngd spi_over_jtag_g1.pcf && \
+	par -w spi_over_jtag_g1_map.ncd spi_over_jtag_g1.ncd spi_over_jtag_g1.pcf && \
+	bitgen -w -g StartupClk:JtagClk spi_over_jtag_g1.ncd spi_over_jtag_g1.bit spi_over_jtag_g1.pcf
+	@ls -lh $(BUILD_DIR)/spi_over_jtag_g1.bit
+
+panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin tools/pack_panomac.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
+		--slot9 $(BUILD_DIR)/slot9_decl.bin -o $(BUILD_DIR)/panomac_g1_base.bin
+	@if [ -f $(BUILD_DIR)/macrd.dsk ]; then \
+		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --romdisk $(BUILD_DIR)/macrd.dsk -o $(BUILD_DIR)/panomac_g1_macrd.bin; \
+	fi
+	@if [ -f $(BUILD_DIR)/macrd7.dsk ]; then \
+		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
+	fi
+
+$(BUILD_DIR)/rd_bootblock.bin: $(BUILD_DIR) fw/test_romdisk/rd_bootblock.S
+	$(M68K_AS) -m68020 fw/test_romdisk/rd_bootblock.S -o $(BUILD_DIR)/rd_bootblock.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/rd_bootblock.o $@
+
+$(BUILD_DIR)/mac_iici_flash_romdisk.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/rd_bootblock.bin tools/pack_panomac.py
+	$(PYTHON) -c "import struct; d=bytearray(65536); bb=open('$(BUILD_DIR)/rd_bootblock.bin','rb').read(); assert len(bb)<=1024; d[:len(bb)]=bb; struct.pack_into('>HI',d,1024,0x4244,0); open('$(BUILD_DIR)/rd_test.img','wb').write(d)"
+	dd if=/dev/zero of=$(BUILD_DIR)/dummy_bit.bin bs=1024 count=4 status=none
+	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/dummy_bit.bin --rom $(MAC_ROM) \
+		--slot9 $(BUILD_DIR)/slot9_decl.bin --romdisk $(BUILD_DIR)/rd_test.img --pad-4mb -o $@
+
+test-romdisk-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_romdisk.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_romdisk.cpp
+	@mkdir -p $(BUILD_DIR)/obj_romdisk
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_romdisk \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_romdisk.cpp
+	$(BUILD_DIR)/obj_romdisk/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_romdisk.bin
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

@@ -16,6 +16,7 @@ module mac_mmu_addr (
     input  wire [4:0]  vram_32k,
     input  wire        slot9_en,
     input  wire        slotA_en,
+    input  wire [6:0]  rd_page,
 
     output reg         sel_boot_rom,
     output reg         sel_boot_sram,
@@ -91,6 +92,10 @@ module mac_mmu_addr (
                 sel_sys_regs = 1'b1;
             end else if (io_lo[23:12] == 12'hFF1) begin
                 sel_gpio = 1'b1;
+            end else if (io_lo[23:15] == 9'h1FF) begin
+                // $50FF_8000-$50FF_FFFF (32b) & $FF_8000-$FF_FFFF (24b): 32 KB paged ROM disk window
+                sel_lpddr  = 1'b1;
+                lpddr_addr = 25'h190_0000 + {3'd0, rd_page, io_lo[14:0]};
             end else if (io_18[17:13] == 5'b0_0000) begin
                 // $0_0000 - $0_1FFF within 256 KB block (e.g. $50F0_0000 & $50F4_0000): VIA1
                 sel_via1 = 1'b1;

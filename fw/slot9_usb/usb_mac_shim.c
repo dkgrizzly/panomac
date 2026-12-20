@@ -242,15 +242,8 @@ static int16_t alloc_free_drive_num(const usb9_state_t *st, uint8_t is_ufi)
     return (int16_t)(8 + st->drive_count);
 }
 
-static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx, uint8_t *next_scsi_id)
+static void install_drive_dqe(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t *next_scsi_id)
 {
-    if (st->drive_count >= USB9_MAX_DRIVES)
-        return;
-
-    usb_msc_drive_t *drv = &st->drives[st->drive_count];
-    if (usb_msc_init_drive(st, drv, dev_idx) != 0)
-        return;
-
     drv->drv_num = alloc_free_drive_num(st, drv->is_ufi);
     drv->scsi_id = drv->is_ufi ? 0xFFu : (*next_scsi_id)++;
 
@@ -270,22 +263,100 @@ static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx, uint8_t *next_
     st->drive_count++;
 }
 
+static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx, uint8_t *next_scsi_id)
+{
+    if (st->drive_count >= USB9_MAX_DRIVES)
+        return;
+
+    usb_msc_drive_t *drv = &st->drives[st->drive_count];
+    if (usb_msc_init_drive(st, drv, dev_idx) != 0)
+        return;
+
+    install_drive_dqe(st, drv, next_scsi_id);
+}
+
+static void register_romdisk_drive(usb9_state_t *st, uint8_t *next_scsi_id)
+{
+    if (st->drive_count >= USB9_MAX_DRIVES)
+        return;
+
+    uint32_t rd_blocks = *(volatile uint32_t *)(usb9_sys_base() + 0x0020u);
+    if (rd_blocks == 0u || rd_blocks > 8192u)
+        return;
+
+    usb_msc_drive_t *drv = &st->drives[st->drive_count];
+    uint8_t *p = (uint8_t *)drv;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(*drv); i++)
+        p[i] = 0u;
+
+    drv->active        = 1u;
+    drv->is_romdisk    = 1u;
+    drv->ready         = 1u;
+    drv->media_present = 1u;
+    drv->block_count   = rd_blocks;
+    drv->block_size    = 512u;
+    drv->part_lba      = 0u;
+    drv->part_blocks   = rd_blocks;
+    install_drive_dqe(st, drv, next_scsi_id);
+}
+
+int usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write)
+{
+    uint32_t sys_base  = usb9_sys_base();
+    uint32_t rd_blocks = *(volatile uint32_t *)(sys_base + 0x0020u);
+    if (!buf || lba + blocks > rd_blocks)
+        return -1;
+
+    uint8_t *ptr = (uint8_t *)buf;
+    for (uint32_t b = 0u; b < blocks; b++) {
+        uint32_t cur = lba + b;
+        *(volatile uint32_t *)(sys_base + 0x0024u) = (cur >> 6);
+        uint32_t win_addr = sys_base + 0x8000u + ((cur & 63u) << 9);
+        if ((((uintptr_t)ptr) & 3u) == 0u) {
+            volatile uint32_t *w32 = (volatile uint32_t *)win_addr;
+            uint32_t *b32 = (uint32_t *)ptr;
+            if (is_write) {
+                for (uint32_t w = 0u; w < 128u; w++)
+                    w32[w] = b32[w];
+            } else {
+                for (uint32_t w = 0u; w < 128u; w++)
+                    b32[w] = w32[w];
+            }
+        } else {
+            volatile uint8_t *w8 = (volatile uint8_t *)win_addr;
+            if (is_write) {
+                for (uint32_t k = 0u; k < 512u; k++)
+                    w8[k] = ptr[k];
+            } else {
+                for (uint32_t k = 0u; k < 512u; k++)
+                    ptr[k] = w8[k];
+            }
+        }
+        ptr += 512u;
+    }
+    return 0;
+}
+
 static void attach_storage_drives(usb9_state_t *st)
 {
     uint8_t next_scsi_id = 0u;
     st->drive_count = 0u;
 
-    /* Register fixed BOT drives first so ROM StartBoot tries HD before UFI floppy */
+    /* Order: fixed USB BOT HDs -> PMRD ROM disk -> USB UFI floppies */
     for (uint8_t ufi_pass = 0u; ufi_pass < 2u; ufi_pass++) {
-        for (uint8_t d = 0u; d < USB_MAX_DEVS && st->drive_count < USB9_MAX_DRIVES; d++) {
-            const usb_device_t *dev = &st->bus.devs[d];
-            if (dev->addr == 0u || !dev->has_msc)
-                continue;
-            uint8_t is_ufi = (dev->msc_subclass == 0x04u) ? 1u : 0u;
-            if (is_ufi != ufi_pass)
-                continue;
-            register_usb_drive(st, d, &next_scsi_id);
+        if (st->usb_ready) {
+            for (uint8_t d = 0u; d < USB_MAX_DEVS && st->drive_count < USB9_MAX_DRIVES; d++) {
+                const usb_device_t *dev = &st->bus.devs[d];
+                if (dev->addr == 0u || !dev->has_msc)
+                    continue;
+                uint8_t is_ufi = (dev->msc_subclass == 0x04u) ? 1u : 0u;
+                if (is_ufi != ufi_pass)
+                    continue;
+                register_usb_drive(st, d, &next_scsi_id);
+            }
         }
+        if (ufi_pass == 0u)
+            register_romdisk_drive(st, &next_scsi_id);
     }
 }
 
@@ -391,7 +462,9 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
     volatile uint32_t *hc_scratch  = (volatile uint32_t *)(usb9_usb_base() + ISP_SCRATCH_OFF);
     volatile uint32_t *sys_scratch = (volatile uint32_t *)(usb9_sys_base() + SYS_SCRATCH_OFF);
 
-    if (*hc_scratch != PM91_MAGIC && !st->open_ok) {
+    uint32_t rd_blocks = *(volatile uint32_t *)(usb9_sys_base() + 0x0020u);
+    uint8_t  usb_hw_ok = (*hc_scratch == PM91_MAGIC || st->open_ok) ? 1u : 0u;
+    if (!usb_hw_ok && rd_blocks == 0u) {
         *sys_scratch = 0xBAD90002u;
         return -1;
     }
@@ -400,18 +473,22 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
     st->mouse_btn_down = 0u;
     MAC_MB_STATE       = 0x80u;
 
-    int rc = usb_isp1760_init(st);
-    if (rc >= 0) {
-        st->usb_ready = 1u;
-        attach_hid_endpoints(st);
-        attach_storage_drives(st);
-        usb9_scsi_install(st, clean_mac_ptr(scsi_fn));
+    if (usb_hw_ok) {
+        int rc = usb_isp1760_init(st);
+        if (rc >= 0) {
+            st->usb_ready = 1u;
+            attach_hid_endpoints(st);
+        }
     }
+    attach_storage_drives(st);
+    usb9_scsi_install(st, clean_mac_ptr(scsi_fn));
 
-    *hc_scratch = PM9O_MAGIC;
-    if (*hc_scratch != PM9O_MAGIC) {
-        *sys_scratch = 0xBAD90002u;
-        return -1;
+    if (usb_hw_ok) {
+        *hc_scratch = PM9O_MAGIC;
+        if (*hc_scratch != PM9O_MAGIC && rd_blocks == 0u) {
+            *sys_scratch = 0xBAD90002u;
+            return -1;
+        }
     }
     *sys_scratch = PM9O_MAGIC;
     st->open_ok  = 1u;
@@ -546,9 +623,14 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
         return -50;
 
     if (blocks > 0u) {
-        st->in_poll = 1u;
-        int xrc = usb_msc_rw_blocks(st, drv, lba, blocks, buf, is_write ? 0u : 1u);
-        st->in_poll = 0u;
+        int xrc;
+        if (drv->is_romdisk) {
+            xrc = usb9_romdisk_rw(lba, blocks, buf, is_write);
+        } else {
+            st->in_poll = 1u;
+            xrc = usb_msc_rw_blocks(st, drv, lba, blocks, buf, is_write ? 0u : 1u);
+            st->in_poll = 0u;
+        }
         if (xrc != 0)
             return is_write ? -20 : -19; /* writErr / readErr */
     }

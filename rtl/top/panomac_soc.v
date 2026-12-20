@@ -120,6 +120,8 @@ module panomac_soc #(
     reg [31:0] reg_sys_scratch  = 32'd0;
     reg [2:0]  reg_mon_sense    = 3'b110; // Default 13" RGB 640x480
     reg        reg_vid_en       = 1'b0;   // Enabled by boot stub before Mac ROM entry
+    reg [31:0] reg_romdisk_blocks = 32'd0;
+    reg [6:0]  reg_rd_page      = 7'd0;
 
     // PRAM MMIO seed/readback control ($F001_0010 ADDR, $F001_0014 DATA)
     reg [7:0]  reg_pram_addr    = 8'd0;
@@ -250,6 +252,7 @@ module panomac_soc #(
         .vram_32k     (vram_32k),
         .slot9_en     (reg_slot9_en),
         .slotA_en     (reg_slotA_en),
+        .rd_page      (reg_rd_page),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
@@ -380,38 +383,42 @@ module panomac_soc #(
 
     reg [31:0] sys_rd_word;
     always @(*) begin
-        case (cpu_addr[4:2])
-            3'd0: sys_rd_word = sys_ctrl_word;
-            3'd1: sys_rd_word = 32'h504D_0005;
-            3'd2: sys_rd_word = pmmu_cnt;
-            3'd3: sys_rd_word = reg_sys_scratch;
-            3'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
-            3'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
-            3'd6: sys_rd_word = {24'd0, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
-            3'd7: sys_rd_word = reg_time_us;
+        case (cpu_addr[5:2])
+            4'd0: sys_rd_word = sys_ctrl_word;
+            4'd1: sys_rd_word = 32'h504D_0009;
+            4'd2: sys_rd_word = pmmu_cnt;
+            4'd3: sys_rd_word = reg_sys_scratch;
+            4'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
+            4'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
+            4'd6: sys_rd_word = {24'd0, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
+            4'd7: sys_rd_word = reg_time_us;
+            4'd8: sys_rd_word = reg_romdisk_blocks;
+            4'd9: sys_rd_word = {25'd0, reg_rd_page};
             default: sys_rd_word = 32'd0;
         endcase
     end
 
     always @(posedge clk_25 or negedge rst_n) begin
         if (!rst_n) begin
-            reg_boot_overlay <= 1'b1;
-            reg_rom_overlay  <= 1'b0;
-            reg_rom_wp       <= 1'b0;
-            reg_mmu_32bit    <= 1'b1;
-            reg_cache_en     <= 1'b1;
-            reg_slot9_en     <= 1'b0;
-            reg_slotA_en     <= 1'b0;
-            reg_mmu_active   <= 1'b0;
-            reg_fp24_hi      <= 4'd0;
-            reg_fp24_lo15    <= 1'b0;
-            reg_fp24_seen    <= 1'b0;
-            reg_pmmu_stub_en <= 1'b1;
-            reg_rd_tap       <= 3'd4;
-            cache_flush_req  <= 1'b0;
-            reg_sys_scratch  <= 32'd0;
-            reg_mon_sense    <= 3'b110;
-            reg_vid_en       <= 1'b0;
+            reg_boot_overlay   <= 1'b1;
+            reg_rom_overlay    <= 1'b0;
+            reg_rom_wp         <= 1'b0;
+            reg_mmu_32bit      <= 1'b1;
+            reg_cache_en       <= 1'b1;
+            reg_slot9_en       <= 1'b0;
+            reg_slotA_en       <= 1'b0;
+            reg_mmu_active     <= 1'b0;
+            reg_fp24_hi        <= 4'd0;
+            reg_fp24_lo15      <= 1'b0;
+            reg_fp24_seen      <= 1'b0;
+            reg_pmmu_stub_en   <= 1'b1;
+            reg_rd_tap         <= 3'd4;
+            cache_flush_req    <= 1'b0;
+            reg_sys_scratch    <= 32'd0;
+            reg_mon_sense      <= 3'b110;
+            reg_vid_en         <= 1'b0;
+            reg_romdisk_blocks <= 32'd0;
+            reg_rd_page        <= 7'd0;
             reg_pram_addr    <= 8'd0;
             reg_pram_wdata   <= 8'd0;
             pram_mmio_we     <= 1'b0;
@@ -465,8 +472,8 @@ module panomac_soc #(
                 sys_rdata   <= cpu_addr[1] ? sys_rd_word[15:0] : sys_rd_word[31:16];
 
                 if (is_write) begin
-                    case (cpu_addr[4:2])
-                        3'd0: begin
+                    case (cpu_addr[5:2])
+                        4'd0: begin
                             if (cpu_wstrb[0]) begin
                                 reg_boot_overlay <= cpu_wdata[0];
                                 reg_rom_overlay  <= cpu_wdata[1];
@@ -485,29 +492,39 @@ module panomac_soc #(
                             if (cpu_wstrb[3])
                                 reg_pmmu_stub_en <= cpu_wdata[15];
                         end
-                        3'd3: begin
+                        4'd3: begin
                             if (cpu_wstrb[0]) reg_sys_scratch[7:0]   <= cpu_wdata[7:0];
                             if (cpu_wstrb[1]) reg_sys_scratch[15:8]  <= cpu_wdata[15:8];
                             if (cpu_wstrb[2]) reg_sys_scratch[23:16] <= cpu_wdata[7:0];
                             if (cpu_wstrb[3]) reg_sys_scratch[31:24] <= cpu_wdata[15:8];
                         end
-                        3'd4: begin
+                        4'd4: begin
                             if (cpu_wstrb[0])
                                 reg_pram_addr <= cpu_wdata[7:0];
                             if (cpu_wstrb[2] && cpu_wdata[0])
                                 pram_clear_dirty <= 1'b1;
                         end
-                        3'd5: begin
+                        4'd5: begin
                             if (cpu_wstrb[0]) begin
                                 reg_pram_wdata <= cpu_wdata[7:0];
                                 pram_mmio_we   <= 1'b1;
                             end
                         end
-                        3'd6: begin
+                        4'd6: begin
                             if (cpu_wstrb[0]) begin
                                 reg_mon_sense <= cpu_wdata[2:0];
                                 reg_vid_en    <= cpu_wdata[3];
                             end
+                        end
+                        4'd8: begin
+                            if (cpu_wstrb[0]) reg_romdisk_blocks[7:0]   <= cpu_wdata[7:0];
+                            if (cpu_wstrb[1]) reg_romdisk_blocks[15:8]  <= cpu_wdata[15:8];
+                            if (cpu_wstrb[2]) reg_romdisk_blocks[23:16] <= cpu_wdata[7:0];
+                            if (cpu_wstrb[3]) reg_romdisk_blocks[31:24] <= cpu_wdata[15:8];
+                        end
+                        4'd9: begin
+                            if (cpu_wstrb[0])
+                                reg_rd_page <= cpu_wdata[6:0];
                         end
                         default: ;
                     endcase
