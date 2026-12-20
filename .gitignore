@@ -2,6 +2,7 @@ build/
 obj_dir/
 *.ROM
 *.rom
+*.dsk
 *.zip
 *.bin
 *.bit

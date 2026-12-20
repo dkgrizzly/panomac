@@ -570,9 +570,11 @@ static int enum_usb_dev(usb9_state_t *st, uint8_t speed,
             uint8_t  ivl     = cfg[pos + 6u];
 
             if (cur_cls == 0x08u && (cur_sub == 0x06u || cur_sub == 0x04u) &&
-                (cur_prt == 0x50u || cur_prt == 0x00u) && bm_attr == 2u) {
-                dev->has_msc   = 1u;
-                dev->msc_iface = cur_if;
+                (cur_prt == 0x50u || cur_prt == 0x00u || cur_prt == 0x01u) && bm_attr == 2u) {
+                dev->has_msc      = 1u;
+                dev->msc_iface    = cur_if;
+                dev->msc_subclass = cur_sub;
+                dev->msc_proto    = cur_prt;
                 if (ep_addr & 0x80u) {
                     dev->msc_ep_in  = ep_addr;
                     dev->msc_mps_in = mps ? mps : 512u;

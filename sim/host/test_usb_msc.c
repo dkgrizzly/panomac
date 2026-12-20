@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Host unit testbench for fw/slot9_usb/usb_msc.c (CBW/CSW, APM, SCSI TIB) */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#ifndef HOST_UNIT_TEST
+#define HOST_UNIT_TEST
+#endif
+#include "../../fw/slot9_usb/usb_msc.h"
+
+static void wr16be(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)(v & 0xFFu);
+}
+
+static void wr32be(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
+int main(void)
+{
+    /* 1. BOT CBW / CSW tests */
+    uint8_t cbw[31];
+    const uint8_t cdb[10] = {0x28u, 0u, 0u, 0u, 0u, 4u, 0u, 0u, 1u, 0u};
+    usb_msc_build_cbw(cbw, 0x11223344u, 512u, 1u, cdb, 10u);
+    assert(cbw[0] == 0x55u && cbw[1] == 0x53u && cbw[2] == 0x42u && cbw[3] == 0x43u);
+    assert(cbw[4] == 0x44u && cbw[5] == 0x33u && cbw[6] == 0x22u && cbw[7] == 0x11u);
+    assert(cbw[8] == 0x00u && cbw[9] == 0x02u && cbw[12] == 0x80u && cbw[14] == 10u);
+    assert(cbw[15] == 0x28u && cbw[20] == 4u);
+
+    uint8_t csw[13] = {0x55u, 0x53u, 0x42u, 0x53u, 0x44u, 0x33u, 0x22u, 0x11u, 0, 0, 0, 0, 0};
+    assert(usb_msc_check_csw(csw, 0x11223344u) == 0);
+    csw[12] = 1u;
+    assert(usb_msc_check_csw(csw, 0x11223344u) == -101);
+    csw[12] = 2u;
+    assert(usb_msc_check_csw(csw, 0x11223344u) == -1);
+
+    /* 2. Apple Partition Map parser tests */
+    uint8_t blk[512];
+    memset(blk, 0, sizeof(blk));
+    wr16be(blk + 0u, 0x504Du); /* 'PM' */
+    wr32be(blk + 4u, 3u);
+    wr32be(blk + 8u, 64u);
+    wr32be(blk + 12u, 1024u);
+    strcpy((char *)(blk + 48u), "Apple_partition_map");
+    uint32_t st = 0u, cnt = 0u, me = 0u;
+    assert(usb_msc_parse_apm_entry(blk, &st, &cnt, &me) == 0);
+    assert(me == 3u && st == 64u && cnt == 1024u);
+
+    strcpy((char *)(blk + 48u), "Apple_HFS");
+    assert(usb_msc_parse_apm_entry(blk, &st, &cnt, &me) == 1);
+    assert(st == 64u && cnt == 1024u);
+
+    blk[0] = 0u;
+    assert(usb_msc_parse_apm_entry(blk, &st, &cnt, &me) == -1);
+
+    /* 3. SCSI TIB interpreter (scInc + scAdd + scStop) in <4GB mmap arena */
+    uint8_t *arena = (uint8_t *)mmap(NULL, 4096u, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(arena != MAP_FAILED);
+    uint8_t *dst = arena + 0;
+    uint8_t *src = arena + 64;
+    uint8_t *tib = arena + 128;
+
+    for (uint32_t i = 0u; i < 64u; i++) {
+        src[i] = (uint8_t)(0xA0u + i);
+        dst[i] = 0u;
+    }
+
+    memset(tib, 0, 30u);
+    wr16be(tib + 0u, 1u); /* scInc */
+    wr32be(tib + 2u, (uint32_t)(uintptr_t)dst);
+    wr32be(tib + 6u, 16u);
+    wr16be(tib + 10u, 3u); /* scAdd(tib[2], 16) */
+    wr32be(tib + 12u, (uint32_t)(uintptr_t)(tib + 2u));
+    wr32be(tib + 16u, 16u);
+    wr16be(tib + 20u, 7u); /* scStop */
+    uint32_t ob = 0u;
+    assert(usb_scsi_run_tib(tib, src, 64u, 0u, &ob) == 0);
+    assert(ob == 16u);
+    assert(memcmp(dst, src, 16u) == 0);
+    assert(dst[16] == 0u);
+
+    /* Write mode via TIB */
+    memset(tib, 0, 30u);
+    wr16be(tib + 0u, 1u); /* scInc */
+    wr32be(tib + 2u, (uint32_t)(uintptr_t)src);
+    wr32be(tib + 6u, 32u);
+    wr16be(tib + 10u, 7u); /* scStop */
+    memset(dst, 0, 64u);
+    assert(usb_scsi_run_tib(tib, dst, 64u, 1u, &ob) == 0);
+    assert(ob == 32u);
+    assert(memcmp(dst, src, 32u) == 0);
+    munmap(arena, 4096u);
+
+    printf("PASS: test_usb_msc (BOT CBW/CSW, APM PM, SCSI TIB)\n");
+    return 0;
+}

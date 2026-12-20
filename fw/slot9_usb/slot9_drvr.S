@@ -19,14 +19,34 @@ _drvr_start:
 
 drvr_open:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
+    lea     scsi_dispatch_trampoline(%pc), %a3
     lea     vbl_trampoline(%pc), %a2
+    move.l  %a3, -(%sp)             /* scsi_fn */
     move.l  %a2, -(%sp)             /* vbl_fn */
     move.l  %a1, -(%sp)             /* dce_ptr */
     bsr.w   usb9_driver_open
-    addq.l  #8, %sp
+    lea     12(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
     rts
+
+scsi_dispatch_trampoline:
+    movem.l %d1-%d7/%a0-%a6, -(%sp)
+    movea.l 56(%sp), %a1            /* st */
+    lea     60(%sp), %a0            /* caller frame: ret_pc, selector, args, OSErr */
+    move.l  %a0, -(%sp)
+    move.l  %a1, -(%sp)
+    bsr.w   usb9_scsi_dispatch_c
+    addq.l  #8, %sp
+    tst.l   %d0
+    blt.s   scsi_passthrough
+    move.l  %d0, 56(%sp)            /* offset from &st to adjusted ret_pc */
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    adda.l  (%sp), %sp
+    rts
+scsi_passthrough:
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    rts                             /* pops orig_dispatch written at frame-4 */
 
 vbl_trampoline:
     movem.l %d0-%d7/%a0-%a6, -(%sp)

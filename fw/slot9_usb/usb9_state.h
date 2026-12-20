@@ -13,6 +13,7 @@
 #define USB_MAX_DEVS      8u
 #define USB_MAX_HID_EPS   4u
 #define USB9_MAX_HID_CTXS 8u
+#define USB9_MAX_DRIVES   4u
 
 #define HID_MAX_REPORTS     8u
 #define HID_MAX_BUTTONS     8u
@@ -48,9 +49,11 @@ typedef struct {
     uint16_t     vid;
     uint16_t     pid;
 
-    /* Mass Storage BOT interface (used in M6) */
+    /* Mass Storage BOT / UFI interface */
     uint8_t      has_msc;
     uint8_t      msc_iface;
+    uint8_t      msc_subclass;
+    uint8_t      msc_proto;
     uint8_t      msc_ep_in;
     uint8_t      msc_ep_out;
     uint16_t     msc_mps_in;
@@ -145,6 +148,54 @@ typedef struct {
     hid_input_state_t hid;
 } usb9_hid_ctx_t;
 
+/* 20-byte Macintosh Drive Queue Element with 4-byte flags prefix */
+typedef struct __attribute__((packed)) {
+    uint8_t  write_prot; /* -4: bit7=1 write protected */
+    uint8_t  disk_in_plc;/* -3: 1/2=disk in place, 8=nonejectable */
+    uint8_t  drv_inst;   /* -2: 1=installed */
+    uint8_t  two_side;   /* -1: bit7=1 double-sided */
+    uint32_t qLink;      /* +0 */
+    int16_t  qType;      /* +4 (= 1) */
+    int16_t  dQDrive;    /* +6 */
+    int16_t  dQRefNum;   /* +8 */
+    int16_t  dQFSID;     /* +10 (= 0 HFS/MFS) */
+    uint16_t dQDrvSz;    /* +12 low 16 bits of blocks */
+    uint16_t dQDrvSz2;   /* +14 high 16 bits of blocks */
+} mac_drv_qel_t;
+
+typedef struct {
+    uint8_t       active;
+    uint8_t       dev_idx;
+    uint8_t       is_ufi;
+    uint8_t       is_cbi;
+    uint8_t       ready;
+    uint8_t       write_prot;
+    uint8_t       media_present;
+    uint8_t       scsi_id;
+    int16_t       drv_num;
+    uint32_t      tag;
+    uint32_t      block_count;
+    uint32_t      block_size;
+    uint32_t      part_lba;
+    uint32_t      part_blocks;
+    char          vendor[9];
+    char          product[17];
+    mac_drv_qel_t dqe;
+} usb_msc_drive_t;
+
+typedef struct {
+    uint8_t  busy;
+    int8_t   selected_id;
+    int8_t   drive_idx;
+    uint8_t  cdb_len;
+    uint8_t  cdb[16];
+    uint8_t  cmd_pending;
+    int16_t  last_stat;
+    int16_t  last_msg;
+    uint32_t orig_dispatch;
+    uint16_t stub[6];
+} usb9_scsi_ctx_t;
+
 struct usb9_state;
 
 typedef struct __attribute__((packed)) {
@@ -157,23 +208,28 @@ typedef struct __attribute__((packed)) {
 } usb9_vbl_task_t;
 
 typedef struct usb9_state {
-    uint32_t        magic;
-    uint8_t         open_ok;
-    uint8_t         usb_ready;
+    uint32_t         magic;
+    uint8_t          open_ok;
+    uint8_t          usb_ready;
     volatile uint8_t in_poll;
-    uint8_t         mouse_btn_down;
-    uint16_t        hotplug_div;
-    uint32_t        poll_count;
-    uint8_t         held_usage;
-    uint8_t         held_vk;
-    uint8_t         held_ascii;
-    uint8_t         held_valid;
-    uint32_t        next_repeat_tick;
-    usb9_vbl_task_t vbl;
-    usb_bus_state_t bus;
-    uint8_t         hid_ctx_count;
-    usb9_hid_ctx_t  hid_ctxs[USB9_MAX_HID_CTXS];
-    uint8_t         rx_buf[64];
+    uint8_t          mouse_btn_down;
+    int16_t          driver_refnum;
+    uint16_t         hotplug_div;
+    uint32_t         poll_count;
+    uint8_t          held_usage;
+    uint8_t          held_vk;
+    uint8_t          held_ascii;
+    uint8_t          held_valid;
+    uint32_t         next_repeat_tick;
+    usb9_vbl_task_t  vbl;
+    usb_bus_state_t  bus;
+    uint8_t          hid_ctx_count;
+    usb9_hid_ctx_t   hid_ctxs[USB9_MAX_HID_CTXS];
+    uint8_t          drive_count;
+    usb_msc_drive_t  drives[USB9_MAX_DRIVES];
+    usb9_scsi_ctx_t  scsi;
+    uint8_t          rx_buf[64];
+    uint8_t          sec_buf[512];
 } usb9_state_t;
 
 static inline uint8_t usb9_mmu32(void)
