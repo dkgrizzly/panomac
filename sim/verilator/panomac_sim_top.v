@@ -4,7 +4,8 @@
 `timescale 1ns / 1ps
 
 module panomac_sim_top #(
-    parameter BOOT_INIT_HEX = "build/boot.hex"
+    parameter BOOT_INIT_HEX         = "build/boot.hex",
+    parameter integer SIM_FAST_TICK = 1
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
@@ -42,14 +43,19 @@ module panomac_sim_top #(
 
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
-    output wire [31:0] dbg_cpu_addr
+    output wire [31:0] dbg_cpu_addr,
+    output wire        dbg_cpu_fetch,
+    output wire        dbg_berr,
+    output wire        dbg_via1_irq,
+    output wire        dbg_rbv_irq
 );
 
     wire audio_scl_unused, audio_sda_unused;
     wire sim_scl_oe_n, sim_sda_oe_n;
 
     panomac_soc #(
-        .BOOT_INIT_HEX (BOOT_INIT_HEX)
+        .BOOT_INIT_HEX (BOOT_INIT_HEX),
+        .SIM_FAST_TICK (SIM_FAST_TICK)
     ) u_soc (
         .clk_25            (clk_25),
         .rst_n             (rst_n),
@@ -88,7 +94,11 @@ module panomac_sim_top #(
         .sim_audio_sda_oe_n(sim_sda_oe_n),
         .dbg_sys_scratch   (dbg_sys_scratch),
         .dbg_pmmu_cnt      (dbg_pmmu_cnt),
-        .dbg_cpu_addr      (dbg_cpu_addr)
+        .dbg_cpu_addr      (dbg_cpu_addr),
+        .dbg_cpu_fetch     (dbg_cpu_fetch),
+        .dbg_berr          (dbg_berr),
+        .dbg_via1_irq      (dbg_via1_irq),
+        .dbg_rbv_irq       (dbg_rbv_irq)
     );
 
 endmodule

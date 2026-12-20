@@ -294,6 +294,9 @@ architecture logic of TG68KdotC_Kernel is
 	signal trap_SR				: std_logic_vector(7 downto 0);
 	signal make_trace			: std_logic;
 	signal make_berr			: std_logic;
+	signal berr_addr			: std_logic_vector(31 downto 0);
+	signal berr_rw				: std_logic;
+	signal berr_cnt				: std_logic_vector(4 downto 0);
 	signal useStackframe2	: std_logic;
 	
 	signal set_stop			: bit;
@@ -355,7 +358,7 @@ architecture logic of TG68KdotC_Kernel is
 
 	signal movec_data			: std_logic_vector(31 downto 0);
 	signal VBR					: std_logic_vector(31 downto 0);
-	signal CACR					: std_logic_vector(3 downto 0);
+	signal CACR					: std_logic_vector(13 downto 0);
 	signal DFC					: std_logic_vector(2 downto 0);
 	signal SFC					: std_logic_vector(2 downto 0);
 	
@@ -801,11 +804,21 @@ PROCESS (clk)
 					data_write_tmp <= exe_pc; --TH
 					useStackframe2<='1';
 					writePCnext <= trap_trap OR trap_trapv OR exec(trap_chk) OR Z_error;
+				elsif micro_state = trap_berr_pad then
+					if berr_cnt = "00010" then
+						data_write_tmp <= berr_addr; -- SP+0x10 Data Cycle Fault Address
+					elsif berr_cnt = "00000" then
+						data_write_tmp <= X"000001" & '0' & berr_rw & "000101"; -- SP+0x08=0, SP+0x0A=SSW (0x0145 rd / 0x0105 wr)
+					else
+						data_write_tmp <= (others => '0');
+					end if;
 				elsif micro_state = trap0 then
 		  -- this is only active for 010+ since in 000 writePC is
 		  -- true in state trap0
 --					if trap_trace='1' or set_exec(opcTRAPV)='1' or Z_error='1' then
-					IF	useStackframe2='1' THEN
+					IF trap_berr='1' THEN
+						data_write_tmp(15 downto 0) <= "1011" & trap_vector(11 downto 0); -- Format $B (0xB008)
+					ELSIF useStackframe2='1' THEN
 						-- stack frame format #2
 						data_write_tmp(15 downto 0) <= "0010" & trap_vector(11 downto 0); --TH
 					else
@@ -1077,6 +1090,9 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 --				recall_last <= '0';
 				Suppress_Base <= '0'; 
 				make_berr <= '0';
+				berr_addr <= (others => '0');
+				berr_rw <= '1';
+				berr_cnt <= (others => '0');
 				memmask <= "111111";
 				exec_write_back <= '0';
 			ELSE
@@ -1110,9 +1126,20 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 					exe_opcode <= opcode;
 
 					if(trap_berr='0') then
+						if berr='1' and make_berr='0' then
+							berr_addr <= addr;
+							berr_rw   <= NOT state(0);
+						end if;
 						make_berr <= (berr OR make_berr);
 					else
 						make_berr <= '0';
+					end if;
+					if micro_state = trap_berr_pad or micro_state = rte_berr then
+						berr_cnt <= berr_cnt - 1;
+					elsif next_micro_state = trap_berr_pad then
+						berr_cnt <= "10100"; -- 20 -> 21 longwords = 84 bytes
+					elsif next_micro_state = rte_berr then
+						berr_cnt <= "10011"; -- 19 -> 20 more longwords after rte4 = 84 bytes total
 					end if;
 						
 					stop <= set_stop OR (stop AND NOT setinterrupt);
@@ -1426,7 +1453,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		 build_bcd, set_Z_error, trapd, movem_run, last_data_read, set, set_V_Flag, z_error, trap_trace, trap_interrupt,
 		 SVmode, preSVmode, stop, long_done, ea_only, setstate, addrvalue, execOPC, exec_write_back, exe_datatype,
 		 datatype, interrupt, c_out, trapmake, rot_cnt, brief, addr, trap_trapv, last_data_in, use_VBR_Stackframe,
-		 long_start, set_datatype, sndOPC, set_exec, exec, ea_build_now, reg_QA, reg_QB, make_berr, trap_berr)
+		 long_start, set_datatype, sndOPC, set_exec, exec, ea_build_now, reg_QA, reg_QB, make_berr, trap_berr, berr_cnt)
 	BEGIN
 		TG68_PC_brw <= '0';	
 		setstate <= "00";
@@ -1512,7 +1539,11 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		END IF;
 		
 		IF interrupt='1' AND trap_berr='1' THEN
-			next_micro_state <= trap0;
+			IF use_VBR_Stackframe='1' THEN
+				next_micro_state <= trap_berr_pad;
+			ELSE
+				next_micro_state <= trap0;
+			END IF;
 			IF preSVmode='0' THEN
 				set(changeMode) <= '1';
 			END IF;
@@ -3724,6 +3755,16 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 					setstate <= "11";
 					datatype <= "10";
 ------------------------------------
+				WHEN trap_berr_pad =>
+					set(presub) <= '1';
+					setstackaddr <= '1';
+					setstate <= "11";
+					datatype <= "10";
+					IF berr_cnt = "00000" THEN
+						next_micro_state <= trap0;
+					ELSE
+						next_micro_state <= trap_berr_pad;
+					END IF;
 				WHEN trap0 =>		-- TRAP
 					set(presub) <= '1';
 					setstackaddr <='1';
@@ -3742,7 +3783,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 					END IF;
 
 				WHEN trap1 =>		-- TRAP
-					IF trap_interrupt='1' OR trap_trace='1' THEN
+					IF trap_interrupt='1' OR trap_trace='1' OR trap_berr='1' THEN
 						writePC <= '1';
 					END IF;
 					set(presub) <= '1';
@@ -3756,7 +3797,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 					setstate <= "11";
 					datatype <= "01";
 					writeSR <= '1';
-					IF trap_berr='1' THEN
+					IF trap_berr='1' AND use_VBR_Stackframe='0' THEN
 						next_micro_state <= trap4;
 					ELSE
 						next_micro_state <= trap3;
@@ -3838,12 +3879,28 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 						set(postadd) <= '1';
 						setstackaddr <= '1';
 						next_micro_state <= rte5;
+					elsif last_data_in(15 downto 12)="1011" then
+						setstate <= "10";
+						datatype <= "10";
+						set(postadd) <= '1';
+						setstackaddr <= '1';
+						next_micro_state <= rte_berr;
 					else
 						datatype <= "01";
 						next_micro_state <= nop;
 					end if;
 				WHEN rte5 =>            -- RTE
 					next_micro_state <= nop;
+				WHEN rte_berr =>        -- RTE Format $B pop
+					setstate <= "10";
+					datatype <= "10";
+					set(postadd) <= '1';
+					setstackaddr <= '1';
+					IF berr_cnt = "00000" THEN
+						next_micro_state <= rte5;
+					ELSE
+						next_micro_state <= rte_berr;
+					END IF;
 -------------------------------------
 
 				WHEN rtd1 =>		-- RTD
@@ -4019,7 +4076,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 -----------------------------------------------------------------------------
 -- MOVEC
 -----------------------------------------------------------------------------
-  process (clk, SFC, DFC, VBR, CACR, brief)
+  process (clk, SFC, DFC, VBR, CACR, brief, pmmu_stub_en)
   begin
 	-- all other hexa codes should give illegal isntruction exception
 	if rising_edge(clk) then
@@ -4030,7 +4087,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		case brief(11 downto 0) is
 		  when X"000" => SFC <= reg_QA(2 downto 0); -- SFC -- 68010+
 		  when X"001" => DFC <= reg_QA(2 downto 0); -- DFC -- 68010+
-		  when X"002" => CACR <= reg_QA(3 downto 0); -- 68020+
+		  when X"002" => CACR <= reg_QA(13 downto 0) AND "11001100010011"; -- 68030 WA/DBE/FD/ED/IBE/FI/EI
 		  when X"800" => NULL; -- USP -- 68010+
 		  when X"801" => VBR <= reg_QA; -- 68010+
 		  when X"802" => NULL; -- CAAR -- 68020+
@@ -4045,7 +4102,12 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 	case brief(11 downto 0) is
 		when X"000" => movec_data <= "00000000000000000000000000000" & SFC;
 		when X"001" => movec_data <= "00000000000000000000000000000" & DFC;
-	  when X"002" => movec_data <= "0000000000000000000000000000" & (CACR AND "0011");
+	  when X"002" =>
+		if pmmu_stub_en = '1' then
+		  movec_data <= "000000000000000000" & CACR;
+		else
+		  movec_data <= "0000000000000000000000000000" & (CACR(3 downto 0) AND "0011");
+		end if;
 
 	  when X"801" => 
 		movec_data <= VBR;
@@ -4054,7 +4116,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 	end case;
   end process;
 
-  CACR_out <= CACR;
+  CACR_out <= CACR(3 downto 0);
   VBR_out <= VBR;
 -----------------------------------------------------------------------------
 -- Conditions

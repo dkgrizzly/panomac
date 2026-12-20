@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac SoC Core (M1)
-// Integrates TG68K.C (68020 mode), 24/32-bit MMU address translator,
-// 68030 PMMU opcode stub, 16 KB L1 cache, 4 KB Boot ROM BRAM,
-// 2 KB Boot SRAM, SYS_CTRL registers, and AHB-Lite peripherals.
+// PanoMac SoC Core (M2)
+// Integrates TG68K.C (68020 mode), 24/32-bit MMU + BERR decoder, 68030 PMMU
+// opcode stub, 16 KB L1 cache, 4 KB Boot ROM BRAM, 2 KB Boot SRAM, SYS_CTRL,
+// AHB-Lite peripherals, 6522 VIA1, RBV/VIA2, 256 B RTC/PRAM, and I/O stubs.
 
 `timescale 1ns / 1ps
 
 module panomac_soc #(
-    parameter BOOT_INIT_HEX = "build/boot.hex"
+    parameter BOOT_INIT_HEX         = "build/boot.hex",
+    parameter integer SIM_FAST_TICK = 0
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
@@ -58,7 +59,11 @@ module panomac_soc #(
     // Status / Simulation Observability
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
-    output wire [31:0] dbg_cpu_addr
+    output wire [31:0] dbg_cpu_addr,
+    output wire        dbg_cpu_fetch,
+    output wire        dbg_berr,
+    output wire        dbg_via1_irq,
+    output wire        dbg_rbv_irq
 );
 
     // -------------------------------------------------------------------------
@@ -69,10 +74,24 @@ module panomac_soc #(
     reg        reg_rom_wp       = 1'b0;
     reg        reg_mmu_32bit    = 1'b1;
     reg        reg_cache_en     = 1'b1;
+    reg        reg_decl_rom_en  = 1'b0;
+    reg        reg_mmu_active   = 1'b0;
+    reg [3:0]  reg_fp24_hi      = 4'd0;
+    reg        reg_fp24_lo15    = 1'b0;
+    reg        reg_fp24_seen    = 1'b0;
     reg        reg_pmmu_stub_en = 1'b1;
+    wire [4:0] vram_32k         = 5'd0 - {reg_fp24_hi, reg_fp24_lo15};
     reg [2:0]  reg_rd_tap       = 3'd4;
     reg        cache_flush_req  = 1'b0;
     reg [31:0] reg_sys_scratch  = 32'd0;
+
+    // PRAM MMIO seed/readback control ($F001_0010 ADDR, $F001_0014 DATA)
+    reg [7:0]  reg_pram_addr    = 8'd0;
+    reg [7:0]  reg_pram_wdata   = 8'd0;
+    reg        pram_mmio_we     = 1'b0;
+    reg        pram_clear_dirty = 1'b0;
+    wire [7:0] pram_mmio_rdata;
+    wire       pram_dirty;
 
     wire        cache_flushing;
     wire [31:0] pmmu_cnt;
@@ -82,7 +101,7 @@ module panomac_soc #(
     assign dbg_pmmu_cnt    = pmmu_cnt;
 
     // -------------------------------------------------------------------------
-    // TG68K.C CPU (68020 mode: CPU = 2'b11)
+    // TG68K.C CPU (68020 mode: CPU = 2'b11) + Interrupts + Bus Error
     // -------------------------------------------------------------------------
     wire [31:0] cpu_addr;
     wire [15:0] cpu_wdata;
@@ -102,8 +121,19 @@ module panomac_soc #(
     wire [15:0] cpu_rdata_raw;
     wire        cpu_pmmu_op;
     wire        cpu_clkena;
+    wire        via1_irq;
+    wire        rbv_irq;
+    wire        cpu_berr;
 
-    assign dbg_cpu_addr = cpu_addr;
+    assign dbg_cpu_addr  = cpu_addr;
+    assign dbg_cpu_fetch = (cpu_busstate == 2'b00) && !cpu_skip_fetch;
+    assign dbg_berr      = cpu_berr;
+    assign dbg_via1_irq = via1_irq;
+    assign dbg_rbv_irq  = rbv_irq;
+
+    wire [2:0] cpu_ipl = rbv_irq  ? 3'b101 : // Level 2 (RBV / VIA2)
+                         via1_irq ? 3'b110 : // Level 1 (VIA1)
+                                    3'b111;
 
 `ifdef SIMULATION
     TG68KdotC_Kernel u_tg68k (
@@ -123,9 +153,9 @@ module panomac_soc #(
         .nReset         (rst_n),
         .clkena_in      (cpu_clkena),
         .data_in        (cpu_rdata_raw),
-        .IPL            (3'b111),
-        .IPL_autovector (1'b0),
-        .berr           (1'b0),
+        .IPL            (cpu_ipl),
+        .IPL_autovector (1'b1),
+        .berr           (cpu_berr),
         .CPU            (2'b11),
         .addr_out       (cpu_addr),
         .data_write     (cpu_wdata),
@@ -145,9 +175,12 @@ module panomac_soc #(
         .pmmu_op        (cpu_pmmu_op)
     );
 
-    wire bus_idle   = (cpu_busstate == 2'b01) || ((cpu_busstate == 2'b00) && cpu_skip_fetch);
+    wire is_iack    = (cpu_fc == 3'b111);
+    wire bus_idle   = (cpu_busstate == 2'b01) || ((cpu_busstate == 2'b00) && cpu_skip_fetch) || is_iack;
     wire bus_active = !bus_idle;
     wire is_write   = (cpu_busstate == 2'b11);
+    wire we_hi      = is_write && !cpu_nuds;
+    wire we_lo      = is_write && !cpu_nlds;
     wire [3:0] cpu_wstrb = cpu_addr[1] ? {2'b00, ~cpu_nuds, ~cpu_nlds}
                                        : {~cpu_nuds, ~cpu_nlds, 2'b00};
 
@@ -160,7 +193,11 @@ module panomac_soc #(
     wire        sel_gpio;
     wire        sel_spi;
     wire        sel_idt;
+    wire        sel_via1;
+    wire        sel_rbv;
+    wire        sel_io_stubs;
     wire        sel_mac_io;
+    wire        sel_berr;
     wire        sel_lpddr;
     wire        is_wp;
     wire [24:0] lpddr_addr;
@@ -171,13 +208,20 @@ module panomac_soc #(
         .rom_overlay  (reg_rom_overlay),
         .rom_wp       (reg_rom_wp),
         .mmu_32bit    (reg_mmu_32bit),
+        .mmu_active   (reg_mmu_active),
+        .vram_32k     (vram_32k),
+        .decl_rom_en  (reg_decl_rom_en),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
         .sel_gpio     (sel_gpio),
         .sel_spi      (sel_spi),
         .sel_idt      (sel_idt),
+        .sel_via1     (sel_via1),
+        .sel_rbv      (sel_rbv),
+        .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
+        .sel_berr     (sel_berr),
         .sel_lpddr    (sel_lpddr),
         .is_wp        (is_wp),
         .lpddr_addr   (lpddr_addr)
@@ -261,11 +305,12 @@ module panomac_soc #(
     wire [15:0] boot_sram_rdata = boot_sram_half ? boot_sram_word[15:0] : boot_sram_word[31:16];
 
     // -------------------------------------------------------------------------
-    // System Control Registers ($F001_0000 & $50FF_0000) & Mac I/O Dummy Ack
+    // System Control Registers ($F001_0000 & $50FF_0000) & Mac I/O / BERR Ack
     // -------------------------------------------------------------------------
-    reg        sys_pending = 1'b0;
-    reg [15:0] sys_rdata   = 16'd0;
+    reg        sys_pending    = 1'b0;
+    reg [15:0] sys_rdata      = 16'd0;
     reg        mac_io_pending = 1'b0;
+    reg        berr_pending   = 1'b0;
 
     wire [31:0] sys_ctrl_word = {
         reg_pmmu_stub_en,
@@ -274,7 +319,8 @@ module panomac_soc #(
         lpddr_init_done,
         5'd0,
         reg_rd_tap,
-        2'd0,
+        reg_mmu_active,
+        reg_decl_rom_en,
         1'b0,
         reg_cache_en,
         reg_mmu_32bit,
@@ -285,11 +331,14 @@ module panomac_soc #(
 
     reg [31:0] sys_rd_word;
     always @(*) begin
-        case (cpu_addr[3:2])
-            2'd0: sys_rd_word = sys_ctrl_word;
-            2'd1: sys_rd_word = 32'h504D_0001;
-            2'd2: sys_rd_word = pmmu_cnt;
-            2'd3: sys_rd_word = reg_sys_scratch;
+        case (cpu_addr[4:2])
+            3'd0: sys_rd_word = sys_ctrl_word;
+            3'd1: sys_rd_word = 32'h504D_0002;
+            3'd2: sys_rd_word = pmmu_cnt;
+            3'd3: sys_rd_word = reg_sys_scratch;
+            3'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
+            3'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
+            default: sys_rd_word = 32'd0;
         endcase
     end
 
@@ -300,15 +349,51 @@ module panomac_soc #(
             reg_rom_wp       <= 1'b0;
             reg_mmu_32bit    <= 1'b1;
             reg_cache_en     <= 1'b1;
+            reg_decl_rom_en  <= 1'b0;
+            reg_mmu_active   <= 1'b0;
+            reg_fp24_hi      <= 4'd0;
+            reg_fp24_lo15    <= 1'b0;
+            reg_fp24_seen    <= 1'b0;
             reg_pmmu_stub_en <= 1'b1;
             reg_rd_tap       <= 3'd4;
             cache_flush_req  <= 1'b0;
             reg_sys_scratch  <= 32'd0;
+            reg_pram_addr    <= 8'd0;
+            reg_pram_wdata   <= 8'd0;
+            pram_mmio_we     <= 1'b0;
+            pram_clear_dirty <= 1'b0;
             sys_pending      <= 1'b0;
             sys_rdata        <= 16'd0;
             mac_io_pending   <= 1'b0;
+            berr_pending     <= 1'b0;
         end else begin
-            cache_flush_req <= 1'b0;
+            cache_flush_req  <= 1'b0;
+            pram_mmio_we     <= 1'b0;
+            pram_clear_dirty <= 1'b0;
+
+            // Snoop SetupMMU fp@(-24) = 0x01800000 - vram_sz (phys LPDDR 0x017F_FFCC..CF)
+            if (!reg_boot_overlay && !reg_mmu_active && bus_active && sel_lpddr &&
+                cache_ack && is_write) begin
+                if (lpddr_addr[24:1] == 24'hBF_FFE6) begin
+                    reg_fp24_hi   <= cpu_wdata[3:0];
+                    reg_fp24_seen <= 1'b1;
+                end else if (lpddr_addr[24:1] == 24'hBF_FFE7) begin
+                    reg_fp24_lo15 <= cpu_wdata[15];
+                    reg_fp24_seen <= 1'b1;
+                end
+            end
+
+            // Enable Mac IIci logical MMU translation when SetupMMU executes final pmove (a3),tc
+            if (!reg_boot_overlay && reg_pmmu_stub_en && cpu_pmmu_op && reg_fp24_seen &&
+                (pmmu_cnt == 32'd3)) begin
+                reg_mmu_active <= 1'b1;
+            end
+
+            if (!reg_boot_overlay && bus_active && sel_lpddr && cache_ack && is_write &&
+                !cpu_nuds && cpu_nlds && (cpu_addr[23:1] == 23'h000659) &&
+                (!reg_mmu_32bit || (cpu_addr[31:24] == 8'h00))) begin
+                reg_mmu_32bit <= (cpu_wdata[15:8] != 8'h00);
+            end
 
             if (sys_pending) begin
                 sys_pending <= 1'b0;
@@ -317,8 +402,8 @@ module panomac_soc #(
                 sys_rdata   <= cpu_addr[1] ? sys_rd_word[15:0] : sys_rd_word[31:16];
 
                 if (is_write) begin
-                    case (cpu_addr[3:2])
-                        2'd0: begin
+                    case (cpu_addr[4:2])
+                        3'd0: begin
                             if (cpu_wstrb[0]) begin
                                 reg_boot_overlay <= cpu_wdata[0];
                                 reg_rom_overlay  <= cpu_wdata[1];
@@ -327,17 +412,31 @@ module panomac_soc #(
                                 reg_cache_en     <= cpu_wdata[4];
                                 if (cpu_wdata[5])
                                     cache_flush_req <= 1'b1;
+                                reg_decl_rom_en  <= cpu_wdata[6];
+                                reg_mmu_active   <= cpu_wdata[7];
                             end
                             if (cpu_wstrb[1])
                                 reg_rd_tap <= cpu_wdata[10:8];
                             if (cpu_wstrb[3])
                                 reg_pmmu_stub_en <= cpu_wdata[15];
                         end
-                        2'd3: begin
+                        3'd3: begin
                             if (cpu_wstrb[0]) reg_sys_scratch[7:0]   <= cpu_wdata[7:0];
                             if (cpu_wstrb[1]) reg_sys_scratch[15:8]  <= cpu_wdata[15:8];
                             if (cpu_wstrb[2]) reg_sys_scratch[23:16] <= cpu_wdata[7:0];
                             if (cpu_wstrb[3]) reg_sys_scratch[31:24] <= cpu_wdata[15:8];
+                        end
+                        3'd4: begin
+                            if (cpu_wstrb[0])
+                                reg_pram_addr <= cpu_wdata[7:0];
+                            if (cpu_wstrb[2] && cpu_wdata[0])
+                                pram_clear_dirty <= 1'b1;
+                        end
+                        3'd5: begin
+                            if (cpu_wstrb[0]) begin
+                                reg_pram_wdata <= cpu_wdata[7:0];
+                                pram_mmio_we   <= 1'b1;
+                            end
                         end
                         default: ;
                     endcase
@@ -348,8 +447,92 @@ module panomac_soc #(
                 mac_io_pending <= 1'b0;
             else if (bus_active && sel_mac_io)
                 mac_io_pending <= 1'b1;
+
+            if (berr_pending)
+                berr_pending <= 1'b0;
+            else if (bus_active && sel_berr)
+                berr_pending <= 1'b1;
         end
     end
+
+    assign cpu_berr = sel_berr && berr_pending;
+
+    // -------------------------------------------------------------------------
+    // Macintosh IIci Motherboard I/O: VIA1, RTC/PRAM, RBV, and Probe Stubs
+    // -------------------------------------------------------------------------
+    wire        rtc_enb_n, rtc_clk, rtc_data_out, rtc_data_in, tick_1hz;
+    wire        via1_ack, rbv_ack, io_stubs_ack;
+    wire [15:0] via1_rdata, rbv_rdata, io_stubs_rdata;
+
+    mac_rtc_pram u_rtc_pram (
+        .clk             (clk_25),
+        .rst_n           (rst_n),
+        .tick_1hz        (tick_1hz),
+        .rtc_enb_n       (rtc_enb_n),
+        .rtc_clk         (rtc_clk),
+        .rtc_data_in     (rtc_data_out),
+        .rtc_data_out    (rtc_data_in),
+        .mmio_addr       (reg_pram_addr),
+        .mmio_wdata      (reg_pram_wdata),
+        .mmio_we         (pram_mmio_we),
+        .mmio_clear_dirty(pram_clear_dirty),
+        .mmio_rdata      (pram_mmio_rdata),
+        .pram_dirty      (pram_dirty)
+    );
+
+    mac_via1 #(
+        .SIM_FAST_TICK (SIM_FAST_TICK)
+    ) u_via1 (
+        .clk         (clk_25),
+        .rst_n       (rst_n),
+        .req_valid   (bus_active && sel_via1),
+        .req_write   (is_write),
+        .addr        (cpu_addr[12:0]),
+        .we_hi       (we_hi),
+        .we_lo       (we_lo),
+        .wdata       (cpu_wdata),
+        .req_ack     (via1_ack),
+        .rdata       (via1_rdata),
+        .rtc_enb_n   (rtc_enb_n),
+        .rtc_clk     (rtc_clk),
+        .rtc_data_out(rtc_data_out),
+        .rtc_data_in (rtc_data_in),
+        .tick_1hz    (tick_1hz),
+        .porta_strap (8'hC7),
+        .via1_irq    (via1_irq)
+    );
+
+    mac_rbv #(
+        .SIM_FAST_TICK (SIM_FAST_TICK)
+    ) u_rbv (
+        .clk       (clk_25),
+        .rst_n     (rst_n),
+        .req_valid (bus_active && sel_rbv),
+        .req_write (is_write),
+        .addr      (cpu_addr[4:0]),
+        .we_hi     (we_hi),
+        .we_lo     (we_lo),
+        .wdata     (cpu_wdata),
+        .req_ack   (rbv_ack),
+        .rdata     (rbv_rdata),
+        .mon_sense (3'b110),
+        .slot_irqs (6'b000000),
+        .asc_irq   (1'b0),
+        .rbv_irq   (rbv_irq)
+    );
+
+    mac_io_stubs u_io_stubs (
+        .clk       (clk_25),
+        .rst_n     (rst_n),
+        .req_valid (bus_active && sel_io_stubs),
+        .req_write (is_write),
+        .addr      (cpu_addr[23:0]),
+        .we_hi     (we_hi),
+        .we_lo     (we_lo),
+        .wdata     (cpu_wdata),
+        .req_ack   (io_stubs_ack),
+        .rdata     (io_stubs_rdata)
+    );
 
     // -------------------------------------------------------------------------
     // 16 KB L1 Cache -> LPDDR Controller (9x RAMB16)
@@ -538,7 +721,11 @@ module panomac_soc #(
                         (sel_boot_rom  && boot_rom_ack) ||
                         (sel_boot_sram && boot_sram_ack) ||
                         (sel_sys_regs  && sys_pending) ||
+                        (sel_via1      && via1_ack) ||
+                        (sel_rbv       && rbv_ack) ||
+                        (sel_io_stubs  && io_stubs_ack) ||
                         (sel_mac_io    && mac_io_pending) ||
+                        (sel_berr      && berr_pending) ||
                         (sel_lpddr     && cache_ack) ||
                         ((sel_gpio || sel_spi || sel_idt) && ahb_ack);
 
@@ -546,6 +733,9 @@ module panomac_soc #(
         sel_boot_rom  ? boot_rom_rdata :
         sel_boot_sram ? boot_sram_rdata :
         sel_sys_regs  ? sys_rdata :
+        sel_via1      ? via1_rdata :
+        sel_rbv       ? rbv_rdata :
+        sel_io_stubs  ? io_stubs_rdata :
         sel_lpddr     ? cache_rdata :
         (sel_gpio || sel_spi || sel_idt) ? ahb_rdata :
         16'h0000;

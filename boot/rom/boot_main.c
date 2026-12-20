@@ -13,8 +13,11 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define SYS_CTRL      (*(volatile uint32_t *)0xF0010000U)
 #define SYS_SCRATCH   (*(volatile uint32_t *)0xF001000CU)
+#define SYS_PRAM_ADDR (*(volatile uint32_t *)0xF0010010U)
+#define SYS_PRAM_DATA (*(volatile uint32_t *)0xF0010014U)
 
 #define GPIO_OUT      (*(volatile uint32_t *)0xF0011000U)
+#define GPIO_IN       (*(volatile uint32_t *)0xF0011004U)
 #define UART_DATA     (*(volatile uint32_t *)0xF0011010U)
 #define UART_STAT     (*(volatile uint32_t *)0xF0011014U)
 
@@ -43,7 +46,11 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define MAC_ROM_HDR    ((volatile uint32_t *)0x40800000U)
 
 #define PMRM_MAGIC     0x504D524DU
+#define PRAM_MAGIC     0x5052414DU
+#define WLSC_MAGIC     0x574C5343U
+#define BANKB_WLSC     (*(volatile uint32_t *)0x047FFFE0U)
 #define FLASH_ROM_OFF  0x00090000U
+#define FLASH_PRAM_OFF 0x000FB000U
 #define MAX_ROM_BYTES  0x00080000U
 
 static void uart_putc(char c)
@@ -105,6 +112,9 @@ static uint32_t calibrate_lpddr(void)
     tap = (first_pass < 8U) ? ((first_pass + last_pass) >> 1) : 4U;
     set_rd_tap(tap);
     SYS_CTRL |= SYS_CACHE_EN;
+    if ((GPIO_IN & 1U) == 0U)
+        BANKB_WLSC = WLSC_MAGIC;
+
     cache_flush_sync();
     return tap;
 }
@@ -182,6 +192,25 @@ void boot_main(void)
         sum += MAC_ROM_HDR[i];
     if (sum != expect_sum)
         fail_halt("ERR SUM\r\n");
+
+    /* Seed 256-byte PRAM from SPI flash 0x0F_B000 if PRAM header is present */
+    {
+        uint32_t pram_magic = 0U;
+        spi_read_flash(FLASH_PRAM_OFF, &pram_magic, 4U);
+        if (pram_magic == PRAM_MAGIC) {
+            uint8_t *pram_buf = SPI_STAGING;
+            spi_read_flash(FLASH_PRAM_OFF + 4U, (uint32_t *)pram_buf, 256U);
+            for (i = 0U; i < 256U; i++) {
+                SYS_PRAM_ADDR = i;
+                SYS_PRAM_DATA = pram_buf[i];
+            }
+            SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
+            uart_puts("PRAM SEED\r\n");
+        }
+    }
+
+    if ((GPIO_IN & 1U) == 0U)
+        BANKB_WLSC = WLSC_MAGIC;
 
     cache_flush_sync();
     uart_puts("ROM OK\r\n");

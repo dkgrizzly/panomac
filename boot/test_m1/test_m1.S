@@ -61,7 +61,7 @@ wait_flush:
 
     /* 4. Verify 24-bit <-> 32-bit Address Translation */
     move.l  #0xAA550001, 0x00020000     /* Bank A ($0002_0000) */
-    move.l  #0xBB660002, 0x01020000     /* Bank B ($0102_0000) */
+    move.l  #0xBB660002, 0x04020000     /* Bank B ($0402_0000) */
 
     /* Switch to 24-bit mode via $50FF_0000 (clear bit 3 = mmu_32bit) */
     move.l  0x50FF0000, %d0
@@ -83,8 +83,8 @@ wait_flush:
     ori.l   #0x00000008, %d0
     move.l  %d0, 0x00FF0000
 
-    /* Verify Bank B ($0102_0000) is still intact */
-    cmpi.l  #0xBB660002, 0x01020000
+    /* Verify Bank B ($0402_0000) is still intact */
+    cmpi.l  #0xBB660002, 0x04020000
     bne     fail_32b
 
     /* Print M1_SOC_PASS\r\n and write 0x600DF00D to SYS_SCRATCH */

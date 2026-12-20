@@ -120,9 +120,14 @@ module panomac_g1_top #(
     wire [31:0] dbg_sys_scratch;
     wire [31:0] dbg_pmmu_cnt;
     wire [31:0] dbg_cpu_addr;
+    wire        dbg_cpu_fetch;
+    wire        dbg_berr;
+    wire        dbg_via1_irq;
+    wire        dbg_rbv_irq;
 
     panomac_soc #(
-        .BOOT_INIT_HEX (BOOT_INIT_HEX)
+        .BOOT_INIT_HEX (BOOT_INIT_HEX),
+        .SIM_FAST_TICK (0)
     ) u_soc (
         .clk_25         (clk_25),
         .rst_n          (rst_n),
@@ -157,7 +162,11 @@ module panomac_g1_top #(
         .audio_sda      (audio_sda),
         .dbg_sys_scratch(dbg_sys_scratch),
         .dbg_pmmu_cnt   (dbg_pmmu_cnt),
-        .dbg_cpu_addr   (dbg_cpu_addr)
+        .dbg_cpu_addr   (dbg_cpu_addr),
+        .dbg_cpu_fetch  (dbg_cpu_fetch),
+        .dbg_berr       (dbg_berr),
+        .dbg_via1_irq   (dbg_via1_irq),
+        .dbg_rbv_irq    (dbg_rbv_irq)
     );
 
 endmodule

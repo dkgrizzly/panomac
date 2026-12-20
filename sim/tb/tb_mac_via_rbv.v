@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Icarus Verilog unit testbench for mac_via1, mac_rtc_pram, mac_rbv, and mac_io_stubs
+
+`timescale 1ns / 1ps
+
+module tb_mac_via_rbv;
+    reg clk = 1'b0;
+    always #20 clk = ~clk;
+
+    reg rst_n = 1'b0;
+
+    // -------------------------------------------------------------------------
+    // VIA1 + RTC/PRAM
+    // -------------------------------------------------------------------------
+    reg         v_valid = 1'b0;
+    reg         v_write = 1'b0;
+    reg  [12:0] v_addr  = 13'd0;
+    reg         v_we_hi = 1'b0;
+    reg         v_we_lo = 1'b0;
+    reg  [15:0] v_wdata = 16'd0;
+    wire        v_ack;
+    wire [15:0] v_rdata;
+    wire        rtc_enb_n, rtc_clk, rtc_data_out, rtc_data_in, tick_1hz, via1_irq;
+
+    reg  [7:0]  mmio_addr = 8'd0;
+    reg  [7:0]  mmio_wdata = 8'd0;
+    reg         mmio_we = 1'b0;
+    reg         mmio_clear_dirty = 1'b0;
+    wire [7:0]  mmio_rdata;
+    wire        pram_dirty;
+
+    mac_rtc_pram u_rtc (
+        .clk             (clk),
+        .rst_n           (rst_n),
+        .tick_1hz        (tick_1hz),
+        .rtc_enb_n       (rtc_enb_n),
+        .rtc_clk         (rtc_clk),
+        .rtc_data_in     (rtc_data_out),
+        .rtc_data_out    (rtc_data_in),
+        .mmio_addr       (mmio_addr),
+        .mmio_wdata      (mmio_wdata),
+        .mmio_we         (mmio_we),
+        .mmio_clear_dirty(mmio_clear_dirty),
+        .mmio_rdata      (mmio_rdata),
+        .pram_dirty      (pram_dirty)
+    );
+
+    mac_via1 #(.SIM_FAST_TICK(1)) u_via1 (
+        .clk         (clk),
+        .rst_n       (rst_n),
+        .req_valid   (v_valid),
+        .req_write   (v_write),
+        .addr        (v_addr),
+        .we_hi       (v_we_hi),
+        .we_lo       (v_we_lo),
+        .wdata       (v_wdata),
+        .req_ack     (v_ack),
+        .rdata       (v_rdata),
+        .rtc_enb_n   (rtc_enb_n),
+        .rtc_clk     (rtc_clk),
+        .rtc_data_out(rtc_data_out),
+        .rtc_data_in (rtc_data_in),
+        .tick_1hz    (tick_1hz),
+        .porta_strap (8'h56),
+        .via1_irq    (via1_irq)
+    );
+
+    // -------------------------------------------------------------------------
+    // RBV
+    // -------------------------------------------------------------------------
+    reg         r_valid = 1'b0;
+    reg         r_write = 1'b0;
+    reg  [4:0]  r_addr  = 5'd0;
+    reg         r_we_hi = 1'b0;
+    reg         r_we_lo = 1'b0;
+    reg  [15:0] r_wdata = 16'd0;
+    wire        r_ack;
+    wire [15:0] r_rdata;
+    wire        rbv_irq;
+
+    mac_rbv #(.SIM_FAST_TICK(1)) u_rbv (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .req_valid (r_valid),
+        .req_write (r_write),
+        .addr      (r_addr),
+        .we_hi     (r_we_hi),
+        .we_lo     (r_we_lo),
+        .wdata     (r_wdata),
+        .req_ack   (r_ack),
+        .rdata     (r_rdata),
+        .mon_sense (3'b110),
+        .slot_irqs (6'b000000),
+        .asc_irq   (1'b0),
+        .rbv_irq   (rbv_irq)
+    );
+
+    // -------------------------------------------------------------------------
+    // I/O Stubs (SCC)
+    // -------------------------------------------------------------------------
+    reg         s_valid = 1'b0;
+    reg         s_write = 1'b0;
+    reg  [23:0] s_addr  = 24'd0;
+    reg         s_we_hi = 1'b0;
+    reg         s_we_lo = 1'b0;
+    reg  [15:0] s_wdata = 16'd0;
+    wire        s_ack;
+    wire [15:0] s_rdata;
+
+    mac_io_stubs u_stubs (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .req_valid (s_valid),
+        .req_write (s_write),
+        .addr      (s_addr),
+        .we_hi     (s_we_hi),
+        .we_lo     (s_we_lo),
+        .wdata     (s_wdata),
+        .req_ack   (s_ack),
+        .rdata     (s_rdata)
+    );
+
+    task via_wr;
+        input [12:0] a;
+        input [7:0]  val;
+        begin
+            @(negedge clk);
+            v_valid = 1'b1; v_write = 1'b1; v_addr = a;
+            v_we_hi = !a[0]; v_we_lo = a[0]; v_wdata = {val, val};
+            @(posedge clk); while (!v_ack) @(posedge clk);
+            @(negedge clk); v_valid = 1'b0;
+        end
+    endtask
+
+    task via_rd;
+        input  [12:0] a;
+        output [7:0]  val;
+        begin
+            @(negedge clk);
+            v_valid = 1'b1; v_write = 1'b0; v_addr = a;
+            v_we_hi = 1'b0; v_we_lo = 1'b0;
+            @(posedge clk); while (!v_ack) @(posedge clk);
+            val = a[0] ? v_rdata[7:0] : v_rdata[15:8];
+            @(negedge clk); v_valid = 1'b0;
+        end
+    endtask
+
+    task rbv_wr;
+        input [4:0] a;
+        input [7:0] val;
+        begin
+            @(negedge clk);
+            r_valid = 1'b1; r_write = 1'b1; r_addr = a;
+            r_we_hi = !a[0]; r_we_lo = a[0]; r_wdata = {val, val};
+            @(posedge clk); while (!r_ack) @(posedge clk);
+            @(negedge clk); r_valid = 1'b0;
+        end
+    endtask
+
+    task rbv_rd;
+        input  [4:0] a;
+        output [7:0] val;
+        begin
+            @(negedge clk);
+            r_valid = 1'b1; r_write = 1'b0; r_addr = a;
+            r_we_hi = 1'b0; r_we_lo = 1'b0;
+            @(posedge clk); while (!r_ack) @(posedge clk);
+            val = a[0] ? r_rdata[7:0] : r_rdata[15:8];
+            @(negedge clk); r_valid = 1'b0;
+        end
+    endtask
+
+    task stub_wr;
+        input [23:0] a;
+        input [7:0]  val;
+        begin
+            @(negedge clk);
+            s_valid = 1'b1; s_write = 1'b1; s_addr = a;
+            s_we_hi = !a[0]; s_we_lo = a[0]; s_wdata = {val, val};
+            @(posedge clk); while (!s_ack) @(posedge clk);
+            @(negedge clk); s_valid = 1'b0;
+        end
+    endtask
+
+    task stub_rd;
+        input  [23:0] a;
+        output [7:0]  val;
+        begin
+            @(negedge clk);
+            s_valid = 1'b1; s_write = 1'b0; s_addr = a;
+            s_we_hi = 1'b0; s_we_lo = 1'b0;
+            @(posedge clk); while (!s_ack) @(posedge clk);
+            val = a[0] ? s_rdata[7:0] : s_rdata[15:8];
+            @(negedge clk); s_valid = 1'b0;
+        end
+    endtask
+
+    task rtc_shift_byte_out;
+        input [7:0] b;
+        integer k;
+        begin
+            for (k = 7; k >= 0; k = k - 1) begin
+                via_wr(13'h0000, {5'b11111, 1'b0, 1'b0, b[k]});
+                via_wr(13'h0000, {5'b11111, 1'b0, 1'b1, b[k]});
+            end
+        end
+    endtask
+
+    task rtc_shift_byte_in;
+        output [7:0] b;
+        reg [7:0] pb;
+        integer k;
+        begin
+            b = 8'd0;
+            for (k = 7; k >= 0; k = k - 1) begin
+                via_wr(13'h0000, 8'hF8); // clk=0
+                via_rd(13'h0000, pb);
+                b[k] = pb[0];
+                via_wr(13'h0000, 8'hFA); // clk=1
+            end
+        end
+    endtask
+
+    reg [7:0] v;
+
+    initial begin
+        repeat (4) @(posedge clk);
+        rst_n = 1'b1;
+
+        // 1. VIA1 Port A ID strap = 0x56 & IER sequence (matching 40803122)
+        via_rd(13'h1E00, v);
+        if (v !== 8'h56) begin $display("FAIL via1 strap=%h", v); $finish; end
+        via_wr(13'h1C00, 8'h7F);
+        via_rd(13'h1C00, v);
+        if (v !== 8'h80) begin $display("FAIL via1 ier clear=%h", v); $finish; end
+        via_wr(13'h1C00, 8'hFF);
+        via_rd(13'h1C00, v);
+        if (v !== 8'hFF) begin $display("FAIL via1 ier set=%h", v); $finish; end
+        via_wr(13'h1C00, 8'h7D); // leave VBL IFR[1] enabled
+        // Wait for fast VBL tick
+        while (!via1_irq) @(posedge clk);
+        via_wr(13'h1A00, 8'h02); // clear IFR[1]
+        @(posedge clk);
+        if (via1_irq !== 1'b0) begin $display("FAIL via1 ifr clear"); $finish; end
+
+        // 2. RTC/PRAM: unprotect, write/read 256B extended PRAM (addr 0x55 = {cmd1[2:0]=2, cmd2[6:2]=0x15})
+        via_wr(13'h0400, 8'hFF); // dirB all output
+        via_wr(13'h0000, 8'hFF); // enb_n=1
+        // Write WP reg (0x35) = 0x00
+        rtc_shift_byte_out(8'h35);
+        rtc_shift_byte_out(8'h00);
+        via_wr(13'h0000, 8'hFF);
+        // Write XPRAM addr 0x55 -> cmd1=0x3A, cmd2=0x54 (0x15 << 2)
+        rtc_shift_byte_out(8'h3A);
+        rtc_shift_byte_out(8'h54);
+        rtc_shift_byte_out(8'hA7);
+        via_wr(13'h0000, 8'hFF);
+        // Read back XPRAM addr 0x55 -> cmd1=0xBA, cmd2=0x54
+        rtc_shift_byte_out(8'hBA);
+        rtc_shift_byte_out(8'h54);
+        via_wr(13'h0400, 8'hFE); // Port B[0] input
+        rtc_shift_byte_in(v);
+        via_wr(13'h0400, 8'hFF);
+        via_wr(13'h0000, 8'hFF);
+        if (v !== 8'hA7 || !pram_dirty) begin $display("FAIL xpram read=%h dirty=%b", v, pram_dirty); $finish; end
+
+        // 3. RBV IER probe (matching 40803150 masked with 0x9F) & VBL IRQ
+        rbv_wr(5'h13, 8'h7F);
+        rbv_rd(5'h13, v);
+        if (v !== 8'h80) begin $display("FAIL rbv ier clr=%h", v); $finish; end
+        rbv_wr(5'h13, 8'hFF);
+        rbv_rd(5'h13, v);
+        if (v !== 8'h9F) begin $display("FAIL rbv ier set=%h", v); $finish; end
+        rbv_wr(5'h12, 8'hC0); // enable slot VBL bit 6
+        while (!rbv_irq) @(posedge clk);
+        rbv_wr(5'h02, 8'h00); // ack VBL
+        @(posedge clk);
+        if (rbv_irq !== 1'b0) begin $display("FAIL rbv vbl clear"); $finish; end
+        // rIFR write-1-to-clear must ignore bit 7 (SCSI Manager writes 0x81/0x88)
+        rbv_wr(5'h03, 8'h81);
+        rbv_wr(5'h03, 8'h88);
+        rbv_rd(5'h03, v);
+        if (rbv_irq !== 1'b0 || v !== 8'h00) begin $display("FAIL rbv rIFR w1c irq=%b r=%h", rbv_irq, v); $finish; end
+        // Disabling rSIER[6] via write 0x40 clears latched video VBL interrupt
+        while (!rbv_irq) @(posedge clk);
+        rbv_wr(5'h12, 8'h40);
+        rbv_wr(5'h12, 8'hC0);
+        @(posedge clk);
+        if (rbv_irq !== 1'b0) begin $display("FAIL rbv sier[6] vbl clear"); $finish; end
+
+        // 4. SCC 0x4744 baud probe (matching 40803178)
+        stub_rd(24'hF0_4000, v);
+        stub_wr(24'hF0_4000, 8'h0D);
+        stub_wr(24'hF0_4000, 8'h47);
+        stub_wr(24'hF0_4000, 8'h0C);
+        stub_wr(24'hF0_4000, 8'h44);
+        stub_wr(24'hF0_4000, 8'h0D);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h47) begin $display("FAIL scc rr13=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h0C);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h44) begin $display("FAIL scc rr12=%h", v); $finish; end
+
+        // 5. SWIM/IWM Q7H/Q7L mode register latch ($50F1_7E00 -> $50F1_7C00)
+        stub_wr(24'hF1_7E00, 8'h17);
+        stub_rd(24'hF1_7C00, v);
+        if (v !== 8'h17) begin $display("FAIL iwm mode=%h", v); $finish; end
+
+        $display("PASS: tb_mac_via_rbv");
+        $finish;
+    end
+endmodule

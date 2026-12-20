@@ -28,25 +28,33 @@ PANOMAC_M1_VERILOG := \
 	rtl/mac/mac_pmmu_stub.v \
 	rtl/mac/mac_l1_cache.v \
 	rtl/mac/m68k_ahb_bridge.v \
+	rtl/mac/mac_via1.v \
+	rtl/mac/mac_rtc_pram.v \
+	rtl/mac/mac_rbv.v \
+	rtl/mac/mac_io_stubs.v \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
 	rtl/mem/spi_master.v \
 	rtl/audio/idt_i2c_ctrl.v
 
 .PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
-        tg68k-verilog boot-rom test-m1-unit test-m1-verilator panomac-m1-xst-check clean
+        tg68k-verilog boot-rom test-m1-unit test-m2-unit test-m1-verilator test-m2-verilator \
+        panomac-m1-xst-check panomac-m2-xst-check clean
 
 help:
 	@echo "PanoMac Targets:"
 	@echo "  make check-rom          - Verify build/mac_iici.rom (512 KB, warn on checksum mismatch)"
 	@echo "  make test-smoke         - Run Icarus Verilog smoke testbench"
 	@echo "  make test-m1-unit       - Run M1 Icarus unit tests (L1 cache, MMU, PMMU stub)"
+	@echo "  make test-m2-unit       - Run M2 Icarus unit tests (VIA1, RTC/PRAM, RBV, SCC)"
 	@echo "  make test-m1-verilator  - Run M1 full-SoC Verilator test with 68k boot stub"
+	@echo "  make test-m2-verilator  - Run M2 unpatched Mac IIci ROM boot in Verilator"
 	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
 	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
 	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
 	@echo "  make tg68k-xst-check    - Verify TG68K.C 68020 synthesis via ISE XST"
-	@echo "  make panomac-m1-xst-check - Verify M1 SoC synthesis + BRAM count via ISE XST"
+	@echo "  make panomac-m1-xst-check - Verify M1/M2 SoC synthesis + BRAM count via ISE XST"
+	@echo "  make panomac-m2-xst-check - Alias for panomac-m1-xst-check"
 	@echo "  make clean              - Remove build artifacts"
 
 $(BUILD_DIR):
@@ -139,6 +147,27 @@ test-m1-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/m1_sim_flas
 		sim/verilator/tb_panomac_m1.cpp
 	$(BUILD_DIR)/obj_m1/Vpanomac_sim_top $(BUILD_DIR)/m1_sim_flash.bin
 
+test-m2-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_via_rbv.vvp \
+		rtl/mac/mac_rtc_pram.v rtl/mac/mac_via1.v rtl/mac/mac_rbv.v rtl/mac/mac_io_stubs.v sim/tb/tb_mac_via_rbv.v
+	$(VVP) $(BUILD_DIR)/tb_mac_via_rbv.vvp
+
+$(BUILD_DIR)/mac_iici_flash.bin: $(BUILD_DIR) $(MAC_ROM) tools/mk_sim_flash.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) -o $@
+
+test-m2-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m2.cpp
+	@mkdir -p $(BUILD_DIR)/obj_m2
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_m2 \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_m2.cpp
+	$(BUILD_DIR)/obj_m2/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash.bin
+
 panomac-m1-xst-check: boot-rom
 	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
 	@rm -f $(BUILD_DIR)/panomac_m1.prj $(BUILD_DIR)/panomac_m1.xst
@@ -153,6 +182,8 @@ panomac-m1-xst-check: boot-rom
 	cd $(BUILD_DIR) && \
 	xst -ifn panomac_m1.xst -ofn panomac_m1.syr
 	@grep -E "ERROR|Number of Slices|Number of Slice Flip Flops|Number of 4 input LUTs|Number of RAMB16s|Number of MULT18X18SIOs|Maximum Frequency" $(BUILD_DIR)/panomac_m1.syr || true
+
+panomac-m2-xst-check: panomac-m1-xst-check
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

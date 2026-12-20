@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac 24-bit / 32-bit Address Translator & Region Decoder
-// Translates TG68K.C 32-bit addresses into internal boot/board I/O,
-// Mac IIci I/O space, NuBus Decl ROM shadows, and 32 MB LPDDR offsets.
+// PanoMac 24-bit / 32-bit Address Translator & Region Decoder (M2)
+// Implements Macintosh IIci 256 KB mirrored I/O decoding across $5000_0000-$50FF_FFFF
+// (VIA1 at +0x00000 / +0x40000, RBV at +0x26000, SCC/SCSI/ASC/SWIM/Ariel/DTACK stubs),
+// SCC/SCSI/ASC/SWIM/Ariel stubs), board I/O window, NuBus BERR/Decl ROM, and LPDDR.
 
 `timescale 1ns / 1ps
 
@@ -11,6 +12,9 @@ module mac_mmu_addr (
     input  wire        rom_overlay,
     input  wire        rom_wp,
     input  wire        mmu_32bit,
+    input  wire        mmu_active,
+    input  wire [4:0]  vram_32k,
+    input  wire        decl_rom_en,
 
     output reg         sel_boot_rom,
     output reg         sel_boot_sram,
@@ -18,7 +22,11 @@ module mac_mmu_addr (
     output reg         sel_gpio,
     output reg         sel_spi,
     output reg         sel_idt,
+    output reg         sel_via1,
+    output reg         sel_rbv,
+    output reg         sel_io_stubs,
     output reg         sel_mac_io,
+    output reg         sel_berr,
     output reg         sel_lpddr,
     output reg         is_wp,
     output reg  [24:0] lpddr_addr
@@ -27,6 +35,70 @@ module mac_mmu_addr (
     wire [23:0] a24        = cpu_addr[23:0];
     wire        in_pano_io = (cpu_addr[31:17] == 15'h7800); // $F000_0000 - $F001_FFFF
 
+    // Mac IIci post-SetupMMU logical->physical translation parameters
+    wire [24:0] vram_bytes  = {5'd0, vram_32k, 15'd0};
+    wire [24:0] b_main_end  = 25'h080_0000 - vram_bytes;
+    wire [24:0] a_end       = 25'h180_0000 - {vram_bytes[23:0], 1'b0};
+    wire [24:0] ram_top     = 25'h180_0000 - vram_bytes;
+    wire [19:0] vram_hi_end = 20'h08000 + vram_bytes[19:0];
+    wire [19:0] vram_pg_end = 20'h10000 + vram_bytes[19:0];
+
+    task translate_iici_ram;
+        input [24:0] log_addr;
+        begin
+            if (log_addr < b_main_end) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = 25'h100_0000 + log_addr;
+            end else if (log_addr < a_end) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = (log_addr - b_main_end) + vram_bytes;
+            end else if (log_addr < ram_top) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = log_addr + vram_bytes;
+            end else begin
+                sel_berr = 1'b1;
+            end
+        end
+    endtask
+
+    task translate_rbv_vram;
+        input [19:0] lo20;
+        begin
+            if (lo20 < 20'h08000) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = {10'd0, lo20[14:0]};
+            end else if (lo20 < vram_hi_end) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = {5'd0, lo20 - 20'h08000};
+            end else if (lo20 < vram_pg_end) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = {10'd0, lo20[14:0]};
+            end else begin
+                sel_berr = 1'b1;
+            end
+        end
+    endtask
+
+    task decode_mac_io;
+        input [23:0] io_lo;
+        reg   [17:0] io_18;
+        begin
+            io_18 = io_lo[17:0];
+            if (io_lo[23:12] == 12'hFF0) begin
+                sel_sys_regs = 1'b1;
+            end else if (io_18[17:13] == 5'b0_0000) begin
+                // $0_0000 - $0_1FFF within 256 KB block (e.g. $50F0_0000 & $50F4_0000): VIA1
+                sel_via1 = 1'b1;
+            end else if (io_18[17:13] == 5'b1_0011) begin
+                // $2_6000 - $2_7FFF within 256 KB block: RBV
+                sel_rbv = 1'b1;
+            end else begin
+                // Remaining 256 KB I/O block: VIA2 absent (0x00 DTACK), SCC, SCSI, ASC, SWIM, Ariel CLUT stubs
+                sel_io_stubs = 1'b1;
+            end
+        end
+    endtask
+
     always @(*) begin
         sel_boot_rom  = 1'b0;
         sel_boot_sram = 1'b0;
@@ -34,7 +106,11 @@ module mac_mmu_addr (
         sel_gpio      = 1'b0;
         sel_spi       = 1'b0;
         sel_idt       = 1'b0;
+        sel_via1      = 1'b0;
+        sel_rbv       = 1'b0;
+        sel_io_stubs  = 1'b0;
         sel_mac_io    = 1'b0;
+        sel_berr      = 1'b0;
         sel_lpddr     = 1'b0;
         is_wp         = 1'b0;
         lpddr_addr    = 25'd0;
@@ -60,13 +136,16 @@ module mac_mmu_addr (
         end else if (!mmu_32bit && !boot_overlay) begin
             // 24-bit Macintosh IIci mode
             if (!a24[23]) begin
-                // $00_0000 - $7F_FFFF: Bank A RAM (8 MB) or ROM overlay ($00_0000 - $07_FFFF)
-                sel_lpddr = 1'b1;
+                // $00_0000 - $7F_FFFF: Bank A (physical) or logical Bank B / A RAM (MMU active)
                 if (rom_overlay && (a24[22:19] == 4'd0)) begin
-                    lpddr_addr = {6'b11_0000, a24[18:0]}; // 0x0180_0000 + offset
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = {6'b11_0000, a24[18:0]};
                     is_wp      = rom_wp;
+                end else if (mmu_active) begin
+                    translate_iici_ram({2'b00, a24[22:0]});
                 end else begin
-                    lpddr_addr = {2'b00, a24[22:0]};      // 0x0000_0000 - 0x007F_FFFF
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = {2'b00, a24[22:0]};
                 end
             end else if (a24[23:20] == 4'h8) begin
                 // $80_0000 - $8F_FFFF: 512 KB Mac IIci ROM mirrored
@@ -74,74 +153,78 @@ module mac_mmu_addr (
                 lpddr_addr = {6'b11_0000, a24[18:0]};
                 is_wp      = rom_wp;
             end else if (a24[23:20] != 4'hF) begin
-                // $90_0000 - $EF_FFFF: NuBus Slots $9 - $E ({4'hF, slot, 4'h0, a24[19:0]})
-                if (a24[23:16] == 8'h9F) begin
+                // $90_0000 - $EF_FFFF: NuBus Slots $9 - $E (incl. RBV VRAM at $B0_0000)
+                if (decl_rom_en && (a24[23:16] == 8'h9F)) begin
                     sel_lpddr  = 1'b1;
-                    lpddr_addr = {9'b1_1000_1000, a24[15:0]}; // 0x0188_0000 Slot $9 Decl ROM
+                    lpddr_addr = {9'b1_1000_1000, a24[15:0]};
                     is_wp      = rom_wp;
-                end else if (a24[23:16] == 8'hAF) begin
+                end else if (decl_rom_en && (a24[23:16] == 8'hAF)) begin
                     sel_lpddr  = 1'b1;
-                    lpddr_addr = {9'b1_1000_1100, a24[15:0]}; // 0x018C_0000 Slot $A Decl ROM
+                    lpddr_addr = {9'b1_1000_1100, a24[15:0]};
                     is_wp      = rom_wp;
+                end else if (mmu_active && (a24[23:20] == 4'hB)) begin
+                    translate_rbv_vram(a24[19:0]);
                 end else begin
-                    sel_mac_io = 1'b1;
+                    sel_berr = 1'b1;
                 end
             end else begin
                 // $F0_0000 - $FF_FFFF -> $50F0_0000 - $50FF_FFFF Mac I/O
-                // Mirror SYS_CTRL..SYS_SCRATCH at $50FF_0000 ($FF_0000) so 24-bit code
-                // can restore 32-bit mode cleanly.
-                if (a24[19:12] == 8'hF0) begin
-                    sel_sys_regs = 1'b1;
-                end else begin
-                    sel_mac_io = 1'b1;
-                end
+                decode_mac_io({4'hF, a24[19:0]});
             end
         end else begin
             // 32-bit Macintosh IIci mode (or boot_overlay active)
-            if (cpu_addr[31:24] == 8'h00) begin
-                if (boot_overlay && (cpu_addr[23:12] == 12'd0)) begin
+            if (cpu_addr[31:26] == 6'd0) begin
+                // $0000_0000 - $03FF_FFFF: Bank A (physical) or contiguous IIci logical RAM (MMU active)
+                if (boot_overlay && (cpu_addr[25:12] == 14'd0)) begin
                     sel_boot_rom = 1'b1;
                     is_wp        = 1'b1;
-                end else if (rom_overlay && (cpu_addr[23:19] == 5'd0)) begin
+                end else if (boot_overlay && (cpu_addr[31:24] == 8'h01) && (cpu_addr[23:20] >= 4'h9)) begin
+                    // Bootloader DMA / LZ4 staging scratch ($0190_0000 - $01FF_FFFF)
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = cpu_addr[24:0];
+                end else if (rom_overlay && (cpu_addr[25:19] == 7'd0)) begin
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {6'b11_0000, cpu_addr[18:0]};
                     is_wp      = rom_wp;
+                end else if (mmu_active && !boot_overlay) begin
+                    if (cpu_addr[25])
+                        sel_berr = 1'b1;
+                    else
+                        translate_iici_ram(cpu_addr[24:0]);
                 end else begin
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {1'b0, cpu_addr[23:0]};
                 end
-            end else if (cpu_addr[31:23] == 9'b0000_0001_0) begin
-                // $0100_0000 - $017F_FFFF: Bank B Main RAM (8 MB)
-                sel_lpddr  = 1'b1;
-                lpddr_addr = {2'b10, cpu_addr[22:0]};
-            end else if ((cpu_addr[31:24] == 8'h01) && (cpu_addr[23:20] >= 4'h9)) begin
-                // $0190_0000 - $01FF_FFFF: Bootloader / DMA Scratch (7 MB)
-                sel_lpddr  = 1'b1;
-                lpddr_addr = cpu_addr[24:0];
-            end else if (cpu_addr[31:23] == 9'h081) begin
-                // $4080_0000 - $40FF_FFFF: Mac IIci ROM shadow (0x0180_0000)
+            end else if (cpu_addr[31:26] == 6'd1) begin
+                // $0400_0000 - $07FF_FFFF: Bank B (physical) -> BERR once MMU remaps Bank B to $0000_0000
+                if (mmu_active && !boot_overlay) begin
+                    sel_berr = 1'b1;
+                end else begin
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = {2'b10, cpu_addr[22:0]};
+                end
+            end else if (cpu_addr[31:28] == 4'h4) begin
+                // $4000_0000 - $4FFF_FFFF: 512 KB Mac IIci ROM mirrored
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {6'b11_0000, cpu_addr[18:0]};
                 is_wp      = rom_wp;
             end else if (cpu_addr[31:24] == 8'h50) begin
-                // $5000_0000 - $50FF_FFFF: Mac I/O space + $50FF_0000 SYS_REGS alias
-                if (cpu_addr[23:12] == 12'hFF0) begin
-                    sel_sys_regs = 1'b1;
-                end else begin
-                    sel_mac_io = 1'b1;
-                end
-            end else if (cpu_addr[31:16] == 16'hF9FF) begin
-                // Slot $9 Decl ROM shadow -> 0x0188_0000
+                // $5000_0000 - $50FF_FFFF: Mac IIci Motherboard I/O + $50FF_0000 SYS_REGS alias
+                decode_mac_io(cpu_addr[23:0]);
+            end else if (decl_rom_en && (cpu_addr[31:16] == 16'hF9FF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1000, cpu_addr[15:0]};
                 is_wp      = rom_wp;
-            end else if (cpu_addr[31:16] == 16'hFAFF) begin
-                // Slot $A Decl ROM shadow -> 0x018C_0000
+            end else if (decl_rom_en && (cpu_addr[31:16] == 16'hFAFF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1100, cpu_addr[15:0]};
                 is_wp      = rom_wp;
+            end else if (mmu_active && (cpu_addr[31:20] == 12'hFBB)) begin
+                // $FBB0_0000 - $FBBF_FFFF: Logical RBV Slot $0 VRAM -> Bank A physical $0000_0000
+                translate_rbv_vram(cpu_addr[19:0]);
             end else begin
-                sel_mac_io = 1'b1;
+                // Unpopulated NuBus Slots ($F900_0000 - $FEFF_FFFF) & unmapped space -> BERR
+                sel_berr = 1'b1;
             end
         end
     end

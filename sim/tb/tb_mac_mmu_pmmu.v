@@ -15,9 +15,13 @@ module tb_mac_mmu_pmmu;
     reg         rom_overlay  = 1'b0;
     reg         rom_wp       = 1'b0;
     reg         mmu_32bit    = 1'b1;
+    reg         mmu_active   = 1'b0;
+    reg  [4:0]  vram_32k     = 5'd0;
+    reg         decl_rom_en  = 1'b0;
 
     wire        sel_boot_rom, sel_boot_sram, sel_sys_regs;
-    wire        sel_gpio, sel_spi, sel_idt, sel_mac_io, sel_lpddr, is_wp;
+    wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_io_stubs;
+    wire        sel_mac_io, sel_berr, sel_lpddr, is_wp;
     wire [24:0] lpddr_addr;
 
     mac_mmu_addr u_mmu (
@@ -26,13 +30,20 @@ module tb_mac_mmu_pmmu;
         .rom_overlay  (rom_overlay),
         .rom_wp       (rom_wp),
         .mmu_32bit    (mmu_32bit),
+        .mmu_active   (mmu_active),
+        .vram_32k     (vram_32k),
+        .decl_rom_en  (decl_rom_en),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
         .sel_gpio     (sel_gpio),
         .sel_spi      (sel_spi),
         .sel_idt      (sel_idt),
+        .sel_via1     (sel_via1),
+        .sel_rbv      (sel_rbv),
+        .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
+        .sel_berr     (sel_berr),
         .sel_lpddr    (sel_lpddr),
         .is_wp        (is_wp),
         .lpddr_addr   (lpddr_addr)
@@ -86,12 +97,12 @@ module tb_mac_mmu_pmmu;
         if (!sel_idt) begin $display("FAIL idt"); $finish; end
 
         // 32-bit runtime
-        boot_overlay = 1'b0; rom_overlay = 1'b1; rom_wp = 1'b1; mmu_32bit = 1'b1;
+        boot_overlay = 1'b0; rom_overlay = 1'b1; rom_wp = 1'b1; mmu_32bit = 1'b1; decl_rom_en = 1'b1;
         mmu_cpu_addr = 32'h0000_0004; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h180_0004 || !is_wp) begin $display("FAIL 32b rom_ovl"); $finish; end
         mmu_cpu_addr = 32'h0008_0000; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h008_0000 || is_wp) begin $display("FAIL 32b bank A"); $finish; end
-        mmu_cpu_addr = 32'h0120_0000; #1;
+        mmu_cpu_addr = 32'h0420_0000; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h120_0000 || is_wp) begin $display("FAIL 32b bank B"); $finish; end
         mmu_cpu_addr = 32'h4080_002A; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h180_002A || !is_wp) begin $display("FAIL 32b mac rom"); $finish; end
@@ -102,7 +113,25 @@ module tb_mac_mmu_pmmu;
         mmu_cpu_addr = 32'h50FF_0000; #1;
         if (!sel_sys_regs) begin $display("FAIL 32b 50FF sys alias"); $finish; end
         mmu_cpu_addr = 32'h50F0_0000; #1;
-        if (!sel_mac_io) begin $display("FAIL 32b mac_io"); $finish; end
+        if (!sel_via1) begin $display("FAIL 32b via1"); $finish; end
+        mmu_cpu_addr = 32'h50F4_1C00; #1;
+        if (!sel_via1) begin $display("FAIL 32b via1 mirror +0x40000"); $finish; end
+        mmu_cpu_addr = 32'h50F2_1C00; #1;
+        if (!sel_io_stubs || sel_via1) begin $display("FAIL 32b +0x20000 must not alias via1"); $finish; end
+        mmu_cpu_addr = 32'h50F0_2000; #1;
+        if (!sel_io_stubs || sel_berr) begin $display("FAIL 32b via2 dtack stub"); $finish; end
+        mmu_cpu_addr = 32'h50F0_3FFF; #1;
+        if (!sel_io_stubs || sel_berr) begin $display("FAIL 32b scc -1 dtack"); $finish; end
+        mmu_cpu_addr = 32'h5800_0000; #1;
+        if (!sel_berr) begin $display("FAIL 32b diagrom berr"); $finish; end
+        mmu_cpu_addr = 32'h50F2_6000; #1;
+        if (!sel_rbv) begin $display("FAIL 32b rbv"); $finish; end
+        mmu_cpu_addr = 32'h50F0_4000; #1;
+        if (!sel_io_stubs) begin $display("FAIL 32b io_stubs"); $finish; end
+        decl_rom_en = 1'b0;
+        mmu_cpu_addr = 32'hF9FF_FFFF; #1;
+        if (!sel_berr) begin $display("FAIL 32b empty slot9 berr"); $finish; end
+        decl_rom_en = 1'b1;
 
         // 24-bit runtime
         mmu_32bit = 1'b0; rom_overlay = 1'b0;
@@ -116,8 +145,35 @@ module tb_mac_mmu_pmmu;
         if (!sel_lpddr || lpddr_addr !== 25'h18C_0020 || !is_wp) begin $display("FAIL 24b slotA"); $finish; end
         mmu_cpu_addr = 32'hEEFF_0000; #1;
         if (!sel_sys_regs) begin $display("FAIL 24b FF sys alias"); $finish; end
-        mmu_cpu_addr = 32'hEEF0_0000; #1;
-        if (!sel_mac_io) begin $display("FAIL 24b mac_io"); $finish; end
+        mmu_cpu_addr = 32'hEEF0_4000; #1;
+        if (!sel_io_stubs) begin $display("FAIL 24b mac_io"); $finish; end
+
+        // --- Mac IIci Post-SetupMMU logical translation (vram_32k = 10 -> 320 KB) ---
+        mmu_active = 1'b1; vram_32k = 5'd10; mmu_32bit = 1'b1;
+        mmu_cpu_addr = 32'h0000_0108; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h100_0108) begin $display("FAIL mmu log low=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h007A_FFFF; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h17A_FFFF) begin $display("FAIL mmu log b_main_end=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h007B_0000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h005_0000) begin $display("FAIL mmu log bank A start=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h0175_FFFF; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h0FF_FFFF) begin $display("FAIL mmu log bank A end=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h0176_0000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h17B_0000) begin $display("FAIL mmu log bank B tail=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h017A_FFE4; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h17F_FFE4) begin $display("FAIL mmu log fp=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'hFBB0_8000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h000_0000) begin $display("FAIL mmu vram start=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'hFBB5_7FFF; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h004_FFFF) begin $display("FAIL mmu vram end=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'hFBB0_0000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h000_0000) begin $display("FAIL mmu vram preguard=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'hFBFF_FFFF; #1;
+        if (!sel_berr) begin $display("FAIL mmu vram oob berr"); $finish; end
+        mmu_32bit = 1'b0;
+        mmu_cpu_addr = 32'h00B0_8000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h000_0000) begin $display("FAIL 24b mmu vram=%x", lpddr_addr); $finish; end
+        mmu_active = 1'b0; vram_32k = 5'd0; mmu_32bit = 1'b1;
 
         // --- PMMU Stub counter checks ---
         repeat (3) @(posedge clk);
