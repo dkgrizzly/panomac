@@ -7,7 +7,13 @@ G1_PART      := xc3s1600e-5-fg320
 ISE_SETTINGS ?= /opt/Xilinx/14.7/ISE_DS/settings64.sh
 IVERILOG     ?= iverilog
 VVP          ?= vvp
+VERILATOR    ?= verilator
+GHDL         ?= ghdl
 PYTHON       ?= python3
+M68K_PREFIX  ?= m68k-linux-gnu-
+M68K_CC      := $(M68K_PREFIX)gcc
+M68K_OBJCOPY := $(M68K_PREFIX)objcopy
+M68K_SIZE    := $(M68K_PREFIX)size
 BUILD_DIR    := build
 MAC_ROM      ?= $(BUILD_DIR)/mac_iici.rom
 
@@ -16,17 +22,32 @@ TG68K_VHDL_SRCS := \
 	rtl/third_party/tg68k/TG68K_ALU.vhd \
 	rtl/third_party/tg68k/TG68KdotC_Kernel.vhd
 
-.PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check clean
+PANOMAC_M1_VERILOG := \
+	rtl/top/panomac_soc.v \
+	rtl/mac/mac_mmu_addr.v \
+	rtl/mac/mac_pmmu_stub.v \
+	rtl/mac/mac_l1_cache.v \
+	rtl/mac/m68k_ahb_bridge.v \
+	rtl/periph/gpio_ctrl.v \
+	rtl/periph/uart_dbg.v \
+	rtl/mem/spi_master.v \
+	rtl/audio/idt_i2c_ctrl.v
+
+.PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
+        tg68k-verilog boot-rom test-m1-unit test-m1-verilator panomac-m1-xst-check clean
 
 help:
-	@echo "PanoMac M0 Targets:"
-	@echo "  make check-rom        - Verify build/mac_iici.rom (512 KB, warn on checksum mismatch)"
-	@echo "  make test-smoke       - Run Icarus Verilog smoke testbench"
-	@echo "  make check-licenses   - Verify SPDX GPL-3.0-or-later headers"
-	@echo "  make check-privacy    - Verify no private LAN IPs or hardware MACs"
-	@echo "  make smoke-g1-bit     - Build G1 XC3S1600E smoke bitstream via ISE XST"
-	@echo "  make tg68k-xst-check  - Verify TG68K.C 68020 synthesis via ISE XST"
-	@echo "  make clean            - Remove build artifacts"
+	@echo "PanoMac Targets:"
+	@echo "  make check-rom          - Verify build/mac_iici.rom (512 KB, warn on checksum mismatch)"
+	@echo "  make test-smoke         - Run Icarus Verilog smoke testbench"
+	@echo "  make test-m1-unit       - Run M1 Icarus unit tests (L1 cache, MMU, PMMU stub)"
+	@echo "  make test-m1-verilator  - Run M1 full-SoC Verilator test with 68k boot stub"
+	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
+	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
+	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
+	@echo "  make tg68k-xst-check    - Verify TG68K.C 68020 synthesis via ISE XST"
+	@echo "  make panomac-m1-xst-check - Verify M1 SoC synthesis + BRAM count via ISE XST"
+	@echo "  make clean              - Remove build artifacts"
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
@@ -71,6 +92,67 @@ tg68k-xst-check: $(BUILD_DIR)
 	cd $(BUILD_DIR) && \
 	xst -ifn tg68k_xst.xst -ofn tg68k_xst.syr
 	@grep -E "ERROR|Number of Slices|Number of Slice Flip Flops|Number of 4 input LUTs|Number of MULT18X18SIOs|Maximum Frequency" $(BUILD_DIR)/tg68k_xst.syr || true
+
+$(BUILD_DIR)/tg68k_kernel.v: $(BUILD_DIR) $(TG68K_VHDL_SRCS)
+	$(GHDL) synth --std=93 --ieee=synopsys -fexplicit -frelaxed --latches --out=verilog \
+		-gSR_Read=1 -gVBR_Stackframe=1 -gextAddr_Mode=1 -gMUL_Mode=1 -gDIV_Mode=1 \
+		-gBitField=1 -gBarrelShifter=1 -gMUL_Hardware=1 \
+		$(TG68K_VHDL_SRCS) -e TG68KdotC_Kernel > $@
+
+tg68k-verilog: $(BUILD_DIR)/tg68k_kernel.v
+
+$(BUILD_DIR)/boot.elf: $(BUILD_DIR) boot/rom/boot.ld boot/rom/start.S boot/rom/lz4_dec.c boot/rom/boot_main.c
+	$(M68K_CC) -m68020 -Os -ffreestanding -nostdlib -fno-builtin -fno-pic -fomit-frame-pointer \
+		-Wall -Wextra -Werror -Wl,-T,boot/rom/boot.ld \
+		boot/rom/start.S boot/rom/lz4_dec.c boot/rom/boot_main.c -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/boot.hex: $(BUILD_DIR)/boot.elf tools/bin2hex32.py
+	$(M68K_OBJCOPY) -O binary $< $(BUILD_DIR)/boot.bin
+	$(PYTHON) tools/bin2hex32.py $(BUILD_DIR)/boot.bin -o $@ --words 1024 --big-endian
+
+boot-rom: $(BUILD_DIR)/boot.hex
+
+$(BUILD_DIR)/m1_sim_flash.bin: $(BUILD_DIR) boot/test_m1/test_m1.ld boot/test_m1/test_m1.S tools/mk_sim_flash.py
+	$(M68K_CC) -m68020 -Os -ffreestanding -nostdlib -fno-builtin -fno-pic \
+		-Wl,-T,boot/test_m1/test_m1.ld boot/test_m1/test_m1.S -o $(BUILD_DIR)/test_m1.elf
+	$(M68K_OBJCOPY) -O binary $(BUILD_DIR)/test_m1.elf $(BUILD_DIR)/test_m1.bin
+	$(PYTHON) tools/mk_sim_flash.py $(BUILD_DIR)/test_m1.bin -o $@
+
+test-m1-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_l1_cache.vvp \
+		rtl/mac/mac_l1_cache.v sim/tb/tb_mac_l1_cache.v
+	$(VVP) $(BUILD_DIR)/tb_mac_l1_cache.vvp
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_mmu_pmmu.vvp \
+		rtl/mac/mac_mmu_addr.v rtl/mac/mac_pmmu_stub.v sim/tb/tb_mac_mmu_pmmu.v
+	$(VVP) $(BUILD_DIR)/tb_mac_mmu_pmmu.vvp
+
+test-m1-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/m1_sim_flash.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m1.cpp
+	@mkdir -p $(BUILD_DIR)/obj_m1
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O2" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_m1 \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_m1.cpp
+	$(BUILD_DIR)/obj_m1/Vpanomac_sim_top $(BUILD_DIR)/m1_sim_flash.bin
+
+panomac-m1-xst-check: boot-rom
+	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
+	@rm -f $(BUILD_DIR)/panomac_m1.prj $(BUILD_DIR)/panomac_m1.xst
+	@for f in $(TG68K_VHDL_SRCS); do echo "vhdl work \"../$$f\"" >> $(BUILD_DIR)/panomac_m1.prj; done
+	@echo "verilog work \"../rtl/top/clock_reset_gen.v\"" >> $(BUILD_DIR)/panomac_m1.prj
+	@echo "verilog work \"../rtl/mem/lpddr_ctrl.v\"" >> $(BUILD_DIR)/panomac_m1.prj
+	@echo "verilog work \"../rtl/mem/lpddr_phy_s3e.v\"" >> $(BUILD_DIR)/panomac_m1.prj
+	@for f in $(PANOMAC_M1_VERILOG); do echo "verilog work \"../$$f\"" >> $(BUILD_DIR)/panomac_m1.prj; done
+	@echo "verilog work \"../rtl/top/panomac_g1_top.v\"" >> $(BUILD_DIR)/panomac_m1.prj
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_m1.prj -ifmt mixed -ofn panomac_m1 -ofmt NGC -p $(G1_PART) -top panomac_g1_top -opt_mode Speed -opt_level 1 -use_new_parser yes -fsm_extract NO\n" > $(BUILD_DIR)/panomac_m1.xst
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	xst -ifn panomac_m1.xst -ofn panomac_m1.syr
+	@grep -E "ERROR|Number of Slices|Number of Slice Flip Flops|Number of 4 input LUTs|Number of RAMB16s|Number of MULT18X18SIOs|Maximum Frequency" $(BUILD_DIR)/panomac_m1.syr || true
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

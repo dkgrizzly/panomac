@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* PanoMac 68020 M1 Boot Stub
+ * - Calibrates LPDDR rd_tap (uncached) at $0190_0000
+ * - Enables L1 cache & initializes IDT ICS307M + USB2513 hub reset
+ * - Loads PMRM header + LZ4 ROM payload from SPI flash 0x09_0000
+ * - Decompresses ROM into $4080_0000, enables ROM WP + overlay, jumps to +4
+ */
+
+#include <stdint.h>
+
+extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
+                                uint8_t *dst, uint32_t max_dst_len);
+
+#define SYS_CTRL      (*(volatile uint32_t *)0xF0010000U)
+#define SYS_SCRATCH   (*(volatile uint32_t *)0xF001000CU)
+
+#define GPIO_OUT      (*(volatile uint32_t *)0xF0011000U)
+#define UART_DATA     (*(volatile uint32_t *)0xF0011010U)
+#define UART_STAT     (*(volatile uint32_t *)0xF0011014U)
+
+#define SPI_CTRL      (*(volatile uint32_t *)0xF0012000U)
+#define SPI_STAT      (*(volatile uint32_t *)0xF0012004U)
+#define SPI_XFER8     (*(volatile uint32_t *)0xF0012008U)
+#define SPI_XFER32    (*(volatile uint32_t *)0xF001200CU)
+
+#define IDT_WORD      (*(volatile uint32_t *)0xF0013000U)
+
+#define SYS_BOOT_OVL  (1U << 0)
+#define SYS_ROM_OVL   (1U << 1)
+#define SYS_ROM_WP    (1U << 2)
+#define SYS_MMU_32BIT (1U << 3)
+#define SYS_CACHE_EN  (1U << 4)
+#define SYS_FLUSH     (1U << 5)
+#define SYS_TAP_SHIFT 8U
+#define SYS_TAP_MASK  (7U << 8)
+#define SYS_LPDDR_RDY (1U << 16)
+#define SYS_FLUSHING  (1U << 17)
+#define SYS_PMMU_EN   (1U << 31)
+
+#define LPDDR_CAL_BUF  ((volatile uint32_t *)0x01900000U)
+#define SPI_STAGING    ((uint8_t *)0x01910000U)
+#define MAC_ROM_DST    ((uint8_t *)0x40800000U)
+#define MAC_ROM_HDR    ((volatile uint32_t *)0x40800000U)
+
+#define PMRM_MAGIC     0x504D524DU
+#define FLASH_ROM_OFF  0x00090000U
+#define MAX_ROM_BYTES  0x00080000U
+
+static void uart_putc(char c)
+{
+    while (UART_STAT & 1U) {
+    }
+    UART_DATA = (uint32_t)(uint8_t)c;
+}
+
+static void uart_puts(const char *s)
+{
+    while (*s)
+        uart_putc(*s++);
+}
+
+static void cache_flush_sync(void)
+{
+    SYS_CTRL |= SYS_FLUSH;
+    while (SYS_CTRL & SYS_FLUSHING) {
+    }
+}
+
+static void set_rd_tap(uint32_t tap)
+{
+    uint32_t v = SYS_CTRL;
+    v = (v & ~SYS_TAP_MASK) | ((tap & 7U) << SYS_TAP_SHIFT);
+    SYS_CTRL = v;
+}
+
+static uint32_t calibrate_lpddr(void)
+{
+    static const uint32_t pats[4] = {
+        0x55AA33CCU, 0xA5A55A5AU, 0x12345678U, 0xF00DCAFEU
+    };
+    uint32_t first_pass = 8U;
+    uint32_t last_pass = 0U;
+    uint32_t tap;
+
+    /* Run calibration uncached so reads reflect actual LPDDR sampling */
+    SYS_CTRL &= ~SYS_CACHE_EN;
+
+    for (tap = 0U; tap < 8U; tap++) {
+        uint32_t i;
+        uint32_t ok = 1U;
+        set_rd_tap(tap);
+        for (i = 0U; i < 4U; i++)
+            LPDDR_CAL_BUF[i] = pats[i];
+        for (i = 0U; i < 4U; i++) {
+            if (LPDDR_CAL_BUF[i] != pats[i])
+                ok = 0U;
+        }
+        if (ok) {
+            if (first_pass == 8U)
+                first_pass = tap;
+            last_pass = tap;
+        }
+    }
+
+    tap = (first_pass < 8U) ? ((first_pass + last_pass) >> 1) : 4U;
+    set_rd_tap(tap);
+    SYS_CTRL |= SYS_CACHE_EN;
+    cache_flush_sync();
+    return tap;
+}
+
+static void spi_read_flash(uint32_t addr, uint32_t *dst_words, uint32_t nbytes)
+{
+    uint32_t i;
+    uint32_t nwords = (nbytes + 3U) >> 2;
+
+    SPI_CTRL = 0x0001U; /* CS active, clk_div=0 (fastest) */
+    while (SPI_STAT & 1U) {
+    }
+    SPI_XFER32 = (0x03U << 24) | (addr & 0x00FFFFFFU);
+    while (SPI_STAT & 1U) {
+    }
+    for (i = 0U; i < nwords; i++) {
+        SPI_XFER32 = 0xFFFFFFFFU;
+        while (SPI_STAT & 1U) {
+        }
+        dst_words[i] = SPI_XFER32;
+    }
+    SPI_CTRL = 0x0000U;
+}
+
+static void fail_halt(const char *msg)
+{
+    uart_puts(msg);
+    GPIO_OUT = 0x01U; /* Red LED on */
+    SYS_SCRATCH = 0xDEAD0001U;
+    for (;;) {
+    }
+}
+
+void boot_main(void)
+{
+    uint32_t hdr[4];
+    uint32_t tap;
+    uint32_t raw_len, lz4_len, expect_sum;
+    uint32_t sum = 0U;
+    uint32_t i;
+    int dec_len;
+
+    GPIO_OUT = 0x72U; /* Release usb_rst_n/uhub_rst_n/eth_rst_n; green LED */
+    uart_puts("PanoMac M1 Boot\r\n");
+
+    while (!(SYS_CTRL & SYS_LPDDR_RDY)) {
+    }
+
+    tap = calibrate_lpddr();
+    uart_puts("CAL TAP ");
+    uart_putc((char)('0' + (int)tap));
+    uart_puts("\r\n");
+
+    /* Program default ICS307M clock word (25.175 MHz preset word) */
+    IDT_WORD = 0x3243CAU;
+
+    /* Read 16-byte PMRM header from SPI flash offset 0x09_0000 */
+    spi_read_flash(FLASH_ROM_OFF, hdr, 16U);
+    if (hdr[0] != PMRM_MAGIC)
+        fail_halt("ERR HDR\r\n");
+
+    raw_len = hdr[1];
+    lz4_len = hdr[2];
+    expect_sum = hdr[3];
+    if (raw_len == 0U || raw_len > MAX_ROM_BYTES || lz4_len == 0U || lz4_len > MAX_ROM_BYTES)
+        fail_halt("ERR LEN\r\n");
+
+    spi_read_flash(FLASH_ROM_OFF + 16U, (uint32_t *)SPI_STAGING, lz4_len);
+
+    dec_len = lz4_decompress_block(SPI_STAGING, lz4_len, MAC_ROM_DST, MAX_ROM_BYTES);
+    if (dec_len != (int)raw_len)
+        fail_halt("ERR LZ4\r\n");
+
+    for (i = 0U; i < (raw_len >> 2); i++)
+        sum += MAC_ROM_HDR[i];
+    if (sum != expect_sum)
+        fail_halt("ERR SUM\r\n");
+
+    cache_flush_sync();
+    uart_puts("ROM OK\r\n");
+
+    /* Write-protect ROM shadows and drop boot/ROM overlays so Bank A starts at $0 */
+    {
+        uint32_t ctrl = SYS_CTRL;
+        ctrl &= ~(SYS_BOOT_OVL | SYS_ROM_OVL);
+        ctrl |= SYS_ROM_WP | SYS_MMU_32BIT | SYS_CACHE_EN | SYS_PMMU_EN;
+        SYS_CTRL = ctrl;
+    }
+
+    {
+        void (*entry)(void) = (void (*)(void))(uintptr_t)MAC_ROM_HDR[1];
+        entry();
+    }
+}

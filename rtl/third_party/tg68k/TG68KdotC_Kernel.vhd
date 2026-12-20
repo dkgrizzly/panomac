@@ -138,7 +138,9 @@ entity TG68KdotC_Kernel is
 		skipFetch				: out std_logic;
 		regin_out				: out std_logic_vector(31 downto 0);
 		CACR_out					: out std_logic_vector( 3 downto 0);
-		VBR_out					: out std_logic_vector(31 downto 0)
+		VBR_out					: out std_logic_vector(31 downto 0);
+		pmmu_stub_en			: in std_logic:='1';
+		pmmu_op					: out std_logic
 		);
 end TG68KdotC_Kernel;
 
@@ -441,6 +443,7 @@ ALU: TG68K_ALU
 	nWr <= '0' WHEN state="11" ELSE '1';
 	busstate <= state;
 	nResetOut <= '0' WHEN exec(opcRESET)='1' ELSE '1';
+	pmmu_op <= '1' WHEN pmmu_stub_en='1' AND decodeOPC='1' AND clkena_lw='1' AND cpu(1)='1' AND opcode(15 downto 6)="1111000000" ELSE '0';
 	
 	-- does shift for byte access. note active low me
 	-- should produce address error on 68000
@@ -3101,7 +3104,19 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 --				
 ---- 1111 ----------------------------------------------------------------------------		
 			WHEN "1111" =>
-				IF cpu(1)='1' AND opcode(8 downto 6)="100" THEN --cpSAVE
+				IF pmmu_stub_en='1' AND cpu(1)='1' AND opcode(11 downto 6)="000000" THEN -- PanoMac 68030 PMMU stub (0xF000..0xF03F)
+					ea_only <= '1';
+					IF decodeOPC='1' THEN
+						next_micro_state <= nop;
+						set(get_2ndOPC) <= '1';
+						IF opcode(5 downto 4) /= "00" THEN
+							set(ea_build) <= '1';
+						END IF;
+					ELSIF set(get_ea_now)='1' THEN
+						setstate <= "01";
+						set_direct_data <= '1';
+					END IF;
+				ELSIF cpu(1)='1' AND opcode(8 downto 6)="100" THEN --cpSAVE
 					IF opcode(5 downto 4)/="00" AND opcode(5 downto 3)/="011" AND
 					   (opcode(5 downto 3)/="111" OR opcode(2 downto 1)="00") THEN --ea illegal modes
 						IF opcode(11 downto 9)/="000" THEN
