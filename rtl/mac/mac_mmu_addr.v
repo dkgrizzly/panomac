@@ -26,6 +26,7 @@ module mac_mmu_addr (
     output reg         sel_idt,
     output reg         sel_via1,
     output reg         sel_rbv,
+    output reg         sel_asc,
     output reg         sel_ariel,
     output reg         sel_slot9_usb,
     output reg         sel_io_stubs,
@@ -103,6 +104,9 @@ module mac_mmu_addr (
             end else if (io_18[17:13] == 5'b0_0000) begin
                 // $0_0000 - $0_1FFF within 256 KB block (e.g. $50F0_0000 & $50F4_0000): VIA1
                 sel_via1 = 1'b1;
+            end else if (io_18[17:13] == 5'b0_1010) begin
+                // $1_4000 - $1_5FFF within 256 KB block: Apple Sound Chip (ASC)
+                sel_asc = 1'b1;
             end else if (io_18[17:13] == 5'b1_0010) begin
                 // $2_4000 - $2_5FFF within 256 KB block: Ariel CLUT VDAC
                 sel_ariel = 1'b1;
@@ -110,7 +114,7 @@ module mac_mmu_addr (
                 // $2_6000 - $2_7FFF within 256 KB block: RBV
                 sel_rbv = 1'b1;
             end else begin
-                // Remaining 256 KB I/O block: VIA2 absent (0x00 DTACK), SCC, SCSI, ASC, SWIM stubs
+                // Remaining 256 KB I/O block: VIA2 absent (0x00 DTACK), SCC, SCSI, SWIM stubs
                 sel_io_stubs = 1'b1;
             end
         end
@@ -125,6 +129,7 @@ module mac_mmu_addr (
         sel_idt       = 1'b0;
         sel_via1      = 1'b0;
         sel_rbv       = 1'b0;
+        sel_asc       = 1'b0;
         sel_ariel     = 1'b0;
         sel_slot9_usb = 1'b0;
         sel_io_stubs  = 1'b0;

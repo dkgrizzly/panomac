@@ -42,6 +42,10 @@ module panomac_sim_top #(
     output wire        idt_data,
     output wire        idt_strobe,
 
+    output wire        audio_bclk,
+    output wire        audio_daclrc,
+    output wire        audio_dacdat,
+
     output wire [7:0]  vga_r,
     output wire [7:0]  vga_g,
     output wire [7:0]  vga_b,
@@ -71,7 +75,10 @@ module panomac_sim_top #(
     output wire        dbg_via1_irq,
     output wire        dbg_rbv_irq,
     output wire        dbg_vid_dma_req,
-    output wire        dbg_vid_odd_line
+    output wire        dbg_vid_odd_line,
+    output wire        dbg_asc_irq,
+    output wire signed [15:0] dbg_asc_pcm_l,
+    output wire signed [15:0] dbg_asc_pcm_r
 );
 
     wire audio_scl_unused, audio_sda_unused;
@@ -85,6 +92,7 @@ module panomac_sim_top #(
     ) u_soc (
         .clk_25            (clk_25),
         .rst_n             (rst_n),
+        .clk_24            (clk_25),
         .pix_clk           (pix_clk),
         .pix_clk_sel_ext   (),
         .usb_dcm_locked    (1'b1),
@@ -115,6 +123,10 @@ module panomac_sim_top #(
         .idt_sclk          (idt_sclk),
         .idt_data          (idt_data),
         .idt_strobe        (idt_strobe),
+        .audio_bclk        (audio_bclk),
+        .audio_daclrc      (audio_daclrc),
+        .audio_dacdat      (audio_dacdat),
+        .audio_adclrc      (),
         .audio_scl         (audio_scl_unused),
         .audio_sda         (audio_sda_unused),
         .sim_audio_scl_i   (1'b1),
@@ -153,7 +165,10 @@ module panomac_sim_top #(
         .dbg_via1_irq      (dbg_via1_irq),
         .dbg_rbv_irq       (dbg_rbv_irq),
         .dbg_vid_dma_req   (dbg_vid_dma_req),
-        .dbg_vid_odd_line  (dbg_vid_odd_line)
+        .dbg_vid_odd_line  (dbg_vid_odd_line),
+        .dbg_asc_irq       (dbg_asc_irq),
+        .dbg_asc_pcm_l     (dbg_asc_pcm_l),
+        .dbg_asc_pcm_r     (dbg_asc_pcm_r)
     );
 
 endmodule

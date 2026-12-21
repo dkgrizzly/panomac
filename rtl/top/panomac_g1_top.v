@@ -31,8 +31,14 @@ module panomac_g1_top #(
     output wire        idt_strobe,
     output wire        idt_iclk,
     input  wire        idt_clk1,
-    inout  wire        audio_scl,
+    output wire        audio_mclk,
+    output wire        audio_bclk,
+    output wire        audio_dacdat,
+    output wire        audio_daclrc,
+    input  wire        audio_adcdat,
+    output wire        audio_adclrc,
     inout  wire        audio_sda,
+    inout  wire        audio_scl,
 
     // TI THS8135 VGA DAC Outputs
     output wire        vga_clk,
@@ -133,6 +139,7 @@ module panomac_g1_top #(
     assign vga_clk    = power_off ? 1'b0 : ~pix_clk;
     assign uhub_clkin = power_off ? 1'b0 : clk_24;
     assign usb_clkin  = power_off ? 1'b0 : clk_12_q;
+    assign audio_mclk = power_off ? 1'b0 : clk_12_q;
 `else
     wire idt_clk1_ibuf;
     IBUFG u_ibufg_idt_clk1 (
@@ -191,6 +198,21 @@ module panomac_g1_top #(
         .SRTYPE        ("SYNC")
     ) u_oddr_usb_clkin (
         .Q  (usb_clkin),
+        .C0 (clk_24),
+        .C1 (~clk_24),
+        .CE (1'b1),
+        .D0 (clk_12_q && !power_off_24),
+        .D1 (clk_12_q && !power_off_24),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_audio_mclk (
+        .Q  (audio_mclk),
         .C0 (clk_24),
         .C1 (~clk_24),
         .CE (1'b1),
@@ -289,6 +311,7 @@ module panomac_g1_top #(
     ) u_soc (
         .clk_25         (clk_25),
         .rst_n          (rst_n),
+        .clk_24         (clk_24),
         .pix_clk        (pix_clk),
         .pix_clk_sel_ext(pix_clk_sel_ext),
         .usb_dcm_locked (usb_dcm_locked),
@@ -318,9 +341,13 @@ module panomac_g1_top #(
         .spi_miso        (spi_miso),
         .idt_sclk        (idt_sclk),
         .idt_data        (idt_data),
-        .idt_strobe      (idt_strobe),
-        .audio_scl       (audio_scl),
-        .audio_sda       (audio_sda),
+        .idt_strobe     (idt_strobe),
+        .audio_bclk     (audio_bclk),
+        .audio_daclrc   (audio_daclrc),
+        .audio_dacdat   (audio_dacdat),
+        .audio_adclrc   (audio_adclrc),
+        .audio_scl      (audio_scl),
+        .audio_sda      (audio_sda),
         .vga_r           (vga_r),
         .vga_g           (vga_g),
         .vga_b           (vga_b),
@@ -346,7 +373,10 @@ module panomac_g1_top #(
         .dbg_via1_irq    (dbg_via1_irq),
         .dbg_rbv_irq     (dbg_rbv_irq),
         .dbg_vid_dma_req (dbg_vid_dma_req),
-        .dbg_vid_odd_line(dbg_vid_odd_line)
+        .dbg_vid_odd_line(dbg_vid_odd_line),
+        .dbg_asc_irq     (),
+        .dbg_asc_pcm_l   (),
+        .dbg_asc_pcm_r   ()
     );
 
 endmodule

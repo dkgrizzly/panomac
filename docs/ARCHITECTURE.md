@@ -1,6 +1,6 @@
 # PanoMac Architecture
 
-**PanoMac** implements a **Macintosh IIci** (`68020` / 24-bit and 32-bit clean, RBV onboard video, VIA1/RBV, persistent PRAM, power management, and NuBus Slot `$9` USB expansion) on a **Panologic G1** zero client (`XC3S1600E-5FGG320C`) upgraded with a `4 MB` SPI flash. It replaces the RISC-V processor used in PanoTune, PanoVNC, and PanoBSD with **TG68K.C** in 68020 mode, while reusing proven G1 hardware controllers for LPDDR SDRAM, SPI flash, clocks, USB, and (planned) audio and Ethernet.
+**PanoMac** implements a **Macintosh IIci** (`68020` / 24-bit and 32-bit clean, RBV onboard video, Apple Sound Chip I2S audio, VIA1/RBV, persistent PRAM, power management, and NuBus Slot `$9` USB expansion) on a **Panologic G1** zero client (`XC3S1600E-5FGG320C`) upgraded with a `4 MB` SPI flash. It replaces the RISC-V processor used in PanoTune, PanoVNC, and PanoBSD with **TG68K.C** in 68020 mode, while reusing proven G1 hardware controllers for LPDDR SDRAM, SPI flash, clocks, USB, audio codec control, and (planned) Ethernet.
 
 ---
 
@@ -8,25 +8,25 @@
 
 The Spartan-3E `XC3S1600E-5FGG320C` provides `36` 18 Kbit block RAMs (`RAMB16`, `2 KB` each), `36` hardware multipliers (`MULT18X18SIO`), `29,504` 4-input LUTs, and `32 MB` of external Mobile LPDDR SDRAM (`MT46H8M32LFB5-6`).
 
-Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC (M0–M6 + M9 core bring-up, before M7 audio & M8 Ethernet):
+Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC (M0–M7 + M9 core bring-up, before M8 Ethernet):
 
-- **Slice Flip-Flops:** `3,349 / 29,504` (`11%`)
-- **4-input LUTs:** `14,850 / 29,504` (`50%`)
-- **RAMB16s:** `15 / 36` (`41%`)
+- **Slice Flip-Flops:** `3,862 / 29,504` (`13%`)
+- **4-input LUTs:** `15,406 / 29,504` (`52%`)
+- **RAMB16s:** `16 / 36` (`44%`)
 - **MULT18X18SIOs:** `10 / 36` (`27%`)
-- **Timing (`trce`):** `0` errors (`19.420 MHz` max CPU frequency at `16.67 MHz` target)
+- **Timing (`trce`):** `0` errors (`19.937 MHz` max CPU frequency at `16.67 MHz` target)
 
 | Subsystem | Implementation | Status | `RAMB16` Usage |
 | :--- | :--- | :--- | :--- |
 | **TG68K.C CPU + L1 Cache** | TG68K.C (`CPU="11"`, 68020 32-bit addr / 16-bit bus @ `16.67 MHz` on G1, `25 MHz` sim) + `16 KB` direct-mapped write-through cache (`1024×16 B`, tag + 4 byte-lane RAMs) | Implemented | `9` (`8` data + `1` tag) |
 | **Boot ROM & Boot SRAM** | Internal `4 KB` Boot ROM BRAM + `2 KB` Boot SRAM (`$F000_0000–$F000_27FF`) | Implemented | `4` (`2` ROM + `2` SRAM) |
 | **RBV Slot `$0` Video + CLUT** | Single-BRAM scanline buffer (`512×32`) + dual-port `256×24` Ariel CLUT (`512×32`) | Implemented | `2` (`1` scanline + `1` CLUT) |
+| **Apple Sound Chip (`ASC`)** | Dual-port `2048×8` BRAM (dual `1 KB` stereo FIFOs / 4×512 B wavetable) -> `WM8750BL` I2S | Implemented | `1` |
 | **NuBus Slot `$9` USB (`ISP1760`)** | `isp1760_bridge.v` + `USB2513` I2C init in NuBus slot space; Decl ROM resides in LPDDR | Implemented | `0` |
 | **VIA1 / RBV / MMU Stub / SPI / UART** | Registers & distributed logic (`256 B` PRAM shadow, `68030` PMMU stub, SPI master, power/button FSM) | Implemented | `0` |
-| **Current G1 Subtotal** | | **Implemented** | **`15 / 36` (41%)** |
-| **Apple Sound Chip (`ASC`)** | Dual `1 KB` stereo FIFOs + 4-voice wavetable -> `WM8750BL` I2S | Planned (M7) | `~2` |
+| **Current G1 Subtotal** | | **Implemented** | **`16 / 36` (44%)** |
 | **NuBus Slot `$A` Ethernet** | Reused `eth_mac.v` (`KSZ8721BL` 10/100 MII, `4 RX / 1 TX` slots) | Planned (M8) | `~5` |
-| **Projected Final Total** | | **M0–M9** | **`~22 / 36` (~61%)** |
+| **Projected Final Total** | | **M0–M9** | **`~21 / 36` (~58%)** |
 
 ---
 
@@ -34,8 +34,8 @@ Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC (M0–M6 + M9 cor
 
 - **Processor:** **TG68K.C** configured in **68020 mode** (`CPU = "11"`, full 32-bit address space, 16-bit external data bus bridged cleanly to the 32-bit L1 cache / `lpddr_ctrl` interface, hardware `MULT18X18SIO` multiply/divide).
 - **Clocking (`clock_reset_gen.v`):**
-  - System DCM (`DCM_SP`, `CLKIN_DIVIDE_BY_2="TRUE"` on the `100 MHz` oscillator) generates `50 MHz` controller clock (`CLK0`), `100 MHz` (`CLK2X`) LPDDR PHY clock, and the synchronous CPU/SoC clock: **`16.67 MHz`** on G1 (`CLKDV_DIV=3.0`, `60 ns` period; `trce` closes at `51.493 ns` / `19.420 MHz` with `0` timing errors) and `25 MHz` (`1:4`) in Verilator simulation.
-  - USB/IDT DCM generates **`24 MHz`** (`12/25 × 50 MHz`) for the `USB2513` hub (`uhub_clkin`) and `IDT ICS307M` (`idt_iclk`), and divides by 2 in fabric (`clk_12_q`) to drive `12 MHz` to `ISP1760BE` (`usb_clkin`).
+  - System DCM (`DCM_SP`, `CLKIN_DIVIDE_BY_2="TRUE"` on the `100 MHz` oscillator) generates `50 MHz` controller clock (`CLK0`), `100 MHz` (`CLK2X`) LPDDR PHY clock, and the synchronous CPU/SoC clock: **`16.67 MHz`** on G1 (`CLKDV_DIV=3.0`, `60 ns` period; `trce` closes at `50.158 ns` / `19.937 MHz` with `0` timing errors) and `25 MHz` (`1:4`) in Verilator simulation.
+  - USB/IDT/Audio DCM generates **`24 MHz`** (`12/25 × 50 MHz`) for the `USB2513` hub (`uhub_clkin`), `IDT ICS307M` (`idt_iclk`), and `mac_asc` I2S logic, and divides by 2 in fabric (`clk_12_q`) to drive `12 MHz` to `ISP1760BE` (`usb_clkin`) and `WM8750BL` (`audio_mclk`).
   - Pixel clock (`pix_clk`) uses `BUFGMUX` between internal `25 MHz` (`640×480` fallback) and external `idt_clk1` (`25.175 MHz` for `640×480@60Hz` or `65.000 MHz` for `512×384` double-scanned to `1024×768@60Hz`).
 - **24-bit / 32-bit Address Translator (`mac_mmu_addr.v`) & 68030 PMMU Stub:**
   - Intercepts `68030` PMMU opcodes (`PMOVE`, `PFLUSH`, `PTEST`) via `mac_pmmu_stub.v` so unpatched Mac IIci ROM probes pass without a full hardware page-table walker.
@@ -119,8 +119,8 @@ PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `25
   - In standby: pressing the button wakes the unit and runs a clean cold boot.
   - While running: **`<4 s`** short press sends an ADB Power Key / Shut Down request to Mac OS; **`4–10 s`** hold blinks the amber LED and releases into a hardware cold reset; **`>=10 s`** hold forces immediate power-off standby.
 - **Persistent PRAM (`256 B`):** Backed by `mac_rtc_pram.v` during runtime and flushed to SPI flash `0x3F_0000` via `.PanoUSB9` csCode `0x5003` / Shutdown.
-- **Probed Stubs (`mac_io_stubs.v`):** Register responses for `SCC Z8530`, `SWIM` (active-low `SENSE=1`), `NCR 53C80`, and `ASC` (until M7) so unpatched IIci ROM probes complete without bus errors.
-- **Apple Sound Chip (`ASC`, `$50F14000`) — *Planned (M7)*:** Stereo FIFO + wavetable bridged to `WM8750BL` over I2S.
+- **Apple Sound Chip (`ASC`, `mac_asc.v`, `$50F14000`):** Dual-port `2048×8` BRAM (`1 RAMB16`) supporting dual `1 KB` stereo FIFOs (half/empty RBV interrupts) and 4-voice `9.15` wavetable synthesis, shift-and-add volume control, and `clk_24` Philips I2S TX (`44.118 kHz` `DACLRC`/`BCLK`) driving `WM8750BL` (`12 MHz` `USB` mode initialized over I2C in `boot_main.c`).
+- **Probed Stubs (`mac_io_stubs.v`):** Register responses for `SCC Z8530`, `SWIM` (active-low `SENSE=1`), and `NCR 53C80` so unpatched IIci ROM probes complete without bus errors.
 
 ---
 

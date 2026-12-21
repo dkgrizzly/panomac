@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PanoMac Motherboard I/O Probe Stubs ($50F0_4000 - $50F2_3FFF)
 // Handles Z8530 SCC (0x4744 baud probe + TX ready), NCR 53C80 SCSI
-// (bus-free), Apple Sound Chip (version 0x00, empty FIFO), and SWIM/IWM
-// so unpatched Mac IIci ROM boots cleanly.
+// (bus-free), and SWIM/IWM so unpatched Mac IIci ROM boots cleanly.
 
 `timescale 1ns / 1ps
 
@@ -27,16 +26,11 @@ module mac_io_stubs (
     reg [7:0] scc_wr12_b = 8'd0, scc_wr13_b = 8'd0;
     reg [7:0] scc_wr14_a = 8'd0, scc_wr14_b = 8'd0;
 
-    // ASC stub registers
-    reg [7:0] asc_mode = 8'h00;
-    reg [7:0] asc_ctrl = 8'h00;
-
     // SWIM/IWM mode register stub
     reg [4:0] iwm_mode = 5'd0;
 
     wire is_scc   = (addr[17:12] == 6'h04); // +0x04xxx (e.g. $50F0_4xxx)
     wire is_scsi  = (addr[17:12] == 6'h10) || (addr[17:12] == 6'h12) || (addr[17:12] == 6'h06);
-    wire is_asc   = (addr[17:12] == 6'h14); // +0x14xxx (e.g. $50F1_4xxx)
     wire is_swim  = (addr[17:13] == 5'h0B); // +0x16000 - +0x17FFF ($50F1_6000 - $50F1_7FFF)
 
     function [7:0] read_byte;
@@ -71,14 +65,6 @@ module mac_io_stubs (
                 end
             end else if (is_scsi) begin
                 read_byte = 8'h00; // Bus free, no initiator/target asserted
-            end else if (is_asc) begin
-                case (lo[11:0])
-                    12'h800: read_byte = 8'h00; // ASC version 0
-                    12'h801: read_byte = asc_mode;
-                    12'h802: read_byte = asc_ctrl;
-                    12'h804: read_byte = 8'h05; // FIFO half/empty flags
-                    default: read_byte = 8'h00;
-                endcase
             end else if (is_swim) begin
                 // Bit 7 is active-low SENSE (1 = no internal floppy drive / no disk in place)
                 read_byte = (addr[12:9] == 4'hE) ? {1'b1, 2'b00, iwm_mode} : 8'h80;
@@ -124,12 +110,6 @@ module mac_io_stubs (
                         end
                     end
                 end
-            end else if (is_asc) begin
-                case (lo[11:0])
-                    12'h801: asc_mode <= val;
-                    12'h802: asc_ctrl <= val;
-                    default: ;
-                endcase
             end else if (is_swim) begin
                 if (addr[12:9] == 4'hF)
                     iwm_mode <= val[4:0];
@@ -150,8 +130,6 @@ module mac_io_stubs (
             scc_wr13_b    <= 8'd0;
             scc_wr14_a    <= 8'd0;
             scc_wr14_b    <= 8'd0;
-            asc_mode      <= 8'h00;
-            asc_ctrl      <= 8'h00;
             iwm_mode      <= 5'd0;
             req_ack       <= 1'b0;
             rdata         <= 16'd0;

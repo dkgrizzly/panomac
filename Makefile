@@ -40,13 +40,14 @@ PANOMAC_M1_VERILOG := \
 	rtl/periph/uart_dbg.v \
 	rtl/mem/spi_master.v \
 	rtl/audio/idt_i2c_ctrl.v \
+	rtl/audio/mac_asc.v \
 	rtl/usb/isp1760_bridge.v
 
 .PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
-        tg68k-verilog boot-rom slot9-decl test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit \
-        test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator \
+        tg68k-verilog boot-rom slot9-decl test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit \
+        test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
-        panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check \
+        panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check \
         panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator \
         panomac-cdev test-cdev-unit clean
 
@@ -60,12 +61,14 @@ help:
 	@echo "  make test-m4-unit       - Run M4 Icarus unit tests (NuBus Slot 9 ISP1760 bridge)"
 	@echo "  make test-m5-unit       - Run M5 host unit tests (USB HID parser & Mac keymap)"
 	@echo "  make test-m6-unit       - Run M6 host unit tests (USB BOT/APM/SCSI TIB)"
+	@echo "  make test-m7-unit       - Run M7 Icarus unit tests (ASC wavetable/FIFO/I2S)"
 	@echo "  make test-m1-verilator  - Run M1 full-SoC Verilator test with 68k boot stub"
 	@echo "  make test-m2-verilator  - Run M2 unpatched Mac IIci ROM boot in Verilator"
 	@echo "  make test-m3-verilator  - Capture M3 640x480 & 512x384@1024x768 frames in Verilator"
 	@echo "  make test-m4-verilator  - Verify Slot 9 Decl ROM & .PanoUSB9 open in Verilator"
 	@echo "  make test-m5-verilator  - Verify USB hub + HID keyboard/mouse in Verilator"
 	@echo "  make test-m6-verilator  - Boot USB BOT HD + UFI floppy + _SCSIDispatch in Verilator"
+	@echo "  make test-m7-verilator  - Verify Mac IIci startup chime on I2S pins in Verilator"
 	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
 	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
 	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
@@ -352,6 +355,25 @@ test-m6-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_fl
 	$(BUILD_DIR)/obj_m6/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_m4.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m6_usb_floppy.img
 
 panomac-m6-xst-check: panomac-m1-xst-check
+
+test-m7-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_asc.vvp \
+		rtl/audio/mac_asc.v sim/tb/tb_mac_asc.v
+	$(VVP) $(BUILD_DIR)/tb_mac_asc.vvp
+
+test-m7-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m7.cpp
+	@mkdir -p $(BUILD_DIR)/obj_m7
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_m7 \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_m7.cpp
+	$(BUILD_DIR)/obj_m7/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash.bin
+
+panomac-m7-xst-check: panomac-m1-xst-check
 
 panomac-g1-bit: boot-rom constraints/panomac_g1.ucf
 	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp

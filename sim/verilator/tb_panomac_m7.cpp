@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Verilator Real-ROM Startup Chime Audio Testbench for PanoMac M7
+// Boots unpatched 368CADFE Macintosh IIci ROM, decodes live Philips I2S TX
+// waveforms from audio_bclk / audio_daclrc / audio_dacdat, and verifies the
+// Mac IIci startup chime produces non-zero time-varying stereo audio on I2S.
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "Vpanomac_sim_top.h"
+#include "verilated.h"
+
+namespace {
+
+constexpr size_t kLpddrWords = (32u * 1024u * 1024u) / 4u;
+constexpr size_t kSpiBytes = 1024u * 1024u;
+constexpr uint32_t kUartBitTicks = 217u;
+
+struct SpiFlashModel {
+    std::vector<uint8_t> mem;
+    uint8_t prev_cs_n = 1;
+    uint8_t prev_clk = 0;
+    uint32_t bit_pos = 0;
+    uint8_t cmd = 0;
+    uint32_t addr = 0;
+    uint8_t tx_byte = 0xFF;
+
+    explicit SpiFlashModel(const char *path) : mem(kSpiBytes, 0xFF) {
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) {
+            std::fprintf(stderr, "ERROR: cannot open SPI flash image %s\n", path);
+            std::exit(2);
+        }
+        ifs.read(reinterpret_cast<char *>(mem.data()), static_cast<std::streamsize>(mem.size()));
+    }
+
+    uint8_t step(uint8_t cs_n, uint8_t sclk, uint8_t mosi) {
+        if (cs_n) {
+            prev_cs_n = 1;
+            prev_clk = sclk;
+            bit_pos = 0;
+            cmd = 0;
+            addr = 0;
+            tx_byte = 0xFF;
+            return 1;
+        }
+        if (prev_cs_n && !cs_n) {
+            bit_pos = 0;
+            cmd = 0;
+            addr = 0;
+            tx_byte = 0xFF;
+        }
+        if (!prev_clk && sclk) {
+            if (bit_pos < 8) {
+                cmd = static_cast<uint8_t>((cmd << 1) | (mosi & 1u));
+            } else if (bit_pos < 32) {
+                addr = ((addr << 1) | (mosi & 1u)) & 0x00FFFFFFu;
+            }
+            bit_pos++;
+        } else if (prev_clk && !sclk) {
+            if (bit_pos >= 32 && (bit_pos % 8u) == 0u && cmd == 0x03) {
+                tx_byte = mem[addr % kSpiBytes];
+                addr = (addr + 1u) & 0x00FFFFFFu;
+            } else {
+                tx_byte = static_cast<uint8_t>((tx_byte << 1) | 1u);
+            }
+        }
+        prev_cs_n = cs_n;
+        prev_clk = sclk;
+        return (bit_pos >= 32 && cmd == 0x03) ? ((tx_byte >> 7) & 1u) : 1u;
+    }
+};
+
+struct UartRx {
+    enum State { IDLE, START_WAIT, DATA_BITS, STOP_BIT };
+    State st = IDLE;
+    uint32_t cnt = 0;
+    uint8_t bit_idx = 0;
+    uint8_t shift = 0;
+    std::string log;
+
+    void step(uint8_t txd) {
+        switch (st) {
+            case IDLE:
+                if (txd == 0) {
+                    st = START_WAIT;
+                    cnt = kUartBitTicks + (kUartBitTicks / 2u);
+                    bit_idx = 0;
+                    shift = 0;
+                }
+                break;
+            case START_WAIT:
+                if (--cnt == 0) {
+                    shift |= static_cast<uint8_t>((txd & 1u) << bit_idx);
+                    bit_idx++;
+                    cnt = kUartBitTicks;
+                    st = DATA_BITS;
+                }
+                break;
+            case DATA_BITS:
+                if (--cnt == 0) {
+                    shift |= static_cast<uint8_t>((txd & 1u) << bit_idx);
+                    if (++bit_idx == 8) st = STOP_BIT;
+                    cnt = kUartBitTicks;
+                }
+                break;
+            case STOP_BIT:
+                if (--cnt == 0) {
+                    char ch = static_cast<char>(shift);
+                    log.push_back(ch);
+                    std::putchar(ch);
+                    std::fflush(stdout);
+                    st = IDLE;
+                }
+                break;
+        }
+    }
+};
+
+struct I2sRx {
+    uint8_t prev_bclk = 0;
+    uint8_t prev_lr = 0;
+    uint8_t bit_cnt = 16;
+    uint16_t shift = 0;
+    int16_t last_l = 0;
+    int16_t last_r = 0;
+
+    uint32_t frames = 0;
+    uint32_t nonzero_frames = 0;
+    int16_t min_l = 0;
+    int16_t max_l = 0;
+    int16_t min_r = 0;
+    int16_t max_r = 0;
+    std::set<int16_t> distinct_l;
+
+    void step(uint8_t bclk, uint8_t daclrc, uint8_t dacdat) {
+        if (!prev_bclk && bclk) {
+            if (daclrc != prev_lr) {
+                bit_cnt = 0;
+                prev_lr = daclrc;
+            } else if (bit_cnt < 16u) {
+                shift = static_cast<uint16_t>((shift << 1) | (dacdat & 1u));
+                bit_cnt++;
+                if (bit_cnt == 16u) {
+                    int16_t sample = static_cast<int16_t>(shift);
+                    if (daclrc == 0) {
+                        last_l = sample;
+                    } else {
+                        last_r = sample;
+                        frames++;
+                        if (last_l != 0 || last_r != 0) {
+                            nonzero_frames++;
+                            if (last_l < min_l) min_l = last_l;
+                            if (last_l > max_l) max_l = last_l;
+                            if (last_r < min_r) min_r = last_r;
+                            if (last_r > max_r) max_r = last_r;
+                            if (distinct_l.size() < 64u)
+                                distinct_l.insert(last_l);
+                        }
+                    }
+                }
+            }
+        }
+        prev_bclk = bclk;
+    }
+};
+
+inline uint32_t read_u32_be(const std::vector<uint32_t> &ram, uint32_t byte_addr) {
+    return ram[(byte_addr >> 2) % kLpddrWords];
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+    const char *flash_path = (argc > 1) ? argv[1] : "build/mac_iici_flash.bin";
+
+    Vpanomac_sim_top top;
+    SpiFlashModel flash(flash_path);
+    UartRx uart;
+    I2sRx i2s;
+    std::vector<uint32_t> lpddr(kLpddrWords, 0);
+
+    bool mem_busy = false;
+    bool mem_we = false;
+    bool mem_burst = false;
+    uint32_t mem_waddr = 0;
+    uint32_t mem_wdata = 0;
+    uint8_t mem_wstrb = 0;
+    int wait_cycles = 0;
+    int burst_idx = 0;
+
+    top.clk_25 = 0;
+    top.pix_clk = 0;
+    top.rst_n = 0;
+    top.lpddr_init_done = 0;
+    top.mem_rdata = 0;
+    top.mem_rvalid = 0;
+    top.mem_ready = 0;
+    top.button = 0;
+    top.uart_rxd = 1;
+    top.spi_miso = 1;
+    top.usb_irq = 1;
+    top.uhub_hs_ind = 0;
+    top.sim_usb_d_i = 0;
+    top.sim_uhub_scl_i = 1;
+    top.sim_uhub_sda_i = 1;
+    top.eval();
+
+    constexpr uint64_t kMaxCycles = 250000000;
+    uint32_t berr_count = 0;
+    uint8_t prev_berr = 0;
+    bool seen_boot_done = false;
+    bool seen_rom_entry = false;
+    bool seen_chime_entry = false;
+    bool seen_memtop = false;
+    uint32_t last_pc = 0;
+    bool passed = false;
+
+    for (uint64_t cyc = 0; cyc < kMaxCycles; cyc++) {
+        if (cyc == 10) top.rst_n = 1;
+        top.lpddr_init_done = (cyc >= 25) ? 1 : 0;
+
+        uint8_t next_rvalid = 0;
+        uint32_t next_rdata = 0;
+        uint8_t next_ready = top.lpddr_init_done ? 1 : 0;
+
+        if (!mem_busy) {
+            if (top.lpddr_init_done && top.mem_req && top.mem_ready) {
+                mem_busy = true;
+                mem_we = (top.mem_we != 0);
+                mem_burst = (top.mem_burst != 0);
+                mem_waddr = top.mem_addr;
+                mem_wdata = top.mem_wdata;
+                mem_wstrb = top.mem_wstrb;
+                wait_cycles = (top.lpddr_rd_tap == 4u) ? 0 : (mem_we ? 1 : 2);
+                burst_idx = 0;
+                next_ready = 0;
+            }
+        } else {
+            next_ready = 0;
+            if (wait_cycles > 0) {
+                wait_cycles--;
+            } else if (mem_we) {
+                uint32_t cur = lpddr[mem_waddr % kLpddrWords];
+                uint32_t nxt = cur;
+                if (mem_wstrb & 0x1) nxt = (nxt & 0xFFFFFF00u) | (mem_wdata & 0x000000FFu);
+                if (mem_wstrb & 0x2) nxt = (nxt & 0xFFFF00FFu) | (mem_wdata & 0x0000FF00u);
+                if (mem_wstrb & 0x4) nxt = (nxt & 0xFF00FFFFu) | (mem_wdata & 0x00FF0000u);
+                if (mem_wstrb & 0x8) nxt = (nxt & 0x00FFFFFFu) | (mem_wdata & 0xFF000000u);
+                lpddr[mem_waddr % kLpddrWords] = nxt;
+                mem_busy = false;
+                next_ready = 1;
+            } else {
+                uint32_t ridx = mem_burst ? ((mem_waddr & ~3u) | static_cast<uint32_t>(burst_idx))
+                                          : mem_waddr;
+                uint32_t val = lpddr[ridx % kLpddrWords];
+                if (top.lpddr_rd_tap < 2 || top.lpddr_rd_tap > 6) {
+                    val ^= 0xA5A5A5A5u;
+                }
+                next_rvalid = 1;
+                next_rdata = val;
+                if (!mem_burst || burst_idx == 3) {
+                    mem_busy = false;
+                    next_ready = 1;
+                } else {
+                    burst_idx++;
+                }
+            }
+        }
+
+        top.clk_25 = 1;
+        top.pix_clk = 1;
+        top.spi_miso = flash.step(top.spi_cs_n, top.spi_clk, top.spi_mosi);
+        top.eval();
+        uart.step(top.uart_txd);
+        i2s.step(top.audio_bclk, top.audio_daclrc, top.audio_dacdat);
+
+        if (top.dbg_berr && !prev_berr) {
+            berr_count++;
+            if (berr_count > 500u) {
+                std::printf("[M7 cyc=%llu] Excessive BERR (%u) - aborting\n",
+                            static_cast<unsigned long long>(cyc), berr_count);
+                break;
+            }
+        }
+        prev_berr = top.dbg_berr;
+
+        top.clk_25 = 0;
+        top.pix_clk = 0;
+        top.mem_rvalid = next_rvalid;
+        top.mem_rdata = next_rdata;
+        top.mem_ready = next_ready;
+        top.spi_miso = flash.step(top.spi_cs_n, top.spi_clk, top.spi_mosi);
+        top.eval();
+
+        if (top.dbg_cpu_fetch)
+            last_pc = top.dbg_cpu_addr;
+
+        if (!seen_boot_done && uart.log.find("ROM OK") != std::string::npos) {
+            seen_boot_done = true;
+            std::printf("[M7 cyc=%llu] Bootloader finished\n", static_cast<unsigned long long>(cyc));
+            std::fflush(stdout);
+        }
+
+        if (seen_boot_done && !seen_rom_entry && top.dbg_cpu_fetch &&
+            top.dbg_cpu_addr >= 0x40800000u && top.dbg_cpu_addr < 0x40880000u) {
+            seen_rom_entry = true;
+        }
+
+        if (seen_rom_entry && top.dbg_cpu_fetch && !seen_chime_entry &&
+            top.dbg_cpu_addr >= 0x40807052u && top.dbg_cpu_addr <= 0x40807156u) {
+            seen_chime_entry = true;
+            std::printf("[M7 cyc=%llu] Entered Mac IIci startup chime (0x%08X)\n",
+                        static_cast<unsigned long long>(cyc), top.dbg_cpu_addr);
+            std::fflush(stdout);
+        }
+
+        if (seen_rom_entry && top.dbg_cpu_fetch && top.dbg_cpu_addr == 0x40843DD4u) {
+            std::printf("[M7 cyc=%llu] Sad Mac diagnostic monitor reached - aborting\n",
+                        static_cast<unsigned long long>(cyc));
+            break;
+        }
+
+        if ((cyc & 0xFFFFFu) == 0u && seen_rom_entry) {
+            uint32_t mem_top = read_u32_be(lpddr, 0x01000108u);
+            if (!seen_memtop && mem_top >= 0x00800000u && mem_top <= 0x02000000u)
+                seen_memtop = true;
+
+            if (seen_memtop && i2s.nonzero_frames >= 32u &&
+                i2s.min_l < 0 && i2s.max_l > 0 &&
+                i2s.min_r < 0 && i2s.max_r > 0 &&
+                i2s.distinct_l.size() >= 8u) {
+                passed = true;
+                std::printf("[M7 cyc=%llu] I2S chime captured: frames=%u nz=%u min_l=%d max_l=%d min_r=%d max_r=%d uniq=%zu berr=%u\n",
+                            static_cast<unsigned long long>(cyc), i2s.frames, i2s.nonzero_frames,
+                            i2s.min_l, i2s.max_l, i2s.min_r, i2s.max_r,
+                            i2s.distinct_l.size(), berr_count);
+                break;
+            }
+        }
+    }
+
+    if (!passed) {
+        std::fprintf(stderr,
+                     "FAIL: M7 startup chime check incomplete (chime=%d memtop=%d frames=%u nz=%u min=%d max=%d uniq=%zu berr=%u pc=0x%08X)\n",
+                     seen_chime_entry ? 1 : 0, seen_memtop ? 1 : 0, i2s.frames,
+                     i2s.nonzero_frames, i2s.min_l, i2s.max_l, i2s.distinct_l.size(),
+                     berr_count, last_pc);
+        return 1;
+    }
+
+    std::printf("PASS: tb_panomac_m7 (chime=%d i2s_nz=%u l=[%d..%d] r=[%d..%d] uniq=%zu berr=%u)\n",
+                seen_chime_entry ? 1 : 0, i2s.nonzero_frames,
+                i2s.min_l, i2s.max_l, i2s.min_r, i2s.max_r,
+                i2s.distinct_l.size(), berr_count);
+    return 0;
+}

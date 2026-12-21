@@ -33,6 +33,9 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define IDT_WORD      (*(volatile uint32_t *)0xF0013000U)
 #define IDT_STAT      (*(volatile uint32_t *)0xF0013004U)
+#define I2C_CTRL      (*(volatile uint32_t *)0xF0013010U)
+#define I2C_CMD       (*(volatile uint32_t *)0xF0013014U)
+#define I2C_STAT      (*(volatile uint32_t *)0xF0013018U)
 #define ARIEL_ADDR    (*(volatile uint8_t *)0x50F24000U)
 #define ARIEL_DATA    (*(volatile uint8_t *)0x50F24004U)
 
@@ -99,6 +102,55 @@ static void set_rd_tap(uint32_t tap)
     uint32_t v = SYS_CTRL;
     v = (v & ~SYS_TAP_MASK) | ((tap & 7U) << SYS_TAP_SHIFT);
     SYS_CTRL = v;
+}
+
+static int i2c_op(uint32_t cmd)
+{
+    uint32_t t0 = SYS_TIME_US;
+    I2C_CMD = cmd;
+    while (I2C_STAT & 0x100U) {
+        if ((SYS_TIME_US - t0) > 2000U)
+            return -1;
+    }
+    return 0;
+}
+
+static void wm8750_init(void)
+{
+    static const uint16_t wm_init[] = {
+        (15U << 9) | 0x000U, /* R15: Reset */
+        (25U << 9) | 0x0C0U, /* R25: VMID=50k + VREF */
+        (23U << 9) | 0x1C1U, /* R23: VSEL=3.3V, TOEN=1 */
+        (24U << 9) | 0x010U, /* R24: ROUT2INV=1 for BTL speaker */
+        (26U << 9) | 0x1F8U, /* R26: DACL+DACR+LOUT1/2+ROUT1/2 */
+        ( 7U << 9) | 0x002U, /* R7:  Slave Philips I2S 16-bit */
+        ( 8U << 9) | 0x023U, /* R8:  12 MHz USB mode @ 44.1 kHz */
+        (34U << 9) | 0x100U, /* R34: LD2LO */
+        (37U << 9) | 0x100U, /* R37: RD2RO */
+        (10U << 9) | 0x1FFU, /* R10: Left DAC 0 dB */
+        (11U << 9) | 0x1FFU, /* R11: Right DAC 0 dB */
+        ( 2U << 9) | 0x175U, /* R2:  LOUT1 volume */
+        ( 3U << 9) | 0x175U, /* R3:  ROUT1 volume */
+        (40U << 9) | 0x175U, /* R40: LOUT2 volume */
+        (41U << 9) | 0x175U, /* R41: ROUT2 volume */
+        ( 5U << 9) | 0x000U  /* R5:  Unmute DACs */
+    };
+    uint32_t i;
+
+    I2C_CTRL = 42U;
+    for (i = 0U; i < (uint32_t)(sizeof(wm_init) / sizeof(wm_init[0])); i++) {
+        uint16_t rv = wm_init[i];
+        uint8_t b0 = (uint8_t)(rv >> 8);
+        uint8_t b1 = (uint8_t)(rv & 0xFFU);
+        if (i2c_op(0x100U) < 0 ||
+            i2c_op(0x334U) < 0 || (I2C_STAT & 0x200U) ||
+            i2c_op(0x300U | b0) < 0 || (I2C_STAT & 0x200U) ||
+            i2c_op(0x300U | b1) < 0 || (I2C_STAT & 0x200U)) {
+            (void)i2c_op(0x200U);
+            return;
+        }
+        (void)i2c_op(0x200U);
+    }
 }
 
 static uint32_t calibrate_lpddr(void)
@@ -325,10 +377,11 @@ void boot_main(void)
         }
     }
 
-    /* Program ICS307M pixel clock before ROM unpack so VCO settles cleanly */
+    /* Program ICS307M pixel clock and initialize WM8750BL audio codec */
     IDT_WORD = (sense == 2U) ? IDT_WORD_1024X768 : IDT_WORD_640X480;
     while (IDT_STAT & 1U) {
     }
+    wm8750_init();
 
     raw_len = hdr[1];
     lz4_len = hdr[2];

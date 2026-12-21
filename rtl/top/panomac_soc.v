@@ -14,6 +14,7 @@ module panomac_soc #(
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
+    input  wire        clk_24,
     input  wire        pix_clk,
     output wire        pix_clk_sel_ext,
     input  wire        usb_dcm_locked,
@@ -52,6 +53,10 @@ module panomac_soc #(
     output wire        idt_sclk,
     output wire        idt_data,
     output wire        idt_strobe,
+    output wire        audio_bclk,
+    output wire        audio_daclrc,
+    output wire        audio_dacdat,
+    output wire        audio_adclrc,
     inout  wire        audio_scl,
     inout  wire        audio_sda,
 `ifdef VERILATOR
@@ -100,7 +105,10 @@ module panomac_soc #(
     output wire        dbg_via1_irq,
     output wire        dbg_rbv_irq,
     output wire        dbg_vid_dma_req,
-    output wire        dbg_vid_odd_line
+    output wire        dbg_vid_odd_line,
+    output wire        dbg_asc_irq,
+    output wire signed [15:0] dbg_asc_pcm_l,
+    output wire signed [15:0] dbg_asc_pcm_r
 );
 
     // -------------------------------------------------------------------------
@@ -278,6 +286,7 @@ module panomac_soc #(
     wire        sel_idt;
     wire        sel_via1;
     wire        sel_rbv;
+    wire        sel_asc;
     wire        sel_ariel;
     wire        sel_slot9_usb;
     wire        sel_io_stubs;
@@ -306,6 +315,7 @@ module panomac_soc #(
         .sel_idt      (sel_idt),
         .sel_via1     (sel_via1),
         .sel_rbv      (sel_rbv),
+        .sel_asc      (sel_asc),
         .sel_ariel    (sel_ariel),
         .sel_slot9_usb(sel_slot9_usb),
         .sel_io_stubs (sel_io_stubs),
@@ -798,6 +808,11 @@ module panomac_soc #(
 
     wire usb_irq_out;
 
+    wire        asc_ack;
+    wire [15:0] asc_rdata;
+    wire        asc_irq;
+    assign dbg_asc_irq = asc_irq;
+
     mac_rbv #(
         .SIM_FAST_TICK (SIM_FAST_TICK)
     ) u_rbv (
@@ -813,7 +828,7 @@ module panomac_soc #(
         .rdata        (rbv_rdata),
         .mon_sense    (reg_mon_sense),
         .slot_irqs    ({5'b00000, usb_irq_out}),
-        .asc_irq      (1'b0),
+        .asc_irq      (asc_irq),
         .vid_en       (reg_vid_en),
         .vid_vblank   (vid_vblank_25),
         .rbv_depth    (rbv_depth),
@@ -877,6 +892,32 @@ module panomac_soc #(
         .wdata     (cpu_wdata),
         .req_ack   (io_stubs_ack),
         .rdata     (io_stubs_rdata)
+    );
+
+    mac_asc #(
+        .CPU_CLK_MHZ   (CPU_CLK_MHZ),
+        .SIM_FAST_TICK (SIM_FAST_TICK)
+    ) u_asc (
+        .clk_25          (clk_25),
+        .rst_n_25        (mac_warm_rst_n),
+        .clk_24          (clk_24),
+        .rst_n_24        (soc_rst_n),
+        .req_valid       (bus_active && sel_asc),
+        .req_write       (is_write),
+        .addr            (cpu_addr[11:0]),
+        .we_hi           (we_hi),
+        .we_lo           (we_lo),
+        .wdata           (cpu_wdata),
+        .req_ack         (asc_ack),
+        .rdata           (asc_rdata),
+        .asc_irq         (asc_irq),
+        .audio_bclk      (audio_bclk),
+        .audio_daclrc    (audio_daclrc),
+        .audio_dacdat    (audio_dacdat),
+        .audio_adclrc    (audio_adclrc),
+        .dbg_pcm_l       (dbg_asc_pcm_l),
+        .dbg_pcm_r       (dbg_asc_pcm_r),
+        .dbg_sample_tick ()
     );
 
     // -------------------------------------------------------------------------
@@ -1177,6 +1218,7 @@ module panomac_soc #(
                         (sel_sys_regs  && sys_pending) ||
                         (sel_via1      && via1_ack) ||
                         (sel_rbv       && rbv_ack) ||
+                        (sel_asc       && asc_ack) ||
                         (sel_ariel     && ariel_ack) ||
                         (sel_io_stubs  && io_stubs_ack) ||
                         (sel_mac_io    && mac_io_pending) ||
@@ -1190,6 +1232,7 @@ module panomac_soc #(
         sel_sys_regs  ? sys_rdata :
         sel_via1      ? via1_rdata :
         sel_rbv       ? rbv_rdata :
+        sel_asc       ? asc_rdata :
         sel_ariel     ? ariel_rdata :
         sel_io_stubs  ? io_stubs_rdata :
         sel_lpddr     ? cache_rdata :

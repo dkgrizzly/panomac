@@ -7,13 +7,13 @@
 - **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `16 KB` L1 cache, `68030` PMMU instruction stub, `24-bit` and `32-bit` addressing (`8 MB` RAM in `24-bit` mode, `24 MB` RAM in `32-bit` mode).
 - **Macintosh IIci ROM and Operating Systems:** Boots an unpatched user-supplied `512 KB` Macintosh IIci ROM (`368CADFE`), Macintosh **System 6**, and Macintosh **System 7**.
 - **Video:** Native RBV Slot `$0` video and Ariel `256x24` color palette (`1-bit`, `2-bit`, `4-bit`, and `8-bit` color and grayscale) at `640x480` (`60 Hz`) and `512x384` doubled to `1024x768` (`60 Hz`).
+- **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
 - **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
 - **USB Drives and Optional ROM Disk:** Supports USB flash drives (`_SCSIDispatch` and Drive Queue), USB floppy drives (read, write, format, and boot auto-mount), and an optional LZ4-compressed HFS disk image in SPI flash.
 - **Power, Reset, and Settings:** Supports Restart, Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), persistent `256 B` PRAM in SPI flash, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode selection.
 
 ## What Remains
 
-- **Sound:** Apple Sound Chip (`ASC`) stereo audio output through the `WM8750BL` codec.
 - **Network:** NuBus Slot `$A` `KSZ8721BL` `10/100` Ethernet hardware mapping and `.ENET` driver.
 - **Optional Storage Feature:** Mounting `.hda`, `.dsk`, and `.img` disk image files from `FAT32` USB flash drives.
 

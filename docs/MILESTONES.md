@@ -15,7 +15,7 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
 | **M4** | NuBus Interconnect & Slot `$9` USB Bridge + Decl ROM Framework | **Complete** |
 | **M5** | 68k USB Stack: HID Keyboard & Mouse (ADB / Event Shim) | **Complete** |
 | **M6** | 68k USB Stack: Mass Storage (SCSI Shim), USB Floppy (`.PanoUSB9`) & ROM Disk | **Complete** |
-| **M7** | Apple Sound Chip (`ASC`) -> `WM8750BL` Audio | **Remaining** |
+| **M7** | Apple Sound Chip (`ASC`) -> `WM8750BL` I2S Audio | **Complete** |
 | **M8** | NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) | **Remaining** |
 | **M9** | 4 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up | **In Progress (Core G1 Bring-Up Complete)** |
 | **M10** | *(Optional)* FAT32 Disk Image Mounting from USB Sticks | **Remaining** |
@@ -79,11 +79,12 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
 - **Verification:**
   - `make test-m6-unit test-m6-verilator test-romdisk-verilator` pass cleanly.
 
-## M7 — Apple Sound Chip (`ASC`) -> `WM8750BL` Audio — Remaining
+## M7 — Apple Sound Chip (`ASC`) -> `WM8750BL` Audio — Complete
 - **Scope:**
-  - Implement `ASC` (`$50F14000`) dual `1 KB` stereo FIFOs + 4-voice wavetable synthesizer bridged to `WM8750BL` over I2S (`audio_i2s_dma`-derived transmitter).
+  - Implement `ASC` (`$50F1_4000`, `rtl/audio/mac_asc.v`) with a single dual-port `2048×8` BRAM (`1 RAMB16`) supporting dual `1 KB` stereo FIFOs (`asc_mode=1`, half/empty RBV interrupts) and a 4-voice `9.15` wavetable synthesizer (`asc_mode=2`), shift-and-add volume scaling, and a `clk_24` Philips I2S transmitter (`44.118 kHz` `DACLRC`/`BCLK`) wired to G1's `WM8750BL` (`12 MHz` `audio_mclk` via `ODDR2`, initialized via I2C in `boot_main.c`).
 - **Verification:**
-  - Icarus + Verilator verify Mac IIci startup chime and System 7 alert sound waveforms at I2S pins (`DACLRC`/`DACDAT`).
+  - `make test-m7-unit` passes (`TestASC` register readback, 4-voice wavetable, stereo FIFO + RBV IRQ, and Philips I2S decode).
+  - `make test-m7-verilator` passes (boots unpatched `368CADFE` ROM through the Mac IIci startup chime and captures non-zero time-varying stereo I2S frames).
 
 ## M8 — NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) — Remaining
 - **Scope:**
@@ -94,10 +95,10 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
 ## M9 — 4 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up — In Progress (Core G1 Bring-Up Complete)
 - **Completed:**
   - Pack uncompressed `XC3S1600E` bitstream (`746 KB`), LZ4-compressed `368CADFE` ROM, Slot `$9` Decl ROM, `PTCF` default monitor sense, and optional LZ4-compressed `PMRD` HFS ROM disk into a `4 MB` SPI flash layout (`tools/pack_panomac.py`), preserving `0x3F_0000–0x3F_FFFF` for runtime `PTCF` + PRAM persistence.
-  - Close ISE `XC3S1600E-5FGG320C` timing constraints (`0` errors, `19.420 MHz` Fmax > `16.67 MHz` CPU clock, `15/36 RAMB16`).
+  - Close ISE `XC3S1600E-5FGG320C` timing constraints (`0` errors, `19.937 MHz` Fmax > `16.67 MHz` CPU clock, `16/36 RAMB16`).
   - Hardware bring-up on Panologic G1: verified System 6.0.8 and System 7 desktop boot, USB keyboard/mouse, USB flash drive, USB floppy read/write, SPI ROM disk (`macrd` / `macrd7`), Restart, Shut Down standby, Pano button power/reset control, and the `PanoMac` Control Panel + standalone `PanoMac App` (`fw/cdev_panomac/`, `tools/mk_cdev_pkg.py`, `make test-cdev-unit`).
 - **Remaining:**
-  - Integrate M7 (`ASC` I2S audio) and M8 (NuBus Slot `$A` Ethernet) into the final Panologic G1 bitstream and flash images (`<= 36 RAMB16`, `0` timing errors).
+  - Verify M7 audio and integrate M8 (NuBus Slot `$A` Ethernet) into the final Panologic G1 bitstream and flash images (`<= 36 RAMB16`, `0` timing errors).
 
 ## M10 (Optional) — FAT32 Disk Image Mounting from USB Sticks — Remaining
 - **Scope:**

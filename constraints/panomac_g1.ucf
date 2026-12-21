@@ -42,9 +42,15 @@ NET "led_red"   LOC = L3 | IOSTANDARD = LVCMOS33;
 NET "uart_txd" LOC = E1 | IOSTANDARD = LVCMOS33;
 NET "uart_rxd" LOC = E2 | IOSTANDARD = LVCMOS33;
 
-# Audio Codec I2C
-NET "audio_sda" LOC = T3  | IOSTANDARD = LVCMOS33;
-NET "audio_scl" LOC = R10 | IOSTANDARD = LVCMOS33;
+# Audio Codec — Wolfson WM8750BL (I2C + I2S)
+NET "audio_mclk"   LOC = U9  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "audio_bclk"   LOC = P10 | IOSTANDARD = LVCMOS33;
+NET "audio_dacdat" LOC = U15 | IOSTANDARD = LVCMOS33;
+NET "audio_daclrc" LOC = N12 | IOSTANDARD = LVCMOS33;
+NET "audio_adcdat" LOC = V3  | IOSTANDARD = LVCMOS33;
+NET "audio_adclrc" LOC = V15 | IOSTANDARD = LVCMOS33;
+NET "audio_sda"    LOC = T3  | IOSTANDARD = LVCMOS33;
+NET "audio_scl"    LOC = R10 | IOSTANDARD = LVCMOS33;
 
 # Peripheral Resets
 NET "usb_reset_n"  LOC = P11 | IOSTANDARD = LVCMOS33;
