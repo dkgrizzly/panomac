@@ -125,7 +125,7 @@ int main(void)
     assert(ob == 32u);
     assert(memcmp(dst, src, 32u) == 0);
 
-    /* 4. Multi-sector scLoop measurement & streaming (3 * 512 B = 1536 B) */
+    /* 4. Multi-sector scLoop measurement & streaming (3 * 512 B = 1536 B) without scAdd */
     uint8_t *big_arena = (uint8_t *)mmap(NULL, 8192u, PROT_READ | PROT_WRITE,
                                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
     assert(big_arena != MAP_FAILED);
@@ -134,18 +134,19 @@ int main(void)
     for (uint32_t i = 0u; i < 1536u; i++)
         big_dst[i] = 0u;
 
-    memset(big_tib, 0, 40u);
+    memset(big_tib, 0, 30u);
     wr16be(big_tib + 0u, 1u); /* scInc(512) */
     wr32be(big_tib + 2u, (uint32_t)(uintptr_t)big_dst);
     wr32be(big_tib + 6u, 512u);
-    wr16be(big_tib + 10u, 3u); /* scAdd(big_tib[2], 512) */
-    wr32be(big_tib + 12u, (uint32_t)(uintptr_t)(big_tib + 2u));
-    wr32be(big_tib + 16u, 512u);
-    wr16be(big_tib + 20u, 5u); /* scLoop(-20, 3) */
-    wr32be(big_tib + 22u, (uint32_t)-20);
-    wr32be(big_tib + 26u, 3u);
-    wr16be(big_tib + 30u, 7u); /* scStop */
+    wr16be(big_tib + 10u, 5u); /* scLoop(-10, 3) */
+    wr32be(big_tib + 12u, (uint32_t)-10);
+    wr32be(big_tib + 16u, 3u);
+    wr16be(big_tib + 20u, 7u); /* scStop */
     assert(usb_scsi_tib_measure(big_tib) == 1536u);
+    /* Measure must not mutate the TIB */
+    assert((uint32_t)(uintptr_t)big_dst ==
+           (((uint32_t)big_tib[2] << 24) | ((uint32_t)big_tib[3] << 16) |
+            ((uint32_t)big_tib[4] << 8)  | (uint32_t)big_tib[5]));
 
     usb_tib_cursor_t cur;
     usb_scsi_tib_init(&cur, big_tib);
@@ -160,6 +161,46 @@ int main(void)
         for (uint32_t i = 0u; i < 512u; i++)
             assert(big_dst[s * 512 + i] == (uint8_t)(0x30 + s));
     }
+    uint32_t end_ptr = ((uint32_t)big_tib[2] << 24) | ((uint32_t)big_tib[3] << 16) |
+                       ((uint32_t)big_tib[4] << 8)  | (uint32_t)big_tib[5];
+    uint32_t end_cnt = ((uint32_t)big_tib[16] << 24) | ((uint32_t)big_tib[17] << 16) |
+                       ((uint32_t)big_tib[18] << 8)  | (uint32_t)big_tib[19];
+    assert(end_ptr == (uint32_t)(uintptr_t)(big_dst + 1536u));
+    assert(end_cnt == 0u);
+
+    /* 4b. Byte-loop [scInc(dst, 1), scLoop(-10, 36), scStop] */
+    memset(dst, 0, 64u);
+    memset(tib, 0, 30u);
+    wr16be(tib + 0u, 1u); /* scInc(dst, 1) */
+    wr32be(tib + 2u, (uint32_t)(uintptr_t)dst);
+    wr32be(tib + 6u, 1u);
+    wr16be(tib + 10u, 5u); /* scLoop(-10, 36) */
+    wr32be(tib + 12u, (uint32_t)-10);
+    wr32be(tib + 16u, 36u);
+    wr16be(tib + 20u, 7u); /* scStop */
+    assert(usb_scsi_tib_measure(tib) == 36u);
+    assert(usb_scsi_run_tib(tib, src, 36u, 0u, &ob) == 0);
+    assert(ob == 36u && memcmp(dst, src, 36u) == 0);
+    end_ptr = ((uint32_t)tib[2] << 24) | ((uint32_t)tib[3] << 16) |
+              ((uint32_t)tib[4] << 8)  | (uint32_t)tib[5];
+    end_cnt = ((uint32_t)tib[16] << 24) | ((uint32_t)tib[17] << 16) |
+              ((uint32_t)tib[18] << 8)  | (uint32_t)tib[19];
+    assert(end_ptr == (uint32_t)(uintptr_t)(dst + 36u));
+    assert(end_cnt == 0u);
+
+    /* 4c. Short buffered read: [scInc(dst, 255), scStop] with 36 bytes available */
+    memset(dst, 0, 64u);
+    memset(tib, 0, 20u);
+    wr16be(tib + 0u, 1u);
+    wr32be(tib + 2u, (uint32_t)(uintptr_t)dst);
+    wr32be(tib + 6u, 255u);
+    wr16be(tib + 10u, 7u);
+    usb_scsi_tib_init(&cur, tib);
+    assert(usb_scsi_tib_step(&cur, src, 36u, 0u, &ob) == 1);
+    assert(ob == 36u && memcmp(dst, src, 36u) == 0);
+    end_ptr = ((uint32_t)tib[2] << 24) | ((uint32_t)tib[3] << 16) |
+              ((uint32_t)tib[4] << 8)  | (uint32_t)tib[5];
+    assert(end_ptr == (uint32_t)(uintptr_t)(dst + 36u));
 
     /* 5. scNoInc fill (writes all bytes of buffer into 1 target byte) */
     uint8_t *sink = big_arena + 4096u + 512u;

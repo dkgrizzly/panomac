@@ -26,7 +26,7 @@ drvr_open:
     move.l  %a3, -(%sp)             /* scsi_fn */
     move.l  %a2, -(%sp)             /* vbl_fn */
     move.l  %a1, -(%sp)             /* dce_ptr */
-    bsr.w   usb9_driver_open
+    bsr.l   usb9_driver_open
     lea     16(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
@@ -38,7 +38,7 @@ scsi_dispatch_trampoline:
     lea     60(%sp), %a0            /* caller frame: ret_pc, selector, args, OSErr */
     move.l  %a0, -(%sp)
     move.l  %a1, -(%sp)
-    bsr.w   usb9_scsi_dispatch_c
+    bsr.l   usb9_scsi_dispatch_c
     addq.l  #8, %sp
     tst.l   %d0
     blt.s   scsi_passthrough
@@ -54,7 +54,7 @@ vbl_trampoline:
     movem.l %d0-%d7/%a0-%a6, -(%sp)
     move.w  #1, 10(%a0)             /* vblCount = 1 (re-arm 60 Hz poll) */
     move.l  14(%a0), -(%sp)         /* push usb9_state_t *st */
-    bsr.w   usb9_vbl_poll
+    bsr.l   usb9_vbl_poll
     addq.l  #4, %sp
     movem.l (%sp)+, %d0-%d7/%a0-%a6
     rts
@@ -62,7 +62,7 @@ vbl_trampoline:
 gne_trampoline:
     movem.l %d0-%d7/%a0-%a6, -(%sp)
     move.l  60(%sp), -(%sp)         /* st */
-    bsr.w   usb9_gne_poll
+    bsr.l   usb9_gne_poll
     addq.l  #4, %sp
     move.l  %d0, 60(%sp)            /* overwrite pushed st with orig_gne (or 0) */
     beq.s   1f
@@ -77,7 +77,7 @@ drvr_prime:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
     move.l  %a1, -(%sp)
     move.l  %a0, -(%sp)
-    bsr.w   usb9_driver_prime
+    bsr.l   usb9_driver_prime
     addq.l  #8, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
@@ -92,7 +92,7 @@ drvr_ctl:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
     move.l  %a1, -(%sp)
     move.l  %a0, -(%sp)
-    bsr.w   usb9_driver_ctl
+    bsr.l   usb9_driver_ctl
     addq.l  #8, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
@@ -107,7 +107,7 @@ drvr_status:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
     move.l  %a1, -(%sp)
     move.l  %a0, -(%sp)
-    bsr.w   usb9_driver_status
+    bsr.l   usb9_driver_status
     addq.l  #8, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
@@ -121,7 +121,7 @@ drvr_status:
 drvr_close:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
     move.l  %a1, -(%sp)
-    bsr.w   usb9_driver_close
+    bsr.l   usb9_driver_close
     addq.l  #4, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6

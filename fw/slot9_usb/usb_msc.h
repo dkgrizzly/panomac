@@ -20,11 +20,11 @@ typedef struct {
 typedef int (*usb_apm_read_fn)(void *ctx, uint32_t lba, uint8_t buf[512]);
 
 typedef struct {
-    const uint8_t *cur;
+    uint8_t       *cur;
     uint32_t       elem_off;
     uint32_t       steps;
     uint32_t       loop_rem[4];
-    const uint8_t *loop_ptr[4];
+    uint8_t       *loop_ptr[4];
     uint8_t        loop_depth;
 } usb_tib_cursor_t;
 
@@ -37,10 +37,10 @@ uint8_t usb_msc_collect_apm_parts(usb_apm_read_fn read_blk, void *ctx,
                                   uint8_t sec_buf[512], uint32_t disk_blocks,
                                   usb_apm_part_t *out_parts, uint8_t max_parts);
 uint32_t usb_scsi_tib_measure(const uint8_t *tib_ptr);
-void usb_scsi_tib_init(usb_tib_cursor_t *c, const uint8_t *tib_ptr);
+void usb_scsi_tib_init(usb_tib_cursor_t *c, uint8_t *tib_ptr);
 int  usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
                        uint8_t is_write, uint32_t *out_bytes);
-int  usb_scsi_run_tib(const uint8_t *tib_ptr, uint8_t *xfer_buf, uint32_t max_len,
+int  usb_scsi_run_tib(uint8_t *tib_ptr, uint8_t *xfer_buf, uint32_t max_len,
                       uint8_t is_write, uint32_t *out_bytes);
 
 #ifndef HOST_UNIT_TEST

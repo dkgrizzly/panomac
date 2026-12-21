@@ -138,30 +138,10 @@ uint8_t usb_msc_collect_apm_parts(usb_apm_read_fn read_blk, void *ctx,
  *   +0: scOpcode (int16)
  *   +2: scParam1 (uint32, e.g. buffer ptr)
  *   +6: scParam2 (uint32, e.g. byte count or loop count)
+ * Per Inside Macintosh: Devices, scInc/scComp update scParam1 in-place and
+ * scLoop decrements scParam2 in-place in the caller's TIB.
  */
-static int tib_advance_loop(usb_tib_cursor_t *c, uint32_t p1, uint32_t p2)
-{
-    uint8_t d = c->loop_depth;
-    if (d == 0u || c->loop_ptr[d - 1u] != c->cur) {
-        if (d >= 4u)
-            return -1;
-        c->loop_ptr[d] = c->cur;
-        c->loop_rem[d] = p2;
-        c->loop_depth  = (uint8_t)(d + 1u);
-        d++;
-    }
-    if (c->loop_rem[d - 1u] > 1u) {
-        c->loop_rem[d - 1u]--;
-        c->cur += (int32_t)p1;
-    } else {
-        c->loop_depth = (uint8_t)(d - 1u);
-        c->cur += 10u;
-    }
-    c->elem_off = 0u;
-    return 0;
-}
-
-void usb_scsi_tib_init(usb_tib_cursor_t *c, const uint8_t *tib_ptr)
+void usb_scsi_tib_init(usb_tib_cursor_t *c, uint8_t *tib_ptr)
 {
     msc_zero(c, (uint32_t)sizeof(*c));
     c->cur = tib_ptr;
@@ -180,33 +160,45 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
         uint32_t p1 = rd32be(c->cur + 2u);
         uint32_t p2 = rd32be(c->cur + 6u);
 
-        if (op == 7u /* scStop */ || op == 8u /* scComp */) {
+        if (op == 7u /* scStop */) {
             if (out_bytes)
                 *out_bytes = offset;
             return 0;
         } else if (op == 6u /* scNop */) {
             c->cur     += 10u;
             c->elem_off = 0u;
-        } else if (op == 1u /* scInc */ || op == 2u /* scNoInc */) {
-            uint8_t *mem = (uint8_t *)(uintptr_t)p1;
-            uint32_t cnt = p2;
+        } else if (op == 1u /* scInc */ || op == 2u /* scNoInc */ || op == 8u /* scComp */) {
+            uint32_t addr = p1;
+            uint32_t cnt  = p2;
             while (c->elem_off < cnt) {
                 if (offset >= max_bytes) {
+                    if (op == 1u || op == 8u)
+                        wr32be(c->cur + 2u, addr);
                     if (out_bytes)
                         *out_bytes = offset;
                     return 1;
                 }
-                uint8_t *dst = (op == 1u) ? (mem + c->elem_off) : mem;
-                if (is_write) {
-                    if (buf)
+                uint8_t *dst = (uint8_t *)(uintptr_t)addr;
+                if (op == 8u) {
+                    if (is_write && buf)
                         buf[offset] = *dst;
+                    addr++;
                 } else {
-                    if (buf)
-                        *dst = buf[offset];
+                    if (is_write) {
+                        if (buf)
+                            buf[offset] = *dst;
+                    } else {
+                        if (buf)
+                            *dst = buf[offset];
+                    }
+                    if (op == 1u)
+                        addr++;
                 }
                 c->elem_off++;
                 offset++;
             }
+            if (op == 1u || op == 8u)
+                wr32be(c->cur + 2u, addr);
             c->cur     += 10u;
             c->elem_off = 0u;
         } else if (op == 3u /* scAdd */) {
@@ -222,8 +214,14 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
             c->cur     += 10u;
             c->elem_off = 0u;
         } else if (op == 5u /* scLoop */) {
-            if (tib_advance_loop(c, p1, p2) < 0)
-                return -1;
+            if (p2 > 1u) {
+                wr32be(c->cur + 6u, p2 - 1u);
+                c->cur += (int32_t)p1;
+            } else {
+                wr32be(c->cur + 6u, 0u);
+                c->cur += 10u;
+            }
+            c->elem_off = 0u;
         } else {
             return -1;
         }
@@ -236,32 +234,47 @@ uint32_t usb_scsi_tib_measure(const uint8_t *tib_ptr)
     if (!tib_ptr)
         return 0u;
 
-    usb_tib_cursor_t c;
-    usb_scsi_tib_init(&c, tib_ptr);
-    uint32_t total = 0u;
+    const uint8_t *cur = tib_ptr;
+    const uint8_t *loop_ptr[4];
+    uint32_t       loop_rem[4];
+    uint8_t        loop_depth = 0u;
+    uint32_t       steps      = 0u;
+    uint32_t       total      = 0u;
 
-    while (c.steps < 4096u) {
-        c.steps++;
-        uint16_t op = rd16be(c.cur + 0u);
-        uint32_t p1 = rd32be(c.cur + 2u);
-        uint32_t p2 = rd32be(c.cur + 6u);
+    while (steps < 4096u) {
+        steps++;
+        uint16_t op = rd16be(cur + 0u);
+        uint32_t p1 = rd32be(cur + 2u);
+        uint32_t p2 = rd32be(cur + 6u);
 
-        if (op == 7u || op == 8u)
+        if (op == 7u)
             return total;
-        if (op == 1u || op == 2u) {
+        if (op == 1u || op == 2u || op == 8u) {
             total += p2;
-            c.cur += 10u;
+            cur += 10u;
         } else if (op == 5u) {
-            if (tib_advance_loop(&c, p1, p2) < 0)
-                return total;
+            if (loop_depth == 0u || loop_ptr[loop_depth - 1u] != cur) {
+                if (loop_depth >= 4u)
+                    return total;
+                loop_ptr[loop_depth] = cur;
+                loop_rem[loop_depth] = p2;
+                loop_depth++;
+            }
+            if (loop_rem[loop_depth - 1u] > 1u) {
+                loop_rem[loop_depth - 1u]--;
+                cur += (int32_t)p1;
+            } else {
+                loop_depth--;
+                cur += 10u;
+            }
         } else {
-            c.cur += 10u;
+            cur += 10u;
         }
     }
     return total;
 }
 
-int usb_scsi_run_tib(const uint8_t *tib_ptr, uint8_t *xfer_buf, uint32_t max_len,
+int usb_scsi_run_tib(uint8_t *tib_ptr, uint8_t *xfer_buf, uint32_t max_len,
                      uint8_t is_write, uint32_t *out_bytes)
 {
     usb_tib_cursor_t c;

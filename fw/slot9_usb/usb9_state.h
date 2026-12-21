@@ -204,6 +204,7 @@ typedef struct {
     uint8_t  sense_key;
     uint8_t  sense_asc;
     uint8_t  dbg_unk_logs;
+    uint8_t  dbg_trace_logs;
     uint16_t phase;
     uint16_t resp_len;
     uint16_t resp_off;

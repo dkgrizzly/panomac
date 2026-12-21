@@ -41,6 +41,14 @@ static uint32_t tib_rd32be(const uint8_t *p)
            ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
 }
 
+static void tib_wr32be(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
 static uint16_t tib_rd16be(const uint8_t *p)
 {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
@@ -300,6 +308,32 @@ static int scsi_build_mode_sense(const usb_msc_drive_t *drv, const uint8_t *cdb,
     return 0;
 }
 
+static void scsi_trace_cmd(usb9_state_t *st, const usb_msc_drive_t *drv, uint8_t lun)
+{
+    if (!st || !drv || st->scsi.dbg_trace_logs >= 64u)
+        return;
+    const uint8_t *cdb = st->scsi.cdb;
+    uint8_t cdb_len = st->scsi.cdb_len;
+    st->scsi.dbg_trace_logs++;
+    usb_uart_puts("S:id=");
+    usb_uart_dec(drv->scsi_id);
+    usb_uart_puts(" op=");
+    usb_uart_hex(cdb[0], 2u);
+    usb_uart_puts(" l=");
+    usb_uart_dec(lun);
+    usb_uart_puts(" b1=");
+    usb_uart_hex((cdb_len > 1u) ? cdb[1] : 0u, 2u);
+    usb_uart_puts(" b2=");
+    usb_uart_hex((cdb_len > 2u) ? cdb[2] : 0u, 2u);
+    usb_uart_puts(" b4=");
+    usb_uart_hex((cdb_len > 4u) ? cdb[4] : 0u, 2u);
+    usb_uart_puts(" ph=");
+    usb_uart_hex(st->scsi.phase, 2u);
+    usb_uart_puts(" rl=");
+    usb_uart_dec(st->scsi.resp_len);
+    usb_uart_puts("\r\n");
+}
+
 static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
 {
     const uint8_t *cdb     = st->scsi.cdb;
@@ -326,6 +360,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
             st->scsi.sense_key = sk;
             st->scsi.sense_asc = asc;
             st->scsi.phase     = SCSI_PHASE_STATUS;
+            scsi_trace_cmd(st, drv, lun);
             return;
         }
         st->scsi.sense_key   = 0u;
@@ -333,6 +368,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = rlen;
         st->scsi.resp_active = (rlen > 0u) ? 1u : 0u;
         st->scsi.phase       = (rlen > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -352,6 +388,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = (uint16_t)n;
         st->scsi.resp_active = (n > 0u) ? 1u : 0u;
         st->scsi.phase       = (n > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -360,6 +397,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.sense_key = 0x05u; /* ILLEGAL REQUEST */
         st->scsi.sense_asc = 0x25u; /* LOGICAL UNIT NOT SUPPORTED */
         st->scsi.phase     = SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -391,6 +429,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = 8u;
         st->scsi.resp_active = 1u;
         st->scsi.phase       = SCSI_PHASE_DATA_IN;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -402,6 +441,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
             st->scsi.sense_key = 0x05u;
             st->scsi.sense_asc = 0x24u;
             st->scsi.phase     = SCSI_PHASE_STATUS;
+            scsi_trace_cmd(st, drv, lun);
             return;
         }
         st->scsi.sense_key   = 0u;
@@ -409,6 +449,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = rlen;
         st->scsi.resp_active = (rlen > 0u) ? 1u : 0u;
         st->scsi.phase       = (rlen > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -424,6 +465,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = (uint16_t)n;
         st->scsi.resp_active = (n > 0u) ? 1u : 0u;
         st->scsi.phase       = (n > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -440,6 +482,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.sense_asc   = 0u;
         st->scsi.cmd_pending = (plen > 0u) ? 1u : 0u;
         st->scsi.phase       = (plen > 0u) ? SCSI_PHASE_DATA_OUT : SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -455,6 +498,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
             st->scsi.sense_asc = 0u;
         }
         st->scsi.phase = SCSI_PHASE_STATUS;
+        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -470,33 +514,24 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
     st->scsi.sense_key = 0x05u; /* ILLEGAL REQUEST */
     st->scsi.sense_asc = 0x20u; /* INVALID COMMAND OPERATION CODE */
     st->scsi.phase     = SCSI_PHASE_STATUS;
+    scsi_trace_cmd(st, drv, lun);
 }
 
-static int exec_buffered_read(usb9_state_t *st, const uint8_t *tib_ptr)
+static int exec_buffered_read(usb9_state_t *st, uint8_t *tib_ptr)
 {
-    uint32_t need = usb_scsi_tib_measure(tib_ptr);
-    if (need == 0u) {
-        st->scsi.resp_active = 0u;
-        st->scsi.phase       = SCSI_PHASE_STATUS;
-        return SC_NO_ERR;
-    }
+    uint32_t need  = usb_scsi_tib_measure(tib_ptr);
+    uint32_t avail = (st->scsi.resp_off < st->scsi.resp_len)
+                   ? (uint32_t)(st->scsi.resp_len - st->scsi.resp_off)
+                   : 0u;
+    uint32_t to_send = (need < avail) ? need : avail;
 
-    usb_tib_cursor_t cur;
-    usb_scsi_tib_init(&cur, tib_ptr);
-    uint32_t rem_tib = need;
-    while (rem_tib > 0u) {
-        uint32_t chunk = (rem_tib > 160u) ? 160u : rem_tib;
-        uint8_t  tmp[160];
-        for (uint32_t i = 0u; i < chunk; i++) {
-            if (st->scsi.resp_off < st->scsi.resp_len)
-                tmp[i] = st->scsi.resp_buf[st->scsi.resp_off++];
-            else
-                tmp[i] = 0u;
-        }
+    if (to_send > 0u) {
+        usb_tib_cursor_t cur;
         uint32_t out_b = 0u;
-        if (usb_scsi_tib_step(&cur, tmp, chunk, 0u, &out_b) < 0)
+        usb_scsi_tib_init(&cur, tib_ptr);
+        if (usb_scsi_tib_step(&cur, st->scsi.resp_buf + st->scsi.resp_off, to_send, 0u, &out_b) < 0)
             return SC_COMM_ERR;
-        rem_tib -= chunk;
+        st->scsi.resp_off = (uint16_t)(st->scsi.resp_off + to_send);
     }
 
     if (st->scsi.resp_off >= st->scsi.resp_len) {
@@ -507,7 +542,7 @@ static int exec_buffered_read(usb9_state_t *st, const uint8_t *tib_ptr)
     }
     st->scsi.last_stat = 0x0000;
     st->scsi.last_msg  = 0x0000;
-    return SC_NO_ERR;
+    return (need > avail) ? SC_PHASE_ERR : SC_NO_ERR;
 }
 
 static int scsi_exec_rw(usb9_state_t *st, usb_msc_drive_t *drv,
@@ -557,7 +592,7 @@ static int scsi_exec_drive_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
 }
 
 static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
-                             const uint8_t *tib_ptr, uint32_t lba, uint32_t cnt, uint8_t is_wr)
+                             uint8_t *tib_ptr, uint32_t lba, uint32_t cnt, uint8_t is_wr)
 {
     if (cnt == 0u)
         return 0;
@@ -601,7 +636,7 @@ static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
     return rc;
 }
 
-static int exec_data_phase(usb9_state_t *st, const uint8_t *tib_ptr, uint8_t is_write)
+static int exec_data_phase(usb9_state_t *st, uint8_t *tib_ptr, uint8_t is_write)
 {
     if (st->scsi.drive_idx < 0 || (uint8_t)st->scsi.drive_idx >= USB9_MAX_DRIVES || !st->scsi.cmd_pending)
         return SC_PHASE_ERR;
@@ -617,21 +652,27 @@ static int exec_data_phase(usb9_state_t *st, const uint8_t *tib_ptr, uint8_t is_
 
     int rc;
     st->scsi.cmd_pending = 0u;
-    /* Fast direct zero-copy path 1: [scInc(buf, len), scStop/scComp] */
-    if (op0 == 1u && (op1 == 7u || op1 == 8u)) {
+    /* Fast direct zero-copy path 1: [scInc(buf, len), scStop] */
+    if (op0 == 1u && op1 == 7u) {
         uint8_t *buf = (uint8_t *)(uintptr_t)tib_rd32be(tib_ptr + 2u);
         uint32_t len = tib_rd32be(tib_ptr + 6u);
         rc = scsi_exec_drive_cmd(st, drv, st->scsi.cdb, st->scsi.cdb_len,
                                  buf, len, is_write ? 0u : 1u);
-    /* Fast direct zero-copy path 2: [scInc(buf, blk), scLoop(-10, cnt), scStop/scComp] */
+        if (rc == 0)
+            tib_wr32be(tib_ptr + 2u, (uint32_t)(uintptr_t)buf + (is_rw ? (cnt * 512u) : len));
+    /* Fast direct zero-copy path 2: [scInc(buf, blk), scLoop(-10, cnt), scStop] */
     } else if (is_rw && op0 == 1u && op1 == 5u &&
-               (int32_t)tib_rd32be(tib_ptr + 12u) == -10 && (op2 == 7u || op2 == 8u)) {
+               (int32_t)tib_rd32be(tib_ptr + 12u) == -10 && op2 == 7u) {
         uint8_t *buf   = (uint8_t *)(uintptr_t)tib_rd32be(tib_ptr + 2u);
         uint32_t bsz   = tib_rd32be(tib_ptr + 6u);
         uint32_t lcnt  = tib_rd32be(tib_ptr + 16u);
         uint32_t total = (lcnt > 0u && bsz <= 0x10000000u / lcnt) ? (bsz * lcnt) : 0u;
         rc = scsi_exec_drive_cmd(st, drv, st->scsi.cdb, st->scsi.cdb_len,
                                  buf, total, is_write ? 0u : 1u);
+        if (rc == 0) {
+            tib_wr32be(tib_ptr + 2u, (uint32_t)(uintptr_t)buf + (cnt * 512u));
+            tib_wr32be(tib_ptr + 16u, 0u);
+        }
     } else if (is_rw) {
         rc = exec_rw_streaming(st, drv, tib_ptr, lba, cnt, is_write ? 1u : 0u);
     } else {
@@ -789,9 +830,39 @@ int32_t usb9_scsi_dispatch_c(usb9_state_t *st, uint8_t *frame)
         arg_bytes = 4u;
         if (st->scsi.drive_idx < 0)
             goto passthrough;
-        const uint8_t *tib = (const uint8_t *)(uintptr_t)(*(uint32_t *)(frame + 6u));
-        err = st->scsi.resp_active ? (int16_t)exec_buffered_read(st, tib)
-                                   : (int16_t)exec_data_phase(st, tib, 0u);
+        uint8_t *tib = (uint8_t *)(uintptr_t)(*(uint32_t *)(frame + 6u));
+        if (!tib) {
+            err = SC_BAD_PARMS_ERR;
+            break;
+        }
+        uint8_t  was_buf = st->scsi.resp_active;
+        uint8_t  op      = st->scsi.cdb[0];
+        uint8_t  is_rw   = (op == 0x08u || op == 0x0Au || op == 0x28u || op == 0x2Au) ? 1u : 0u;
+        uint16_t op0     = tib_rd16be(tib + 0u);
+        uint32_t p2      = tib_rd32be(tib + 6u);
+        uint16_t op1     = tib_rd16be(tib + 10u);
+        uint16_t roff0   = st->scsi.resp_off;
+        err = was_buf ? (int16_t)exec_buffered_read(st, tib)
+                      : (int16_t)exec_data_phase(st, tib, 0u);
+        if ((was_buf || (!is_rw && err < 0)) && st->scsi.dbg_trace_logs < 64u) {
+            st->scsi.dbg_trace_logs++;
+            usb_uart_puts("S:rd op0=");
+            usb_uart_dec(op0);
+            usb_uart_puts(" p2=");
+            usb_uart_dec(p2);
+            usb_uart_puts(" op1=");
+            usb_uart_dec(op1);
+            usb_uart_puts(" to=");
+            usb_uart_dec((uint32_t)(st->scsi.resp_off - roff0));
+            usb_uart_puts(" rc=");
+            if (err < 0) {
+                usb_uart_puts("-");
+                usb_uart_dec((uint32_t)(-err));
+            } else {
+                usb_uart_dec((uint32_t)err);
+            }
+            usb_uart_puts("\r\n");
+        }
         break;
     }
 
@@ -800,7 +871,11 @@ int32_t usb9_scsi_dispatch_c(usb9_state_t *st, uint8_t *frame)
         arg_bytes = 4u;
         if (st->scsi.drive_idx < 0)
             goto passthrough;
-        const uint8_t *tib = (const uint8_t *)(uintptr_t)(*(uint32_t *)(frame + 6u));
+        uint8_t *tib = (uint8_t *)(uintptr_t)(*(uint32_t *)(frame + 6u));
+        if (!tib) {
+            err = SC_BAD_PARMS_ERR;
+            break;
+        }
         err = (int16_t)exec_data_phase(st, tib, 1u);
         break;
     }
