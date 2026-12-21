@@ -419,7 +419,8 @@ static int ufi_query_capacity(usb9_state_t *st, usb_msc_drive_t *drv,
         msc_delay_ms(5u);
     }
     if (cap_rc == 0) {
-        *out_blocks = rd32be(cap + 0u) + 1u;
+        uint32_t last_lba = rd32be(cap + 0u);
+        *out_blocks = (last_lba == 0xFFFFFFFFu) ? 0xFFFFFFFFu : (last_lba + 1u);
         *out_bsz    = rd32be(cap + 4u);
         return 1;
     }

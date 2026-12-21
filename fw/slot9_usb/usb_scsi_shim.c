@@ -25,8 +25,6 @@
 #define SC_PHASE_ERR       (-5)
 #define SC_BAD_PARMS_ERR   (-4)
 
-#define SCSI_MAX_BLOCKS    4194048u /* 0x003FFF00: <2 GiB cap for Mac OS HFS / HD SC Setup */
-
 static uint32_t tib_rd32be(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -36,12 +34,6 @@ static uint32_t tib_rd32be(const uint8_t *p)
 static uint16_t tib_rd16be(const uint8_t *p)
 {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
-}
-
-static uint32_t scsi_reported_blocks(const usb_msc_drive_t *drv)
-{
-    uint32_t blks = drv ? drv->block_count : 0u;
-    return (blks > SCSI_MAX_BLOCKS) ? SCSI_MAX_BLOCKS : blks;
 }
 
 static int scsi_decode_rw(const uint8_t *cdb, uint8_t cdb_len,
@@ -127,11 +119,13 @@ static int scsi_build_mode_sense(const usb_msc_drive_t *drv, const uint8_t *cdb,
         ms[i] = 0u;
 
     uint32_t pos = is10 ? 8u : 4u;
-    uint32_t blks = scsi_reported_blocks(drv);
+    uint32_t blks = drv ? drv->block_count : 0u;
     if (!dbd) {
-        ms[pos + 1u] = (uint8_t)(blks >> 16);
-        ms[pos + 2u] = (uint8_t)(blks >> 8);
-        ms[pos + 3u] = (uint8_t)(blks);
+        /* SCSI-2 short block descriptor block count is 24-bit max (0xFFFFFF) */
+        uint32_t bd_blks = (blks > 0x00FFFFFFu) ? 0x00FFFFFFu : blks;
+        ms[pos + 1u] = (uint8_t)(bd_blks >> 16);
+        ms[pos + 2u] = (uint8_t)(bd_blks >> 8);
+        ms[pos + 3u] = (uint8_t)(bd_blks);
         ms[pos + 6u] = 0x02u; /* 512 bytes/sector */
         pos += 8u;
     }
@@ -156,6 +150,8 @@ static int scsi_build_mode_sense(const usb_msc_drive_t *drv, const uint8_t *cdb,
         uint32_t cyls = blks >> 10; /* 16 heads * 64 spt = 1024 sectors/cyl */
         if (cyls == 0u)
             cyls = 1u;
+        if (cyls > 0x00FFFFFFu)
+            cyls = 0x00FFFFFFu;
         ms[pos + 0u]  = 0x04u;
         ms[pos + 1u]  = 0x16u;
         ms[pos + 2u]  = (uint8_t)(cyls >> 16);
@@ -236,7 +232,7 @@ static int scsi_exec_drive_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
     }
 
     if (op == 0x25u && out && len >= 8u) { /* READ CAPACITY(10) */
-        uint32_t blks = scsi_reported_blocks(drv);
+        uint32_t blks = drv->block_count;
         uint32_t last_lba = (blks > 0u) ? (blks - 1u) : 0u;
         out[0] = (uint8_t)(last_lba >> 24);
         out[1] = (uint8_t)(last_lba >> 16);
