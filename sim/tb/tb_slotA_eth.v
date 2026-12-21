@@ -66,8 +66,8 @@ module tb_slotA_eth;
     eth_mac #(
         .CLK_MHZ      (25),
         .SUPPORT_GMII (0),
-        .RX_RING_BITS (2),
-        .TX_RING_BITS (0)
+        .RX_RING_BITS (3),
+        .TX_RING_BITS (2)
     ) u_eth (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -363,6 +363,80 @@ module tb_slotA_eth;
         end
     endtask
 
+    task check_ring_8rx_4tx;
+        reg [31:0] st;
+        reg [31:0] rx_info;
+        reg [31:0] w;
+        integer idx, i, poll;
+        begin
+            // Queue 8 distinct 60-byte loopback frames without popping RX;
+            // first 4 TX pushes must be accepted immediately into the 4-slot TX ring.
+            for (idx = 0; idx < 8; idx = idx + 1) begin
+                rd32(BASE + ETH_STATUS, st);
+                if (idx < 4 && !st[1]) begin
+                    $display("FAIL: 4-slot TX ring not ready on burst push idx=%0d STATUS=0x%08x", idx, st);
+                    $fatal(1);
+                end
+                for (poll = 0; poll < 500 && !st[1]; poll = poll + 1) begin
+                    repeat (10) @(posedge clk);
+                    rd32(BASE + ETH_STATUS, st);
+                end
+                if (!st[1]) begin
+                    $display("FAIL: TX ready timeout on burst push idx=%0d STATUS=0x%08x", idx, st);
+                    $fatal(1);
+                end
+
+                wr32(BASE + ETH_BUF + 0,  32'h004D_5002);
+                wr32(BASE + ETH_BUF + 4,  32'h5002_0100);
+                wr32(BASE + ETH_BUF + 8,  32'h0200_004D);
+                w = { idx[7:0], (8'hB0 + idx[7:0]), idx[7:0], 8'h88 };
+                wr32(BASE + ETH_BUF + 12, w);
+                for (i = 4; i < 15; i = i + 1)
+                    wr32(BASE + ETH_BUF + (i * 4), { 4{idx[7:0] ^ i[7:0]} });
+                wr32(BASE + ETH_TX_PUSH, 32'd60);
+            end
+
+            // Wait for all 8 frames to fill the 8-slot RX ring (rx_full=st[5])
+            rd32(BASE + ETH_STATUS, st);
+            for (poll = 0; poll < 4000 && !st[5]; poll = poll + 1) begin
+                repeat (10) @(posedge clk);
+                rd32(BASE + ETH_STATUS, st);
+            end
+            if (!st[5] || !st[0] || !eth_irq) begin
+                $display("FAIL: 8-slot RX ring did not fill (STATUS=0x%08x irq=%b)", st, eth_irq);
+                $fatal(1);
+            end
+
+            // Pop and verify all 8 frames in FIFO order
+            for (idx = 0; idx < 8; idx = idx + 1) begin
+                rd32(BASE + ETH_STATUS, st);
+                if (!st[0]) begin
+                    $display("FAIL: RX prematurely empty at idx=%0d STATUS=0x%08x", idx, st);
+                    $fatal(1);
+                end
+                rd32(BASE + ETH_RX_INFO, rx_info);
+                if (rx_info[10:0] !== 11'd60) begin
+                    $display("FAIL: burst RX[%0d] len got=%0d exp=60", idx, rx_info[10:0]);
+                    $fatal(1);
+                end
+                rd32(BASE + ETH_BUF + 12, st);
+                w = { idx[7:0], (8'hB0 + idx[7:0]), idx[7:0], 8'h88 };
+                if (st !== w) begin
+                    $display("FAIL: burst RX[%0d] word3 mismatch got=0x%08x exp=0x%08x", idx, st, w);
+                    $fatal(1);
+                end
+                wr32(BASE + ETH_RX_POP, 32'd1);
+                repeat (2) @(posedge clk);
+            end
+
+            rd32(BASE + ETH_STATUS, st);
+            if (st[0] || st[5] || eth_irq) begin
+                $display("FAIL: RX ring not clean after 8 pops (STATUS=0x%08x irq=%b)", st, eth_irq);
+                $fatal(1);
+            end
+        end
+    endtask
+
     reg [31:0] r;
     reg [15:0] mdio_val;
 
@@ -405,8 +479,9 @@ module tb_slotA_eth;
         // MII loopback test: 60-byte ARP (0x0806) & 64-byte EtherTalk/DDP (0x809B)
         check_loopback_frame(16'h0806, 60);
         check_loopback_frame(16'h809B, 64);
+        check_ring_8rx_4tx();
 
-        $display("PASS: tb_slotA_eth (16-bit BE->AHB, MDIO 0x0022/0x1100, ARP 60B & DDP 64B loopback, eth_irq)");
+        $display("PASS: tb_slotA_eth (16-bit BE->AHB, MDIO 0x0022/0x1100, ARP/DDP loopback, 8RX/4TX burst, eth_irq)");
         $finish;
     end
 

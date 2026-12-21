@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Clean-Room 10/100 MII + Optional 1000M GMII Ethernet MAC + MDIO + Dual-Port BRAM Rings (0x1000_5000)
-// 4 x 2 KB RX Ring + 1 x 2 KB TX Slot (5 x RAMB16_S9_S36), Hardware CRC-32, Async CDC
+// Parameterized RX/TX 2 KB Dual-Port BRAM Rings (RAMB16_S9_S36), Hardware CRC-32, Async CDC
 
 `timescale 1ns / 1ps
 
@@ -290,9 +290,10 @@ module eth_mac #(
                                            (rx_wr_ptr_sys[RX_RING_BITS-1:0] == rx_rd_ptr_sys[RX_RING_BITS-1:0]);
 
     reg [10:0] rx_slot_len [0:RX_SLOTS-1];
+    integer rx_init_i;
     initial begin
-        rx_slot_len[0] = 11'd0; rx_slot_len[1] = 11'd0;
-        rx_slot_len[2] = 11'd0; rx_slot_len[3] = 11'd0;
+        for (rx_init_i = 0; rx_init_i < RX_SLOTS; rx_init_i = rx_init_i + 1)
+            rx_slot_len[rx_init_i] = 11'd0;
     end
 
     // RX MII / GMII Engine (rx_clk)
@@ -533,6 +534,11 @@ module eth_mac #(
     wire [1:0]          tx_fill_cnt_sys  = (tx_fill_cnt_32 > 32'd3) ? 2'd3 : tx_fill_cnt_32[1:0];
 
     reg [10:0] tx_slot_len [0:TX_SLOTS-1];
+    integer tx_init_i;
+    initial begin
+        for (tx_init_i = 0; tx_init_i < TX_SLOTS; tx_init_i = tx_init_i + 1)
+            tx_slot_len[tx_init_i] = 11'd0;
+    end
 
     // TX MII Engine (tx_clk)
     localparam [2:0]

@@ -262,7 +262,7 @@ void enet_vbl_poll(enet_state_t *st)
     if (!has_ph)
         return;
 
-    for (uint32_t burst = 0u; burst < 4u; burst++) {
+    for (uint32_t burst = 0u; burst < 8u; burst++) {
         uint16_t flen = eth_pop_rx(st);
         if (flen == 0u)
             break;

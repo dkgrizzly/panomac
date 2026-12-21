@@ -1245,8 +1245,8 @@ module panomac_soc #(
     eth_mac #(
         .CLK_MHZ      (CPU_CLK_MHZ),
         .SUPPORT_GMII (0),
-        .RX_RING_BITS (2),
-        .TX_RING_BITS (0)
+        .RX_RING_BITS (3),
+        .TX_RING_BITS (2)
     ) u_eth (
         .clk             (clk_25),
         .rst_n           (soc_rst_n),

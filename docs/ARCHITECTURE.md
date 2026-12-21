@@ -10,12 +10,12 @@ The Spartan-3E `XC3S1600E-5FGG320C` provides `36` 18 Kbit block RAMs (`RAMB16`, 
 
 Actual Xilinx ISE 14.7 `map` utilization of the full M0–M8 G1 SoC:
 
-- **Slice Flip-Flops:** `4,422 / 29,504` (`14%`)
-- **4-input LUTs:** `16,699 / 29,504` (`56%`, `17,388` including route-thru)
-- **Occupied Slices:** `9,977 / 14,752` (`67%`)
-- **RAMB16s:** `21 / 36` (`58%`)
+- **Slice Flip-Flops:** `4,472 / 29,504` (`15%`)
+- **4-input LUTs:** `15,935 / 29,504` (`54%`, `16,683` including route-thru)
+- **Occupied Slices:** `9,964 / 14,752` (`67%`)
+- **RAMB16s:** `28 / 36` (`77%`)
 - **MULT18X18SIOs:** `10 / 36` (`27%`)
-- **Timing (`trce`):** `0` errors (`21.522 MHz` max CPU frequency at `16.67 MHz` target)
+- **Timing (`trce`):** `0` errors (`19.537 MHz` max CPU frequency at `16.67 MHz` target)
 
 | Subsystem | Implementation | Status | `RAMB16` Usage |
 | :--- | :--- | :--- | :--- |
@@ -24,9 +24,9 @@ Actual Xilinx ISE 14.7 `map` utilization of the full M0–M8 G1 SoC:
 | **RBV Slot `$0` Video + CLUT** | Single-BRAM scanline buffer (`512×32`) + dual-port `256×24` Ariel CLUT (`512×32`) | Implemented | `2` (`1` scanline + `1` CLUT) |
 | **Apple Sound Chip (`ASC`)** | Dual-port `2048×8` BRAM (dual `1 KB` stereo FIFOs / 4×512 B wavetable) -> `WM8750BL` I2S | Implemented | `1` |
 | **NuBus Slot `$9` USB (`ISP1760`)** | `isp1760_bridge.v` + `USB2513` I2C init in NuBus slot space; Decl ROM resides in LPDDR | Implemented | `0` |
-| **NuBus Slot `$A` Ethernet (`KSZ8721BL`)** | Reused `eth_mac.v` (`10/100` MII + MDIO, `4 RX / 1 TX` `dp_bram_8x32` BRAM slots) + `.ENET` Decl ROM | Implemented | `5` (`4` RX + `1` TX) |
+| **NuBus Slot `$A` Ethernet (`KSZ8721BL`)** | Reused `eth_mac.v` (`10/100` MII + MDIO, `8 RX / 4 TX` `dp_bram_8x32` BRAM slots) + `.ENET` Decl ROM | Implemented | `12` (`8` RX + `4` TX) |
 | **VIA1 / RBV / MMU Stub / SPI / UART** | Registers & distributed logic (`256 B` PRAM shadow, `68030` PMMU stub, SPI master, power/button FSM) | Implemented | `0` |
-| **Total G1 M0–M8 Build** | | **Implemented** | **`21 / 36` (58%)** |
+| **Total G1 M0–M8 Build** | | **Implemented** | **`28 / 36` (77%)** |
 
 ---
 
@@ -104,7 +104,7 @@ PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `25
   - **Paged SPI ROM Disk (`PMRD`):** Exposes an optional LZ4-packed HFS disk image via the `32 KB` `$50FF_8000` paged LPDDR window.
 
 ### Slot `$A`: Ethernet Controller (`KSZ8721BL`)
-- **Hardware:** Reused `eth_mac.v` (`10/100` MII + MDIO, `4 RX / 1 TX` `dp_bram_8x32` BRAM slots, `5 RAMB16`, `eth_refclk` `25 MHz` via `ODDR2`) mapped at NuBus Slot `$A` (`$FA00_0000`, 24-bit `$00A0_0000`) with RX interrupts routed to `mac_rbv` slot IRQ bit `1` and a `$FAFF_0000` Decl ROM shadow.
+- **Hardware:** Reused `eth_mac.v` (`10/100` MII + MDIO, `8 RX / 4 TX` `dp_bram_8x32` BRAM slots, `12 RAMB16`, `eth_refclk` `25 MHz` via `ODDR2`) mapped at NuBus Slot `$A` (`$FA00_0000`, 24-bit `$00A0_0000`) with RX interrupts routed to `mac_rbv` slot IRQ bit `1` and a `$FAFF_0000` Decl ROM shadow.
 - **68k `.ENET` Driver (`fw/slotA_enet/`):** PIC zero-`.data`/`.bss` driver supporting `EGetInfo` (`csCode 242`), `EWrite` WDS (`244`), `ERead` (`243`), `EAttachPH`/`EDetachPH` (`245`/`246` with `ReadPacket`/`ReadRest` `A4` trampolines and 60 Hz VBL dispatch), `EAddMulti`/`EDelMulti` (`247`/`248`), `ERdCancel` (`249`), `ESetGeneral` (`250`), and boot-time MII loopback self-test (`'PMAR'`).
 
 ### Slot-Independence & Physical NuBus / PDS Portability Rule
