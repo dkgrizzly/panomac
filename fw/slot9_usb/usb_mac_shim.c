@@ -797,20 +797,26 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
         mac_hlock(h);
     }
 
+    uint8_t slot = *(const uint8_t *)(dce + 40u); /* AuxDCE.dCtlSlot */
+    if (slot < 0x09u || slot > 0x0Eu)
+        return -23; /* openErr */
+
     usb9_state_t *st = (usb9_state_t *)clean_mac_ptr(*h);
     if (!st)
         return -108;
 
+    st->slot          = slot;
     st->driver_refnum = *(int16_t *)(dce + 24u);
 
-    volatile uint32_t *hc_scratch  = (volatile uint32_t *)(usb9_usb_base() + ISP_SCRATCH_OFF);
+    uint32_t usb_base = usb9_slot_base(st->slot);
+    volatile uint32_t *hc_scratch  = (volatile uint32_t *)(usb_base + ISP_SCRATCH_OFF);
     volatile uint32_t *sys_scratch = (volatile uint32_t *)(usb9_sys_base() + SYS_SCRATCH_OFF);
 
     uint32_t rd_blocks = *(volatile uint32_t *)(usb9_sys_base() + 0x0020u);
     uint8_t  usb_hw_ok = (*hc_scratch == PM91_MAGIC || st->open_ok) ? 1u : 0u;
-    if (!usb_hw_ok && (*(volatile uint32_t *)(usb9_usb_base() + 0x40004u) & 1u) != 0u) {
-        *(volatile uint32_t *)(usb9_usb_base() + 0x0300u) = 0u; /* 16-bit bus mode */
-        uint16_t id16 = (uint16_t)(*(volatile uint32_t *)(usb9_usb_base() + 0x0304u) & 0xFFFFu);
+    if (!usb_hw_ok && (*(volatile uint32_t *)(usb_base + 0x40004u) & 1u) != 0u) {
+        *(volatile uint32_t *)(usb_base + 0x0300u) = 0u; /* 16-bit bus mode */
+        uint16_t id16 = (uint16_t)(*(volatile uint32_t *)(usb_base + 0x0304u) & 0xFFFFu);
         if (id16 == 0x1760u || id16 == 0x1761u)
             usb_hw_ok = 1u;
     }

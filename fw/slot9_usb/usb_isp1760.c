@@ -47,14 +47,14 @@
 #define EPT_BULK           2u
 #define EPT_INT            3u
 
-static inline uint32_t isp_rd32(uint32_t off)
+static inline uint32_t isp_rd32(const usb9_state_t *st, uint32_t off)
 {
-    return *(volatile uint32_t *)(usb9_usb_base() + off);
+    return *(volatile uint32_t *)(usb9_slot_base(st->slot) + off);
 }
 
-static inline void isp_wr32(uint32_t off, uint32_t val)
+static inline void isp_wr32(const usb9_state_t *st, uint32_t off, uint32_t val)
 {
-    *(volatile uint32_t *)(usb9_usb_base() + off) = val;
+    *(volatile uint32_t *)(usb9_slot_base(st->slot) + off) = val;
 }
 
 static inline uint32_t time_us(void)
@@ -222,40 +222,40 @@ static void log_usb_dev(const usb_device_t *dev, const char *mfg, const char *pr
     usb_uart_puts("\r\n");
 }
 
-static void isp_ptd_write(uint16_t off, const uint32_t *ptd, uint32_t nwords)
+static void isp_ptd_write(const usb9_state_t *st, uint16_t off, const uint32_t *ptd, uint32_t nwords)
 {
     for (uint32_t i = 0u; i < nwords; i++)
-        isp_wr32(off + i * 4u, ptd[i]);
+        isp_wr32(st, off + i * 4u, ptd[i]);
 }
 
-static void isp_ptd_read(uint16_t off, uint32_t *ptd, uint32_t nwords)
+static void isp_ptd_read(const usb9_state_t *st, uint16_t off, uint32_t *ptd, uint32_t nwords)
 {
-    isp_wr32(ISP_MEMORY_REG, (uint32_t)(off & ~7u));
+    isp_wr32(st, ISP_MEMORY_REG, (uint32_t)(off & ~7u));
     delay_us(2u);
     for (uint32_t i = 0u; i < nwords; i++)
-        ptd[i] = isp_rd32(off + i * 4u);
+        ptd[i] = isp_rd32(st, off + i * 4u);
 }
 
-static void isp_mem_write(uint16_t off, const void *src, uint32_t len)
+static void isp_mem_write(const usb9_state_t *st, uint16_t off, const void *src, uint32_t len)
 {
     const uint8_t *p = (const uint8_t *)src;
     for (uint32_t i = 0u; i < len; i += 4u) {
         uint32_t w = 0u;
         for (uint32_t b = 0u; b < 4u && (i + b) < len; b++)
             w |= ((uint32_t)p[i + b]) << (b * 8u);
-        isp_wr32(off + i, w);
+        isp_wr32(st, off + i, w);
     }
 }
 
-static void isp_mem_read(uint16_t off, void *dst, uint32_t len)
+static void isp_mem_read(const usb9_state_t *st, uint16_t off, void *dst, uint32_t len)
 {
     uint8_t *p    = (uint8_t *)dst;
     uint16_t base = (uint16_t)(off & ~7u);
     uint32_t end  = (uint32_t)off + len;
-    isp_wr32(ISP_MEMORY_REG, (uint32_t)base);
+    isp_wr32(st, ISP_MEMORY_REG, (uint32_t)base);
     delay_us(2u);
     for (uint32_t cur = base; cur < end; cur += 4u) {
-        uint32_t w = isp_rd32(cur);
+        uint32_t w = isp_rd32(st, cur);
         for (uint32_t b = 0u; b < 4u; b++) {
             uint32_t pos = cur + b;
             if (pos >= off && pos < end)
@@ -323,23 +323,23 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
         build_ptd(ptd, dev, ep, token, ep_type, mps, rem, dt, ping, ISP_ATL_PAY_OFF, 0u, rl);
 
         if (rem > 0u && token != TOK_IN)
-            isp_mem_write(ISP_ATL_PAY_OFF, buf + done, rem);
+            isp_mem_write(st, ISP_ATL_PAY_OFF, buf + done, rem);
 
-        (void)isp_rd32(ISP_ATL_DONE);
-        isp_ptd_write(ISP_ATL_PTD0_OFF + 4u, &ptd[1], 7u);
-        isp_wr32(ISP_ATL_PTD0_OFF, ptd[0]);
-        isp_wr32(ISP_ATL_SKIP, 0xFFFFFFFEu);
-        isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) | 0x01u);
+        (void)isp_rd32(st, ISP_ATL_DONE);
+        isp_ptd_write(st, ISP_ATL_PTD0_OFF + 4u, &ptd[1], 7u);
+        isp_wr32(st, ISP_ATL_PTD0_OFF, ptd[0]);
+        isp_wr32(st, ISP_ATL_SKIP, 0xFFFFFFFEu);
+        isp_wr32(st, ISP_BUFFER_STATUS, isp_rd32(st, ISP_BUFFER_STATUS) | 0x01u);
 
         uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
         uint32_t t0        = time_us();
         uint32_t polls     = 0u;
         int      timed_out = 0;
 
-        while ((isp_rd32(ISP_ATL_DONE) & 1u) == 0u) {
+        while ((isp_rd32(st, ISP_ATL_DONE) & 1u) == 0u) {
             delay_us(20u);
             if ((++polls & 3u) == 0u) {
-                isp_ptd_read(ISP_ATL_PTD0_OFF, ptd_rb, 4u);
+                isp_ptd_read(st, ISP_ATL_PTD0_OFF, ptd_rb, 4u);
                 if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
                     break;
             }
@@ -349,13 +349,13 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
             }
         }
 
-        isp_ptd_read(ISP_ATL_PTD0_OFF, ptd_rb, 4u);
-        (void)isp_rd32(ISP_ATL_DONE);
+        isp_ptd_read(st, ISP_ATL_PTD0_OFF, ptd_rb, 4u);
+        (void)isp_rd32(st, ISP_ATL_DONE);
         uint32_t dw3 = ptd_rb[3];
         st->bus.last_dw3 = dw3;
-        isp_wr32(ISP_ATL_SKIP, 0xFFFFFFFFu);
-        isp_wr32(ISP_ATL_PTD0_OFF, 0u);
-        isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) & ~0x01u);
+        isp_wr32(st, ISP_ATL_SKIP, 0xFFFFFFFFu);
+        isp_wr32(st, ISP_ATL_PTD0_OFF, 0u);
+        isp_wr32(st, ISP_BUFFER_STATUS, isp_rd32(st, ISP_BUFFER_STATUS) & ~0x01u);
 
         dt   = (uint8_t)((dw3 >> 25) & 1u);
         ping = (uint8_t)((dw3 >> 26) & 1u);
@@ -376,7 +376,7 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
         if (xferred > rem)
             xferred = rem;
         if (xferred > 0u && token == TOK_IN)
-            isp_mem_read(ISP_ATL_PAY_OFF, buf + done, xferred);
+            isp_mem_read(st, ISP_ATL_PAY_OFF, buf + done, xferred);
         done = (uint16_t)(done + xferred);
         rem  = (uint16_t)(rem - xferred);
 
@@ -512,13 +512,13 @@ int usb_int_in_arm_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uin
     uint32_t ptd[8];
     build_ptd(ptd, dev, ep->ep_in & 0x0Fu, TOK_IN, EPT_INT,
               mps, mps, ep->dt_in, 0u, pay_off, uframe, 0u);
-    isp_ptd_write((uint16_t)(ptd_off + 4u), &ptd[1], 7u);
-    isp_wr32(ptd_off, ptd[0]);
+    isp_ptd_write(st, (uint16_t)(ptd_off + 4u), &ptd[1], 7u);
+    isp_wr32(st, ptd_off, ptd[0]);
 
     st->bus.int_active_mask |= (1u << slot);
-    isp_wr32(ISP_INT_LAST, highest_set_bit_mask(st->bus.int_active_mask));
-    isp_wr32(ISP_INT_SKIP, ~st->bus.int_active_mask);
-    isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) | 0x02u);
+    isp_wr32(st, ISP_INT_LAST, highest_set_bit_mask(st->bus.int_active_mask));
+    isp_wr32(st, ISP_INT_SKIP, ~st->bus.int_active_mask);
+    isp_wr32(st, ISP_BUFFER_STATUS, isp_rd32(st, ISP_BUFFER_STATUS) | 0x02u);
     return 0;
 }
 
@@ -532,11 +532,11 @@ int usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, ui
     uint16_t ptd_off = (uint16_t)(ISP_INT_PTD0_OFF + (uint16_t)slot * 32u);
     uint16_t pay_off = (uint16_t)(ISP_INT_PAY_OFF + (uint16_t)slot * 64u);
 
-    st->bus.int_done_latch |= isp_rd32(ISP_INT_DONE);
+    st->bus.int_done_latch |= isp_rd32(st, ISP_INT_DONE);
     uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
     int done = ((st->bus.int_done_latch & mask) != 0u);
     if (!done) {
-        isp_ptd_read(ptd_off, ptd_rb, 4u);
+        isp_ptd_read(st, ptd_off, ptd_rb, 4u);
         if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
             done = 1;
     }
@@ -544,12 +544,12 @@ int usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, ui
         return 0;
 
     st->bus.int_done_latch &= ~mask;
-    isp_ptd_read(ptd_off, ptd_rb, 4u);
+    isp_ptd_read(st, ptd_off, ptd_rb, 4u);
     uint32_t dw3 = ptd_rb[3];
 
     st->bus.int_active_mask &= ~mask;
-    isp_wr32(ISP_INT_SKIP, ~st->bus.int_active_mask);
-    isp_wr32(ptd_off, 0u);
+    isp_wr32(st, ISP_INT_SKIP, ~st->bus.int_active_mask);
+    isp_wr32(st, ptd_off, 0u);
 
     dev->hid_eps[ep_idx].dt_in = (uint8_t)((dw3 >> 25) & 1u);
 
@@ -563,7 +563,7 @@ int usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, ui
         if (n > max_len)
             n = max_len;
         if (n > 0u && buf)
-            isp_mem_read(pay_off, buf, n);
+            isp_mem_read(st, pay_off, buf, n);
         out_len = (int)n;
     }
     (void)usb_int_in_arm_slot(st, dev, ep_idx, slot);
@@ -574,8 +574,8 @@ void usb_int_in_clear_slots(usb9_state_t *st)
 {
     st->bus.int_active_mask = 0u;
     st->bus.int_done_latch  = 0u;
-    isp_wr32(ISP_INT_SKIP, 0xFFFFFFFFu);
-    isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) & ~0x02u);
+    isp_wr32(st, ISP_INT_SKIP, 0xFFFFFFFFu);
+    isp_wr32(st, ISP_BUFFER_STATUS, isp_rd32(st, ISP_BUFFER_STATUS) & ~0x02u);
 }
 
 int usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16_t mps,
@@ -602,12 +602,12 @@ int usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16
               eff_mps, xlen, dt, 0u, pay_off, 0x08u, 0u);
 
     st->bus.int_done_latch &= ~mask;
-    isp_ptd_write((uint16_t)(ptd_off + 4u), &ptd[1], 7u);
-    isp_wr32(ptd_off, ptd[0]);
+    isp_ptd_write(st, (uint16_t)(ptd_off + 4u), &ptd[1], 7u);
+    isp_wr32(st, ptd_off, ptd[0]);
     st->bus.int_active_mask |= mask;
-    isp_wr32(ISP_INT_LAST, highest_set_bit_mask(st->bus.int_active_mask));
-    isp_wr32(ISP_INT_SKIP, ~st->bus.int_active_mask);
-    isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) | 0x02u);
+    isp_wr32(st, ISP_INT_LAST, highest_set_bit_mask(st->bus.int_active_mask));
+    isp_wr32(st, ISP_INT_SKIP, ~st->bus.int_active_mask);
+    isp_wr32(st, ISP_BUFFER_STATUS, isp_rd32(st, ISP_BUFFER_STATUS) | 0x02u);
 
     uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
     uint32_t t0        = time_us();
@@ -616,11 +616,11 @@ int usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16
     int      timed_out = 0;
 
     for (;;) {
-        st->bus.int_done_latch |= isp_rd32(ISP_INT_DONE);
+        st->bus.int_done_latch |= isp_rd32(st, ISP_INT_DONE);
         if (st->bus.int_done_latch & mask)
             break;
         if ((++polls & 3u) == 0u) {
-            isp_ptd_read(ptd_off, ptd_rb, 4u);
+            isp_ptd_read(st, ptd_off, ptd_rb, 4u);
             if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
                 break;
         }
@@ -631,14 +631,14 @@ int usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16
         delay_us(100u);
     }
 
-    isp_ptd_read(ptd_off, ptd_rb, 4u);
+    isp_ptd_read(st, ptd_off, ptd_rb, 4u);
     st->bus.int_done_latch &= ~mask;
     st->bus.int_active_mask &= ~mask;
-    isp_wr32(ISP_INT_SKIP, ~st->bus.int_active_mask);
-    isp_wr32(ptd_off, 0u);
-    isp_wr32(ISP_INT_LAST, st->bus.int_active_mask ? highest_set_bit_mask(st->bus.int_active_mask) : 1u);
+    isp_wr32(st, ISP_INT_SKIP, ~st->bus.int_active_mask);
+    isp_wr32(st, ptd_off, 0u);
+    isp_wr32(st, ISP_INT_LAST, st->bus.int_active_mask ? highest_set_bit_mask(st->bus.int_active_mask) : 1u);
     if (st->bus.int_active_mask == 0u)
-        isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) & ~0x02u);
+        isp_wr32(st, ISP_BUFFER_STATUS, isp_rd32(st, ISP_BUFFER_STATUS) & ~0x02u);
 
     uint32_t dw3 = ptd_rb[3];
     if (dt_io)
@@ -654,7 +654,7 @@ int usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16
     if (n > xlen)
         n = xlen;
     if (n > 0u && buf)
-        isp_mem_read(pay_off, buf, n);
+        isp_mem_read(st, pay_off, buf, n);
     return (int)n;
 }
 
@@ -907,20 +907,20 @@ int usb_scan_bus(usb9_state_t *st)
     st->bus.hid_idx   = -1;
     mem_zero(st->bus.devs, (uint32_t)sizeof(st->bus.devs));
 
-    uint32_t psc = isp_rd32(ISP_PORTSC1);
+    uint32_t psc = isp_rd32(st, ISP_PORTSC1);
     st->bus.portsc1        = psc;
     st->bus.root_connected = (uint8_t)(psc & 1u);
     st->bus.root_enabled   = 0u;
     if (!st->bus.root_connected)
         return 0;
 
-    isp_wr32(ISP_PORTSC1, (psc & ~(1u << 2)) | (1u << 8)); /* PORT_RESET */
+    isp_wr32(st, ISP_PORTSC1, (psc & ~(1u << 2)) | (1u << 8)); /* PORT_RESET */
     delay_ms(50u);
-    isp_wr32(ISP_PORTSC1, isp_rd32(ISP_PORTSC1) & ~(1u << 8));
+    isp_wr32(st, ISP_PORTSC1, isp_rd32(st, ISP_PORTSC1) & ~(1u << 8));
     delay_ms(10u);
 
     for (int t = 0; t < 20; t++) {
-        psc = isp_rd32(ISP_PORTSC1);
+        psc = isp_rd32(st, ISP_PORTSC1);
         if (psc & (1u << 2))
             break;
         delay_ms(5u);
@@ -940,7 +940,7 @@ int usb_poll_hotplug(usb9_state_t *st)
     if (!st)
         return 0;
     if (!st->bus.root_connected || st->bus.dev_count == 0u) {
-        if (isp_rd32(ISP_PORTSC1) & 1u) {
+        if (isp_rd32(st, ISP_PORTSC1) & 1u) {
             (void)usb_scan_bus(st);
             return (st->bus.dev_count > 0u) ? 1 : 0;
         }
@@ -1010,7 +1010,7 @@ int usb_isp1760_init(usb9_state_t *st)
         return -1;
     mem_zero(&st->bus, (uint32_t)sizeof(st->bus));
 
-    st->bus.dcm_locked = (uint8_t)((isp_rd32(USB_BRIDGE_STATUS) & USB_BRIDGE_DCM_OK) != 0u);
+    st->bus.dcm_locked = (uint8_t)((isp_rd32(st, USB_BRIDGE_STATUS) & USB_BRIDGE_DCM_OK) != 0u);
     if (!st->bus.dcm_locked) {
         usb_uart_puts("USB: ERR dcm unlocked\r\n");
         return -1;
@@ -1019,18 +1019,18 @@ int usb_isp1760_init(usb9_state_t *st)
     /* Hardware default strapping reset for USB2513 + ISP1760 */
     volatile uint32_t *gpio_out = (volatile uint32_t *)(usb9_gpio_base() + GPIO_OUT_OFF);
     uint32_t keep = (*gpio_out & ~(GPIO_USB_RST_N | GPIO_UHUB_RST_N)) | GPIO_ETH_RST_N;
-    isp_wr32(UHUB_I2C_OUT, 0u);
+    isp_wr32(st, UHUB_I2C_OUT, 0u);
     *gpio_out = keep;
     delay_ms(15u);
     *gpio_out = keep | GPIO_UHUB_RST_N;
     delay_ms(10u);
-    isp_wr32(UHUB_I2C_OUT, UHUB_I2C_SCL_OE_N | UHUB_I2C_SDA_OE_N);
+    isp_wr32(st, UHUB_I2C_OUT, UHUB_I2C_SCL_OE_N | UHUB_I2C_SDA_OE_N);
     delay_ms(10u);
     *gpio_out = keep | GPIO_UHUB_RST_N | GPIO_USB_RST_N;
     delay_ms(20u);
 
-    isp_wr32(ISP_HW_MODE_CTRL, 0u);
-    st->bus.chip_id = isp_rd32(ISP_CHIP_ID);
+    isp_wr32(st, ISP_HW_MODE_CTRL, 0u);
+    st->bus.chip_id = isp_rd32(st, ISP_CHIP_ID);
     uint16_t id16   = (uint16_t)(st->bus.chip_id & 0xFFFFu);
     if (id16 != 0x1760u && id16 != 0x1761u) {
         usb_uart_puts("USB: ERR chip_id=");
@@ -1039,40 +1039,40 @@ int usb_isp1760_init(usb9_state_t *st)
         return -2;
     }
 
-    isp_wr32(ISP_SCRATCH, 0xA55A1234u);
-    if (isp_rd32(ISP_SCRATCH) != 0xA55A1234u) {
+    isp_wr32(st, ISP_SCRATCH, 0xA55A1234u);
+    if (isp_rd32(st, ISP_SCRATCH) != 0xA55A1234u) {
         usb_uart_puts("USB: ERR scratch\r\n");
         return -3;
     }
 
-    isp_wr32(ISP_SW_RESET, 0x00000001u);
+    isp_wr32(st, ISP_SW_RESET, 0x00000001u);
     delay_ms(20u);
-    isp_wr32(ISP_HW_MODE_CTRL, 0u);
-    isp_wr32(ISP_HW_MODE_CTRL, 0x80000000u);
+    isp_wr32(st, ISP_HW_MODE_CTRL, 0u);
+    isp_wr32(st, ISP_HW_MODE_CTRL, 0x80000000u);
     delay_ms(10u);
-    isp_wr32(ISP_HW_MODE_CTRL, 0u);
+    isp_wr32(st, ISP_HW_MODE_CTRL, 0u);
 
-    isp_wr32(ISP_PORT1_CTRL, 0xFFFF0000u);
-    isp_wr32(ISP_PORT1_CTRL, 0x0000041Eu);
+    isp_wr32(st, ISP_PORT1_CTRL, 0xFFFF0000u);
+    isp_wr32(st, ISP_PORT1_CTRL, 0x0000041Eu);
 
-    isp_wr32(ISP_USBCMD, 0x00000002u);
-    for (int t = 0; t < 50 && (isp_rd32(ISP_USBCMD) & 2u); t++)
+    isp_wr32(st, ISP_USBCMD, 0x00000002u);
+    for (int t = 0; t < 50 && (isp_rd32(st, ISP_USBCMD) & 2u); t++)
         delay_ms(1u);
-    isp_wr32(ISP_USBCMD, 0x00000001u);
-    isp_wr32(ISP_CONFIGFLAG, 0x00000001u);
-    isp_wr32(ISP_ISO_SKIP, 0xFFFFFFFFu);
-    isp_wr32(ISP_INT_SKIP, 0xFFFFFFFFu);
-    isp_wr32(ISP_ATL_SKIP, 0xFFFFFFFFu);
-    isp_wr32(ISP_INT_LAST, 1u);
-    isp_wr32(ISP_ATL_LAST, 1u);
+    isp_wr32(st, ISP_USBCMD, 0x00000001u);
+    isp_wr32(st, ISP_CONFIGFLAG, 0x00000001u);
+    isp_wr32(st, ISP_ISO_SKIP, 0xFFFFFFFFu);
+    isp_wr32(st, ISP_INT_SKIP, 0xFFFFFFFFu);
+    isp_wr32(st, ISP_ATL_SKIP, 0xFFFFFFFFu);
+    isp_wr32(st, ISP_INT_LAST, 1u);
+    isp_wr32(st, ISP_ATL_LAST, 1u);
 
-    isp_wr32(ISP_PORTSC1, isp_rd32(ISP_PORTSC1) | (1u << 12));
+    isp_wr32(st, ISP_PORTSC1, isp_rd32(st, ISP_PORTSC1) | (1u << 12));
     delay_ms(50u);
 
     usb_uart_puts("USB: ISP1760 ID=");
     usb_uart_hex(st->bus.chip_id, 8u);
     usb_uart_puts(" PORTSC1=");
-    usb_uart_hex(isp_rd32(ISP_PORTSC1), 8u);
+    usb_uart_hex(isp_rd32(st, ISP_PORTSC1), 8u);
     usb_uart_puts("\r\n");
 
     (void)usb_scan_bus(st);

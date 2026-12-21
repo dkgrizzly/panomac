@@ -20,11 +20,10 @@ typedef struct {
     uint8_t   ph_tramp[16]; /* offset 0: ReadPacket(+0)/ReadRest(+2) A4 trampolines */
     uint8_t   vbl_task[14];
     void     *st_ptr;
-    uint32_t  eth_base;
-    uint32_t  sys_base;
-    uint8_t   mac[6];
+    uint8_t   slot;
     uint8_t   general_mode;
     uint8_t   link_up;
+    uint8_t   mac[6];
     uint32_t  rx_ok;
     uint32_t  tx_ok;
     uint32_t  rx_err;

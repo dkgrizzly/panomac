@@ -48,7 +48,7 @@ PANOMAC_M1_VERILOG := \
 	rtl/net/eth_mdio.v \
 	rtl/net/eth_mac.v
 
-.PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
+.PHONY: help check-rom check-licenses check-privacy check-decl-roms test-smoke smoke-g1-bit tg68k-xst-check \
         tg68k-verilog boot-rom slot9-decl slotA-decl \
         test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator \
@@ -79,6 +79,7 @@ help:
 	@echo "  make test-m8-verilator  - Verify Slot A .ENET Decl ROM & MII loopback in Verilator"
 	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
 	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
+	@echo "  make check-decl-roms    - Verify Decl ROMs do not hardcode NuBus slot bases"
 	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
 	@echo "  make tg68k-xst-check    - Verify TG68K.C 68020 synthesis via ISE XST"
 	@echo "  make panomac-m3-xst-check - Verify M3 SoC synthesis + BRAM count via ISE XST"
@@ -105,6 +106,9 @@ check-licenses:
 
 check-privacy:
 	$(PYTHON) tools/check_privacy.py
+
+check-decl-roms:
+	$(PYTHON) tools/check_decl_roms.py
 
 test-smoke: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_smoke.vvp \

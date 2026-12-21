@@ -94,9 +94,25 @@ static inline void eth_wr32(uint32_t base, uint32_t off, uint32_t v)
     *(volatile uint32_t *)(uintptr_t)(base + off) = v;
 }
 
-static inline uint32_t sys_time_us(const enet_state_t *st)
+static inline uint8_t enet_mmu32(void)
 {
-    return *(volatile uint32_t *)(uintptr_t)(st->sys_base + 0x1Cu);
+    return (*(volatile uint8_t *)0x0CB2u) != 0u;
+}
+
+static inline uint32_t enet_slot_base(uint8_t slot)
+{
+    return enet_mmu32() ? (0xF0000000u | ((uint32_t)slot << 24))
+                        : ((uint32_t)slot << 20);
+}
+
+static inline uint32_t enet_sys_base(void)
+{
+    return enet_mmu32() ? 0x50FF0000u : 0x00FF0000u;
+}
+
+static inline uint32_t sys_time_us(void)
+{
+    return *(volatile uint32_t *)(uintptr_t)(enet_sys_base() + 0x1Cu);
 }
 
 static enet_state_t *g_active_from_pb(const uint8_t *dce)
@@ -130,6 +146,7 @@ static void eth_write_frame(enet_state_t *st, const uint8_t *frame, uint16_t len
     if (len > ENET_MAX_FRAME)
         len = ENET_MAX_FRAME;
 
+    uint32_t eth_base = enet_slot_base(st->slot);
     uint32_t words = ((uint32_t)len + 3u) >> 2;
     for (uint32_t i = 0u; i < words; i++) {
         uint32_t b = i << 2;
@@ -137,9 +154,9 @@ static void eth_write_frame(enet_state_t *st, const uint8_t *frame, uint16_t len
                      ((b + 1u < len) ? ((uint32_t)frame[b + 1u] << 8)  : 0u) |
                      ((b + 2u < len) ? ((uint32_t)frame[b + 2u] << 16) : 0u) |
                      ((b + 3u < len) ? ((uint32_t)frame[b + 3u] << 24) : 0u);
-        eth_wr32(st->eth_base, ETH_REG_BUF + (i << 2), w);
+        eth_wr32(eth_base, ETH_REG_BUF + (i << 2), w);
     }
-    eth_wr32(st->eth_base, ETH_REG_TX_PUSH, (uint32_t)len);
+    eth_wr32(eth_base, ETH_REG_TX_PUSH, (uint32_t)len);
     st->tx_ok++;
 }
 
@@ -167,9 +184,10 @@ static int eth_send_wds(enet_state_t *st, const uint8_t *wds)
     for (uint32_t i = 0u; i < 6u; i++)
         st->tx_pkt[6u + i] = st->mac[i];
 
-    uint32_t t0 = sys_time_us(st);
-    while (!(eth_rd32(st->eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY)) {
-        if ((sys_time_us(st) - t0) > 20000u)
+    uint32_t eth_base = enet_slot_base(st->slot);
+    uint32_t t0 = sys_time_us();
+    while (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY)) {
+        if ((sys_time_us() - t0) > 20000u)
             return ERR_CONTROL;
     }
 
@@ -179,27 +197,28 @@ static int eth_send_wds(enet_state_t *st, const uint8_t *wds)
 
 static uint16_t eth_pop_rx(enet_state_t *st)
 {
-    if (!(eth_rd32(st->eth_base, ETH_REG_STATUS) & ETH_STAT_RX_AVAIL))
+    uint32_t eth_base = enet_slot_base(st->slot);
+    if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_RX_AVAIL))
         return 0u;
 
-    uint32_t info = eth_rd32(st->eth_base, ETH_REG_RX_INFO);
+    uint32_t info = eth_rd32(eth_base, ETH_REG_RX_INFO);
     uint16_t flen = (uint16_t)(info & 0x7FFu);
     if (flen < 14u || flen > ENET_MAX_FRAME) {
-        eth_wr32(st->eth_base, ETH_REG_RX_POP, 1u);
+        eth_wr32(eth_base, ETH_REG_RX_POP, 1u);
         st->rx_err++;
         return 0u;
     }
 
     uint32_t words = ((uint32_t)flen + 3u) >> 2;
     for (uint32_t i = 0u; i < words; i++) {
-        uint32_t w = eth_rd32(st->eth_base, ETH_REG_BUF + (i << 2));
+        uint32_t w = eth_rd32(eth_base, ETH_REG_BUF + (i << 2));
         uint32_t b = i << 2;
         st->rx_pkt[b] = (uint8_t)(w & 0xFFu);
         if (b + 1u < flen) st->rx_pkt[b + 1u] = (uint8_t)((w >> 8)  & 0xFFu);
         if (b + 2u < flen) st->rx_pkt[b + 2u] = (uint8_t)((w >> 16) & 0xFFu);
         if (b + 3u < flen) st->rx_pkt[b + 3u] = (uint8_t)((w >> 24) & 0xFFu);
     }
-    eth_wr32(st->eth_base, ETH_REG_RX_POP, 1u);
+    eth_wr32(eth_base, ETH_REG_RX_POP, 1u);
     st->rx_ok++;
     return flen;
 }
@@ -270,9 +289,10 @@ void enet_vbl_poll(enet_state_t *st)
 
 static int run_loopback_selftest(enet_state_t *st)
 {
-    if (!(eth_rd32(st->eth_base, ETH_REG_STATUS) & ETH_STAT_PHY_LINK))
+    uint32_t eth_base = enet_slot_base(st->slot);
+    if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_PHY_LINK))
         return 0;
-    if (!(eth_rd32(st->eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY))
+    if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY))
         return 0;
 
     for (uint32_t i = 0u; i < 6u; i++) {
@@ -290,8 +310,8 @@ static int run_loopback_selftest(enet_state_t *st)
 
     eth_write_frame(st, st->tx_pkt, 60u);
 
-    uint32_t t0 = sys_time_us(st);
-    while ((sys_time_us(st) - t0) < 500u) {
+    uint32_t t0 = sys_time_us();
+    while ((sys_time_us() - t0) < 500u) {
         uint16_t flen = eth_pop_rx(st);
         if (flen >= 60u &&
             st->rx_pkt[12] == 0x90u && st->rx_pkt[13] == 0x00u &&
@@ -310,17 +330,15 @@ int16_t enet_driver_open(uint8_t *pb, uint8_t *dce, void *vbl_fn,
                    __builtin_offsetof(enet_state_t, vbl_task) + 14u,
                    "vbl_trampoline st_ptr offset mismatch");
     (void)pb;
+    uint8_t slot = *(const uint8_t *)(dce + 40u); /* AuxDCE.dCtlSlot */
+    if (slot < 0x09u || slot > 0x0Eu)
+        return ERR_OPEN;
+
     enet_state_t *st = 0;
     if (!mac_new_ptr_clear((uint32_t)sizeof(enet_state_t), &st))
         return ERR_OPEN;
 
-    if (*(volatile uint8_t *)0x0CB2u != 0u) {
-        st->eth_base = 0xFA000000u;
-        st->sys_base = 0x50FF0000u;
-    } else {
-        st->eth_base = 0x00A00000u;
-        st->sys_base = 0x00FF0000u;
-    }
+    st->slot = slot;
 
     /* Populate A4+0 (bra.s +4 -> JMP read_pkt_fn) and A4+2 (bra.s +8 -> JMP read_rest_fn) */
     *(uint16_t *)(st->ph_tramp + 0u)  = 0x6002u;
@@ -339,14 +357,15 @@ int16_t enet_driver_open(uint8_t *pb, uint8_t *dce, void *vbl_fn,
 
     *(enet_state_t **)(dce + 16u) = st;
 
-    eth_wr32(st->eth_base, ETH_REG_CTRL, ETH_CTRL_SOFT_RST);
-    uint32_t t0 = sys_time_us(st);
-    while ((sys_time_us(st) - t0) < 5u) {
+    uint32_t eth_base = enet_slot_base(st->slot);
+    eth_wr32(eth_base, ETH_REG_CTRL, ETH_CTRL_SOFT_RST);
+    uint32_t t0 = sys_time_us();
+    while ((sys_time_us() - t0) < 5u) {
     }
-    eth_wr32(st->eth_base, ETH_REG_CTRL, ETH_CTRL_RX_EN | ETH_CTRL_TX_EN);
+    eth_wr32(eth_base, ETH_REG_CTRL, ETH_CTRL_RX_EN | ETH_CTRL_TX_EN);
 
     int lb_ok = run_loopback_selftest(st);
-    *(volatile uint32_t *)(uintptr_t)(st->sys_base + 0x0Cu) = lb_ok ? 0x504D4152u : 0x504D414Fu;
+    *(volatile uint32_t *)(uintptr_t)(enet_sys_base() + 0x0Cu) = lb_ok ? 0x504D4152u : 0x504D414Fu;
 
     *(uint16_t *)(st->vbl_task + 4u)  = 1u; /* qType = vType */
     *(void **)(st->vbl_task + 6u)     = vbl_fn;
@@ -493,7 +512,7 @@ int16_t enet_driver_close(uint8_t *pb, uint8_t *dce)
     enet_state_t *st = g_active_from_pb(dce);
     if (st) {
         mac_vremove(st->vbl_task);
-        eth_wr32(st->eth_base, ETH_REG_CTRL, 0u);
+        eth_wr32(enet_slot_base(st->slot), ETH_REG_CTRL, 0u);
     }
     return ERR_NO_ERR;
 }

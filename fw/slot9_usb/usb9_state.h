@@ -216,6 +216,7 @@ typedef struct __attribute__((packed)) {
 
 typedef struct usb9_state {
     uint32_t         magic;
+    uint8_t          slot;
     uint8_t          open_ok;
     uint8_t          usb_ready;
     volatile uint8_t in_poll;
@@ -248,9 +249,10 @@ static inline uint8_t usb9_mmu32(void)
     return (*(volatile uint8_t *)0x0CB2U) != 0U;
 }
 
-static inline uint32_t usb9_usb_base(void)
+static inline uint32_t usb9_slot_base(uint8_t slot)
 {
-    return usb9_mmu32() ? 0xF9000000U : 0x00900000U;
+    return usb9_mmu32() ? (0xF0000000U | ((uint32_t)slot << 24))
+                        : ((uint32_t)slot << 20);
 }
 
 static inline uint32_t usb9_sys_base(void)

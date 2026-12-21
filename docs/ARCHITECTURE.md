@@ -107,6 +107,10 @@ PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `25
 - **Hardware:** Reused `eth_mac.v` (`10/100` MII + MDIO, `4 RX / 1 TX` `dp_bram_8x32` BRAM slots, `5 RAMB16`, `eth_refclk` `25 MHz` via `ODDR2`) mapped at NuBus Slot `$A` (`$FA00_0000`, 24-bit `$00A0_0000`) with RX interrupts routed to `mac_rbv` slot IRQ bit `1` and a `$FAFF_0000` Decl ROM shadow.
 - **68k `.ENET` Driver (`fw/slotA_enet/`):** PIC zero-`.data`/`.bss` driver supporting `EGetInfo` (`csCode 242`), `EWrite` WDS (`244`), `ERead` (`243`), `EAttachPH`/`EDetachPH` (`245`/`246` with `ReadPacket`/`ReadRest` `A4` trampolines and 60 Hz VBL dispatch), `EAddMulti`/`EDelMulti` (`247`/`248`), `ERdCancel` (`249`), `ESetGeneral` (`250`), and boot-time MII loopback self-test (`'PMAR'`).
 
+### Slot-Independence & Physical NuBus / PDS Portability Rule
+- Neither Decl ROM hard-codes its own NuBus slot MMIO address (`$Fs00_0000` / `$00s0_0000`): `PrimaryInit` derives it from `SEBlock.seSlot` (`0(%a0)`), `sRsrcBootRec` reads `seSlot`, and `.DRVR` `Open` reads `AuxDCE.dCtlSlot` (`40(%a1)`) and computes the 24-bit (`slot << 20`) or 32-bit (`0xF0000000 | (slot << 24)`) slot base dynamically per `MMU32Bit` (`0x0CB2`).
+- `make check-decl-roms` (`tools/check_decl_roms.py`) enforces that no Decl ROM firmware file under `fw/slot*` re-introduces hard-coded NuBus slot base addresses, keeping the drivers portable across any NuBus slot (`$9`–`$E`) or future physical NuBus / pseudo-slot PDS hardware.
+
 ---
 
 ## 7. Motherboard I/O, Power Management & Pano Button
