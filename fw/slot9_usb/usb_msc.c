@@ -92,9 +92,45 @@ int usb_msc_parse_apm_entry(const uint8_t blk[512], uint32_t *out_start,
         *out_count = rd32be(blk + 12u);
 
     /* Offset +48: 32-byte null-terminated pmParType string */
-    if (str_eq(blk + 48u, "Apple_HFS", 9u))
+    if (str_eq(blk + 48u, "Apple_HFS", 9u) && blk[48u + 9u] == 0u)
         return 1;
     return 0;
+}
+
+uint8_t usb_msc_collect_apm_parts(usb_apm_read_fn read_blk, void *ctx,
+                                  uint8_t sec_buf[512], uint32_t disk_blocks,
+                                  usb_apm_part_t *out_parts, uint8_t max_parts)
+{
+    if (!read_blk || !sec_buf || !out_parts || max_parts == 0u || disk_blocks <= 2u)
+        return 0u;
+
+    if (read_blk(ctx, 1u, sec_buf) < 0)
+        return 0u;
+
+    uint32_t pstart = 0u, pcnt = 0u, me = 0u;
+    int apm = usb_msc_parse_apm_entry(sec_buf, &pstart, &pcnt, &me);
+    if (apm < 0)
+        return 0u;
+
+    uint32_t limit = (me == 0u) ? 1u : ((me > 64u) ? 64u : me);
+    uint8_t  found = 0u;
+
+    for (uint32_t lba = 1u; lba <= limit && found < max_parts; lba++) {
+        if (lba > 1u) {
+            if (read_blk(ctx, lba, sec_buf) < 0)
+                break;
+            apm = usb_msc_parse_apm_entry(sec_buf, &pstart, &pcnt, &me);
+            if (apm < 0)
+                break;
+        }
+        if (apm == 1 && pcnt > 0u &&
+            pstart < disk_blocks && pcnt <= (disk_blocks - pstart)) {
+            out_parts[found].start_lba   = pstart;
+            out_parts[found].block_count = pcnt;
+            found++;
+        }
+    }
+    return found;
 }
 
 /* Macintosh SCSI Transfer Instruction Block (TIB) interpreter:
@@ -439,40 +475,80 @@ static int ufi_query_capacity(usb9_state_t *st, usb_msc_drive_t *drv,
     return 0;
 }
 
+typedef struct {
+    usb9_state_t    *st;
+    usb_msc_drive_t *drv;
+} usb_apm_scan_ctx_t;
+
+static int apm_read_block(void *ctx_ptr, uint32_t lba, uint8_t buf[512])
+{
+    usb_apm_scan_ctx_t *ctx = (usb_apm_scan_ctx_t *)ctx_ptr;
+    uint8_t cdb_r[10] = {
+        0x28u, 0u,
+        (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
+        (uint8_t)(lba >> 8),  (uint8_t)(lba & 0xFFu),
+        0u, 0u, 1u, 0u
+    };
+    return usb_msc_scsi_cmd(ctx->st, ctx->drv, cdb_r, 10u, buf, 512u, 1u);
+}
+
+uint8_t usb_msc_scan_apm(usb9_state_t *st, usb_msc_drive_t *drv,
+                         usb_apm_part_t *out_parts, uint8_t max_parts)
+{
+    if (!st || !drv || drv->is_ufi || drv->is_romdisk || drv->block_count <= 16u)
+        return 0u;
+
+    usb_apm_scan_ctx_t ctx;
+    ctx.st  = st;
+    ctx.drv = drv;
+    return usb_msc_collect_apm_parts(apm_read_block, &ctx, st->sec_buf,
+                                     drv->block_count, out_parts, max_parts);
+}
+
 void usb_msc_refresh_apm(usb9_state_t *st, usb_msc_drive_t *drv)
 {
     if (!st || !drv || drv->is_ufi || drv->is_romdisk || drv->block_count <= 16u)
         return;
 
-    drv->part_lba    = 0u;
-    drv->part_blocks = drv->block_count;
-
-    uint32_t map_entries = 16u;
-    for (uint32_t lba = 1u; lba <= map_entries && lba <= 32u; lba++) {
-        uint8_t cdb_r[10] = {
-            0x28u, 0u, 0u, 0u, 0u, (uint8_t)lba, 0u, 0u, 1u, 0u
-        };
-        if (usb_msc_scsi_cmd(st, drv, cdb_r, 10u, st->sec_buf, 512u, 1u) < 0)
-            break;
-        uint32_t pstart = 0u, pcnt = 0u, me = 0u;
-        int apm = usb_msc_parse_apm_entry(st->sec_buf, &pstart, &pcnt, &me);
-        if (apm < 0)
-            break;
-        if (me > 0u && me < map_entries)
-            map_entries = me;
-        if (apm == 1 && pcnt > 0u && pstart + pcnt <= drv->block_count) {
-            drv->part_lba    = pstart;
-            drv->part_blocks = pcnt;
-            break;
-        }
+    usb_apm_part_t parts[USB9_MAX_APM_PARTS];
+    uint8_t n = usb_msc_scan_apm(st, drv, parts, USB9_MAX_APM_PARTS);
+    if (n > 0u) {
+        drv->part_lba    = parts[0].start_lba;
+        drv->part_blocks = parts[0].block_count;
+    } else {
+        drv->part_lba    = 0u;
+        drv->part_blocks = drv->block_count;
     }
-
     drv->dqe.dQDrvSz  = (uint16_t)(drv->part_blocks & 0xFFFFu);
     drv->dqe.dQDrvSz2 = (uint16_t)(drv->part_blocks >> 16);
+
+    for (uint8_t j = 0u; j < st->drive_count && j < USB9_MAX_DRIVES; j++) {
+        usb_msc_drive_t *child = &st->drives[j];
+        if (!child->active || child->is_romdisk || child->is_ufi ||
+            child->dev_idx != drv->dev_idx || child == drv)
+            continue;
+        if (child->part_index < n) {
+            child->part_lba        = parts[child->part_index].start_lba;
+            child->part_blocks     = parts[child->part_index].block_count;
+            child->media_present   = 1u;
+            child->dqe.disk_in_plc = 0x08u;
+        } else {
+            child->part_lba        = 0u;
+            child->part_blocks     = 0u;
+            child->media_present   = 0u;
+            child->dqe.disk_in_plc = 0x00u;
+        }
+        child->dqe.dQDrvSz  = (uint16_t)(child->part_blocks & 0xFFFFu);
+        child->dqe.dQDrvSz2 = (uint16_t)(child->part_blocks >> 16);
+    }
 }
 
-int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
+int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx,
+                       usb_apm_part_t *out_parts, uint8_t max_parts,
+                       uint8_t *out_part_count)
 {
+    if (out_part_count)
+        *out_part_count = 0u;
     if (!st || !drv || dev_idx >= USB_MAX_DEVS)
         return -1;
     usb_device_t *dev = &st->bus.devs[dev_idx];
@@ -531,7 +607,22 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
     drv->active      = 1u;
     drv->part_lba    = 0u;
     drv->part_blocks = drv->block_count;
-    usb_msc_refresh_apm(st, drv);
+
+    usb_apm_part_t parts[USB9_MAX_APM_PARTS];
+    uint8_t n = usb_msc_scan_apm(st, drv, parts, USB9_MAX_APM_PARTS);
+    if (n > 0u) {
+        drv->part_lba    = parts[0].start_lba;
+        drv->part_blocks = parts[0].block_count;
+    }
+    if (out_parts && max_parts > 0u) {
+        uint8_t copy_n = (n < max_parts) ? n : max_parts;
+        for (uint8_t i = 0u; i < copy_n; i++)
+            out_parts[i] = parts[i];
+        if (out_part_count)
+            *out_part_count = copy_n;
+    } else if (out_part_count) {
+        *out_part_count = n;
+    }
 
     uint8_t  has_mdb = 0u;
     uint16_t mdb_sig = 0xFFFFu;

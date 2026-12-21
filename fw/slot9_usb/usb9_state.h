@@ -13,7 +13,7 @@
 #define USB_MAX_DEVS      8u
 #define USB_MAX_HID_EPS   6u
 #define USB9_MAX_HID_CTXS 7u
-#define USB9_MAX_DRIVES   4u
+#define USB9_MAX_DRIVES   16u
 
 #define HID_MAX_REPORTS     12u
 #define HID_MAX_BUTTONS     8u
@@ -179,6 +179,7 @@ typedef struct {
     uint8_t       ejected;
     uint8_t       dbg_io_logs;
     uint8_t       scsi_id;
+    uint8_t       part_index;
     int16_t       drv_num;
     uint32_t      tag;
     uint32_t      block_count;
@@ -229,7 +230,8 @@ typedef struct usb9_state {
     uint8_t          held_ascii;
     uint8_t          held_valid;
     uint32_t         next_repeat_tick;
-    uint8_t          boot_mount_done;
+    uint8_t          boot_mount_idx;
+    uint8_t          boot_mount_div;
     uint8_t          pwr_btn_pending;
     uint32_t         orig_gne;
     uint16_t         gne_stub[6];

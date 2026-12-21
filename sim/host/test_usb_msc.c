@@ -26,6 +26,30 @@ static void wr32be(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v & 0xFFu);
 }
 
+typedef struct {
+    uint8_t blocks[10][512];
+} mock_apm_disk_t;
+
+static void make_apm_entry(uint8_t blk[512], uint32_t map_entries,
+                           uint32_t start, uint32_t count, const char *type)
+{
+    memset(blk, 0, 512u);
+    wr16be(blk + 0u, 0x504Du); /* 'PM' */
+    wr32be(blk + 4u, map_entries);
+    wr32be(blk + 8u, start);
+    wr32be(blk + 12u, count);
+    strcpy((char *)(blk + 48u), type);
+}
+
+static int mock_apm_read(void *ctx, uint32_t lba, uint8_t buf[512])
+{
+    const mock_apm_disk_t *d = (const mock_apm_disk_t *)ctx;
+    if (!d || lba >= 10u)
+        return -1;
+    memcpy(buf, d->blocks[lba], 512u);
+    return 0;
+}
+
 int main(void)
 {
     /* 1. BOT CBW / CSW tests */
@@ -154,6 +178,38 @@ int main(void)
     munmap(big_arena, 8192u);
     munmap(arena, 4096u);
 
-    printf("PASS: test_usb_msc (BOT CBW/CSW, APM PM, SCSI TIB + streaming)\n");
+    /* 6. Multi-partition APM collection on a simulated 16 GB (31,250,000 blk) disk */
+    mock_apm_disk_t apm_disk;
+    memset(&apm_disk, 0, sizeof(apm_disk));
+    make_apm_entry(apm_disk.blocks[1], 7u, 1u, 63u, "Apple_partition_map");
+    make_apm_entry(apm_disk.blocks[2], 7u, 64u, 54u, "Apple_Driver43");
+    make_apm_entry(apm_disk.blocks[3], 7u, 128u, 4000000u, "Apple_HFS");
+    make_apm_entry(apm_disk.blocks[4], 7u, 4000128u, 4000000u, "Apple_HFS");
+    make_apm_entry(apm_disk.blocks[5], 7u, 8000128u, 1000000u, "Apple_HFSX"); /* not HFS */
+    make_apm_entry(apm_disk.blocks[6], 7u, 17000000u, 4000000u, "Apple_HFS"); /* >8 GiB LBA */
+    make_apm_entry(apm_disk.blocks[7], 7u, 30000000u, 2000000u, "Apple_HFS"); /* OOB skipped */
+
+    uint8_t sec_scratch[512];
+    usb_apm_part_t parts[USB9_MAX_APM_PARTS];
+    uint8_t found = usb_msc_collect_apm_parts(mock_apm_read, &apm_disk, sec_scratch,
+                                              31250000u, parts, USB9_MAX_APM_PARTS);
+    assert(found == 3u);
+    assert(parts[0].start_lba == 128u && parts[0].block_count == 4000000u);
+    assert(parts[1].start_lba == 4000128u && parts[1].block_count == 4000000u);
+    assert(parts[2].start_lba == 17000000u && parts[2].block_count == 4000000u);
+
+    /* max_parts limit respected */
+    found = usb_msc_collect_apm_parts(mock_apm_read, &apm_disk, sec_scratch,
+                                      31250000u, parts, 2u);
+    assert(found == 2u);
+    assert(parts[0].start_lba == 128u && parts[1].start_lba == 4000128u);
+
+    /* Missing APM signature returns 0 */
+    apm_disk.blocks[1][0] = 0u;
+    found = usb_msc_collect_apm_parts(mock_apm_read, &apm_disk, sec_scratch,
+                                      31250000u, parts, USB9_MAX_APM_PARTS);
+    assert(found == 0u);
+
+    printf("PASS: test_usb_msc (BOT CBW/CSW, APM PM multi-part, SCSI TIB + streaming)\n");
     return 0;
 }

@@ -204,7 +204,7 @@ static int scsi_exec_rw(usb9_state_t *st, usb_msc_drive_t *drv,
     } else {
         st->in_poll = 1u;
         rc = usb_msc_rw_blocks(st, drv, lba, cnt, buf, is_wr ? 0u : 1u);
-        if (rc == 0 && is_wr && lba <= 32u)
+        if (rc == 0 && is_wr && lba <= 64u)
             usb_msc_refresh_apm(st, drv);
         st->in_poll = 0u;
         if (rc < 0 && rc > -100)
@@ -337,7 +337,7 @@ static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
             }
         }
     }
-    if (rc == 0 && is_wr && !drv->is_romdisk && lba <= 32u)
+    if (rc == 0 && is_wr && !drv->is_romdisk && lba <= 64u)
         usb_msc_refresh_apm(st, drv);
     st->in_poll = 0u;
     if (rc < 0 && rc > -100)
