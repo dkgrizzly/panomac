@@ -365,6 +365,17 @@ module tb_mac_rbv_video;
             $fatal(1);
         end
 
+        // DPMS Off verification when vid_en=0
+        vid_en = 1'b0;
+        repeat (10) @(posedge pix_clk);
+        #1;
+        if (vga_hsync !== 1'b0 || vga_vsync !== 1'b0 || vga_blank_n !== 1'b0 ||
+            vga_r !== 8'd0 || vga_g !== 8'd0 || vga_b !== 8'd0) begin
+            $display("FAIL dpms off h=%b v=%b bn=%b rgb=%h%h%h",
+                     vga_hsync, vga_vsync, vga_blank_n, vga_r, vga_g, vga_b);
+            $fatal(1);
+        end
+
         $display("PASS: tb_mac_rbv_video (640x480 & 512x384@1024x768 1/4/8bpp, odd_dma=%0d, bursts=%0d)",
                  odd_dma_violations, dma_count);
         $finish;

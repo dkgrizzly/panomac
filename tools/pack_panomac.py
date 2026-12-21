@@ -20,6 +20,7 @@ DECL_OFFSET = 0x11C000
 PTCF_OFFSET = 0x12A000
 BASE_IMAGE_SIZE = 0x130000
 ROMDISK_OFFSET = 0x130000
+CONFIG_OFFSET = 0x3F0000
 FLASH_4MB_SIZE = 4 * 1024 * 1024
 
 MAX_BIT_SIZE = ROM_OFFSET
@@ -111,10 +112,12 @@ def main() -> int:
         rd_comp = lz4_compress_block(rd_raw)
         rd_hdr = struct.pack(">IIII", PMRD_MAGIC, len(rd_raw), len(rd_comp), word_sum_be(rd_raw))
         rd_total = len(rd_hdr) + len(rd_comp)
-        if ROMDISK_OFFSET + rd_total > FLASH_4MB_SIZE:
-            print(f"ERROR: compressed ROM disk {rd_total} B exceeds 3 MB flash tail", file=sys.stderr)
+        if ROMDISK_OFFSET + rd_total > CONFIG_OFFSET:
+            print(f"ERROR: compressed ROM disk {rd_total} B overlaps 0x{CONFIG_OFFSET:06X} config sector", file=sys.stderr)
             return 1
         out_len = FLASH_4MB_SIZE if args.pad_4mb else ((ROMDISK_OFFSET + rd_total + 0xFFFF) & ~0xFFFF)
+        if not args.pad_4mb and out_len > CONFIG_OFFSET:
+            out_len = CONFIG_OFFSET
         image.extend(b"\xFF" * (out_len - len(image)))
         image[ROMDISK_OFFSET : ROMDISK_OFFSET + len(rd_hdr)] = rd_hdr
         image[ROMDISK_OFFSET + len(rd_hdr) : ROMDISK_OFFSET + rd_total] = rd_comp

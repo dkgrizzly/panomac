@@ -10,6 +10,26 @@
 #define PM9O_MAGIC         0x504D394Fu /* 'PM9O' */
 #define ISP_SCRATCH_OFF    0x0308u
 #define SYS_SCRATCH_OFF    0x000Cu
+#define PTCF_MAGIC         0x50544346u /* 'PTCF' */
+#define PMCF_MAGIC         0x504D4346u /* 'PMCF' */
+#define FLASH_CFG_OFF_4MB  0x003F0000u
+
+#define PANOMAC_CS_GET_CFG   0x5001u
+#define PANOMAC_CS_SET_SENSE 0x5002u
+#define PANOMAC_CS_SAVE_PRAM 0x5003u
+
+#define SD_POWER_OFF       1u
+#define SD_RESTART         2u
+
+#define SYS_PRAM_ADDR      (*(volatile uint32_t *)(usb9_sys_base() + 0x0010u))
+#define SYS_PRAM_DATA      (*(volatile uint32_t *)(usb9_sys_base() + 0x0014u))
+#define SYS_VIDEO_REG      (*(volatile uint32_t *)(usb9_sys_base() + 0x0018u))
+#define SYS_TIME_US_REG    (*(volatile uint32_t *)(usb9_sys_base() + 0x001Cu))
+#define SYS_PWR            (*(volatile uint32_t *)(usb9_sys_base() + 0x0028u))
+#define SPI_CTRL_REG       (*(volatile uint32_t *)(usb9_sys_base() + 0x2000u))
+#define SPI_STAT_REG       (*(volatile uint32_t *)(usb9_sys_base() + 0x2004u))
+#define SPI_XFER8_REG      (*(volatile uint32_t *)(usb9_sys_base() + 0x2008u))
+#define SPI_XFER32_REG     (*(volatile uint32_t *)(usb9_sys_base() + 0x200Cu))
 
 #define MAC_SYS_EVT_BUF    (*(volatile uint32_t *)0x0146u)
 #define MAC_TICKS          (*(volatile uint32_t *)0x016Au)
@@ -36,6 +56,7 @@
 #define MAC_CRSR_NEW       (*(volatile uint8_t  *)0x08CEu)
 #define MAC_CRSR_COUPLE    (*(volatile uint8_t  *)0x08CFu)
 #define MAC_JCRSR_TASK     (*(volatile uint32_t *)0x08EEu)
+#define MAC_JGNE_FILTER    (*(volatile uint32_t *)0x029Au)
 
 #define EVT_MOUSE_DOWN     1u
 #define EVT_MOUSE_UP       2u
@@ -165,6 +186,191 @@ static inline void mac_add_drive(void *drvr_qel_ptr, int16_t drv_num, int16_t re
         :
         : "d1", "d2", "a1", "cc", "memory"
     );
+}
+
+static uint16_t mac_get_sys_version(void)
+{
+    uint8_t rec[16];
+    for (uint32_t i = 0u; i < 16u; i++)
+        rec[i] = 0u;
+    register uint32_t d0 __asm__("d0") = 1u;
+    register uint32_t a0 __asm__("a0") = (uint32_t)(uintptr_t)rec;
+    __asm__ volatile (
+        ".short 0xA090\n\t" /* _SysEnvirons */
+        : "+d"(d0), "+a"(a0)
+        :
+        : "d1", "d2", "a1", "cc", "memory"
+    );
+    if ((int16_t)d0 != 0)
+        return 0x0600u;
+    return *(uint16_t *)(rec + 4u);
+}
+
+static inline void mac_shutdown(uint16_t selector)
+{
+    register uint16_t sel __asm__("d0") = selector;
+    __asm__ volatile (
+        "move.w %0, -(%%sp)\n\t"
+        ".short 0xA895\n\t" /* _ShutDown */
+        :
+        : "r"(sel)
+        : "d1", "d2", "a0", "a1", "cc", "memory"
+    );
+}
+
+static void spi_wait_idle(void)
+{
+    while ((SPI_STAT_REG & 1u) != 0u) {
+    }
+}
+
+static uint8_t spi_xfer8(uint8_t v)
+{
+    spi_wait_idle();
+    SPI_XFER8_REG = (uint32_t)v;
+    spi_wait_idle();
+    return (uint8_t)(SPI_XFER8_REG & 0xFFu);
+}
+
+static uint32_t spi_xfer32(uint32_t v)
+{
+    spi_wait_idle();
+    SPI_XFER32_REG = v;
+    spi_wait_idle();
+    return SPI_XFER32_REG;
+}
+
+static uint8_t spi_read_jedec_4mb(void)
+{
+    SPI_CTRL_REG = 0x0101u; /* CS asserted, clk_div=1 */
+    spi_xfer8(0x9Fu);
+    uint8_t mfr = spi_xfer8(0x00u);
+    (void)spi_xfer8(0x00u);
+    uint8_t cap = spi_xfer8(0x00u);
+    SPI_CTRL_REG = 0x0100u;
+    return (mfr != 0x00u && mfr != 0xFFu && cap >= 0x16u && cap != 0xFFu) ? 1u : 0u;
+}
+
+static uint32_t spi_cfg_checksum(const uint32_t *w)
+{
+    uint32_t sum = w[0] + w[1] + w[2];
+    if ((w[2] & 1u) != 0u) {
+        for (uint32_t i = 4u; i < 68u; i++)
+            sum += w[i];
+    }
+    return sum;
+}
+
+static void spi_read_words(uint32_t flash_off, uint32_t *dst, uint32_t nwords)
+{
+    SPI_CTRL_REG = 0x0101u;
+    (void)spi_xfer32((0x03u << 24) | (flash_off & 0x00FFFFFFu));
+    for (uint32_t i = 0u; i < nwords; i++)
+        dst[i] = spi_xfer32(0xFFFFFFFFu);
+    SPI_CTRL_REG = 0x0100u;
+}
+
+static int spi_wait_wip(uint32_t timeout_us)
+{
+    uint32_t t0 = SYS_TIME_US_REG;
+    for (;;) {
+        SPI_CTRL_REG = 0x0101u;
+        spi_xfer8(0x05u);
+        uint8_t sr = spi_xfer8(0x00u);
+        SPI_CTRL_REG = 0x0100u;
+        if ((sr & 1u) == 0u)
+            return 0;
+        if ((SYS_TIME_US_REG - t0) >= timeout_us)
+            return -1;
+    }
+}
+
+static void spi_cfg_read(usb9_state_t *st, uint8_t *saved_sense, uint8_t *has_cfg)
+{
+    uint32_t buf[68];
+    uint8_t active = (uint8_t)(SYS_VIDEO_REG & 7u);
+    st->in_poll = 1u;
+    uint8_t flash_ok = spi_read_jedec_4mb();
+    if (flash_ok)
+        spi_read_words(FLASH_CFG_OFF_4MB, buf, 68u);
+    st->in_poll = 0u;
+
+    if (flash_ok && buf[0] == PTCF_MAGIC && (buf[1] == 2u || buf[1] == 6u) &&
+        buf[3] == spi_cfg_checksum(buf)) {
+        *saved_sense = (uint8_t)buf[1];
+        *has_cfg     = 1u;
+    } else {
+        *saved_sense = (active == 2u) ? 2u : 6u;
+        *has_cfg     = 0u;
+    }
+}
+
+static int spi_cfg_write(usb9_state_t *st, uint8_t sense)
+{
+    uint32_t buf[68];
+    uint8_t *pram = (uint8_t *)(&buf[4]);
+
+    st->in_poll = 1u;
+    if (!spi_read_jedec_4mb()) {
+        st->in_poll = 0u;
+        return -20;
+    }
+
+    for (uint32_t i = 0u; i < 256u; i++) {
+        SYS_PRAM_ADDR = i;
+        pram[i] = (uint8_t)(SYS_PRAM_DATA & 0xFFu);
+    }
+
+    buf[0] = PTCF_MAGIC;
+    buf[1] = (uint32_t)sense;
+    buf[2] = 1u;
+    buf[3] = spi_cfg_checksum(buf);
+
+    /* WREN + 64 KB sector erase at 0x3F0000 */
+    SPI_CTRL_REG = 0x0101u;
+    spi_xfer8(0x06u);
+    SPI_CTRL_REG = 0x0100u;
+
+    SPI_CTRL_REG = 0x0101u;
+    (void)spi_xfer32((0xD8u << 24) | FLASH_CFG_OFF_4MB);
+    SPI_CTRL_REG = 0x0100u;
+    if (spi_wait_wip(3000000u) != 0) {
+        st->in_poll = 0u;
+        return -20;
+    }
+
+    /* Program page 0 (64 words = 256 B) and page 1 (4 words = 16 B) */
+    for (uint32_t off = 0u; off < 68u; off += 64u) {
+        uint32_t chunk = (68u - off > 64u) ? 64u : (68u - off);
+        SPI_CTRL_REG = 0x0101u;
+        spi_xfer8(0x06u);
+        SPI_CTRL_REG = 0x0100u;
+
+        SPI_CTRL_REG = 0x0101u;
+        (void)spi_xfer32((0x02u << 24) | (FLASH_CFG_OFF_4MB + (off << 2)));
+        for (uint32_t w = 0u; w < chunk; w++)
+            (void)spi_xfer32(buf[off + w]);
+        SPI_CTRL_REG = 0x0100u;
+        if (spi_wait_wip(50000u) != 0) {
+            st->in_poll = 0u;
+            return -20;
+        }
+    }
+
+    /* Readback verify */
+    int mismatch = 0;
+    SPI_CTRL_REG = 0x0101u;
+    (void)spi_xfer32((0x03u << 24) | FLASH_CFG_OFF_4MB);
+    for (uint32_t i = 0u; i < 68u; i++) {
+        if (spi_xfer32(0xFFFFFFFFu) != buf[i])
+            mismatch = 1;
+    }
+    SPI_CTRL_REG = 0x0100u;
+
+    if (!mismatch)
+        SYS_PRAM_ADDR = (1u << 16); /* clear pram_dirty */
+    st->in_poll = 0u;
+    return mismatch ? -20 : 0;
 }
 
 static void get_screen_bounds(int16_t *min_x, int16_t *min_y, int16_t *max_x, int16_t *max_y)
@@ -577,7 +783,7 @@ static void handle_key_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
     }
 }
 
-int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
+int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_fn)
 {
     uint8_t *dce = (uint8_t *)dce_ptr;
     void **h = *(void ***)((uint8_t *)dce + 20u);
@@ -642,6 +848,19 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
     attach_storage_drives(st);
     usb9_scsi_install(st, clean_mac_ptr(scsi_fn));
 
+    if (gne_fn && st->gne_stub[0] == 0u) {
+        uint32_t fn = (uint32_t)(uintptr_t)clean_mac_ptr(gne_fn);
+        uint32_t st_a = (uint32_t)(uintptr_t)st;
+        st->orig_gne = MAC_JGNE_FILTER;
+        st->gne_stub[0] = 0x2F3Cu;
+        st->gne_stub[1] = (uint16_t)(st_a >> 16);
+        st->gne_stub[2] = (uint16_t)(st_a & 0xFFFFu);
+        st->gne_stub[3] = 0x4EF9u;
+        st->gne_stub[4] = (uint16_t)(fn >> 16);
+        st->gne_stub[5] = (uint16_t)(fn & 0xFFFFu);
+        MAC_JGNE_FILTER = (uint32_t)(uintptr_t)&st->gne_stub[0];
+    }
+
     if (usb_hw_ok) {
         *hc_scratch = PM9O_MAGIC;
         if (*hc_scratch != PM9O_MAGIC && rd_blocks == 0u) {
@@ -664,6 +883,24 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
     }
 
     return 0;
+}
+
+uint32_t usb9_gne_poll(usb9_state_t *st)
+{
+    if (!st || st->magic != USB9_STATE_MAGIC)
+        return 0u;
+
+    if (st->pwr_btn_pending) {
+        st->pwr_btn_pending = 0u;
+        uint16_t sys_ver = mac_get_sys_version();
+        if (sys_ver >= 0x0750u) {
+            SYS_PWR = (1u << 2); /* Trigger ADB Power-Key (0x7F 0x7F) */
+        } else {
+            usb_uart_puts("USB: PanoBtn -> ShutDown\r\n");
+            mac_shutdown(SD_POWER_OFF);
+        }
+    }
+    return st->orig_gne;
 }
 
 void usb9_vbl_poll(usb9_state_t *st)
@@ -700,6 +937,11 @@ void usb9_vbl_poll(usb9_state_t *st)
         }
 
         mac_call_jcrsr_task();
+
+        if ((SYS_PWR & 1u) != 0u) {
+            SYS_PWR = 1u;
+            st->pwr_btn_pending = 1u;
+        }
 
         if (!st->boot_mount_done && st->poll_count >= 120u &&
             MAC_SYS_EVT_BUF != 0u && MAC_CRSR_PIN_RIGHT > MAC_CRSR_PIN_LEFT + 64) {
@@ -874,6 +1116,33 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
     uint8_t *pb   = (uint8_t *)pb_ptr;
     int16_t  vref = *(int16_t *)(pb + 22u);
     uint16_t cs   = *(uint16_t *)(pb + 26u);
+
+    if (cs == 65u) /* AccRun */
+        return 0;
+
+    if (cs == PANOMAC_CS_SET_SENSE) {
+        uint8_t new_sense = pb[28];
+        uint8_t active = (uint8_t)(SYS_VIDEO_REG & 7u);
+        if (new_sense != 2u && new_sense != 6u)
+            return -50;
+        if (spi_cfg_write(st, new_sense) != 0)
+            return -20;
+        if (new_sense != active) {
+            SYS_PWR = (1u << 1); /* cold reset on next Restart */
+            pb[29] = 1u;
+        } else {
+            pb[29] = 0u;
+        }
+        return 0;
+    }
+
+    if (cs == PANOMAC_CS_SAVE_PRAM) {
+        uint8_t saved_sense = 6u;
+        uint8_t has_cfg = 0u;
+        spi_cfg_read(st, &saved_sense, &has_cfg);
+        return (spi_cfg_write(st, saved_sense) == 0) ? 0 : -20;
+    }
+
     usb_msc_drive_t *drv = find_drive_by_vref(st, vref);
 
     switch (cs) {
@@ -881,7 +1150,6 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
     case 5u:  /* Verify */
     case 6u:  /* Format */
     case 8u:  /* SetTagBuffer */
-    case 65u: /* AccRun */
         return 0;
     case 7u:  /* Eject */
         if (drv && drv->is_ufi) {
@@ -911,6 +1179,26 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
     uint8_t *pb   = (uint8_t *)pb_ptr;
     int16_t  vref = *(int16_t *)(pb + 22u);
     uint16_t cs   = *(uint16_t *)(pb + 26u);
+
+    if (cs == PANOMAC_CS_GET_CFG) {
+        uint8_t saved_sense = 6u;
+        uint8_t has_cfg = 0u;
+        spi_cfg_read(st, &saved_sense, &has_cfg);
+        st->in_poll = 1u;
+        uint8_t flash_ok = spi_read_jedec_4mb();
+        st->in_poll = 0u;
+
+        *(uint32_t *)(pb + 28u) = PMCF_MAGIC;
+        pb[32] = (uint8_t)(SYS_VIDEO_REG & 7u);
+        pb[33] = saved_sense;
+        pb[34] = (uint8_t)((*(volatile uint32_t *)(usb9_sys_base() + 0x0010u) >> 16) & 1u);
+        pb[35] = flash_ok;
+        *(uint32_t *)(pb + 36u) = (1u << 6) | (1u << 2);
+        pb[40] = has_cfg;
+        pb[41] = 0u;
+        return 0;
+    }
+
     usb_msc_drive_t *drv = find_drive_by_vref(st, vref);
     if (!drv)
         return -56;
@@ -948,6 +1236,10 @@ int16_t usb9_driver_close(void *dce_ptr)
         if (st && st->magic == USB9_STATE_MAGIC) {
             if (st->vbl.vblAddr)
                 mac_vremove(&st->vbl);
+            if (st->orig_gne != 0u) {
+                MAC_JGNE_FILTER = st->orig_gne;
+                st->orig_gne = 0u;
+            }
             usb9_scsi_uninstall(st);
             usb_int_in_clear_slots(st);
         }

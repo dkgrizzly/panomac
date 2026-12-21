@@ -92,6 +92,10 @@ module mac_mmu_addr (
                 sel_sys_regs = 1'b1;
             end else if (io_lo[23:12] == 12'hFF1) begin
                 sel_gpio = 1'b1;
+            end else if (io_lo[23:12] == 12'hFF2) begin
+                sel_spi = 1'b1;
+            end else if (io_lo[23:12] == 12'hFF3) begin
+                sel_idt = 1'b1;
             end else if (io_lo[23:15] == 9'h1FF) begin
                 // $50FF_8000-$50FF_FFFF (32b) & $FF_8000-$FF_FFFF (24b): 32 KB paged ROM disk window
                 sel_lpddr  = 1'b1;

@@ -19,13 +19,15 @@ _drvr_start:
 
 drvr_open:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
+    lea     gne_trampoline(%pc), %a0
+    move.l  %a0, -(%sp)             /* gne_fn */
     lea     scsi_dispatch_trampoline(%pc), %a3
     lea     vbl_trampoline(%pc), %a2
     move.l  %a3, -(%sp)             /* scsi_fn */
     move.l  %a2, -(%sp)             /* vbl_fn */
     move.l  %a1, -(%sp)             /* dce_ptr */
     bsr.w   usb9_driver_open
-    lea     12(%sp), %sp
+    lea     16(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
     rts
@@ -55,6 +57,20 @@ vbl_trampoline:
     bsr.w   usb9_vbl_poll
     addq.l  #4, %sp
     movem.l (%sp)+, %d0-%d7/%a0-%a6
+    rts
+
+gne_trampoline:
+    movem.l %d0-%d7/%a0-%a6, -(%sp)
+    move.l  60(%sp), -(%sp)         /* st */
+    bsr.w   usb9_gne_poll
+    addq.l  #4, %sp
+    move.l  %d0, 60(%sp)            /* overwrite pushed st with orig_gne (or 0) */
+    beq.s   1f
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    rts                             /* tail-call orig_gne */
+1:
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    addq.l  #4, %sp
     rts
 
 drvr_prime:

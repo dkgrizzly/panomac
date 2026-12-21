@@ -29,6 +29,7 @@ module mac_via1 #(
     input  wire        rtc_data_in,
     output wire        tick_1hz,
     input  wire [7:0]  porta_strap,
+    input  wire        adb_pwr_trig,
 
     output wire        via1_irq
 );
@@ -62,14 +63,36 @@ module mac_via1 #(
     reg [19:0] hz_cnt  = 20'd0;
     reg        hz_pulse = 1'b0;
 
-    wire       adb_no_data = (dir_b[5:4] == 2'b11) && (out_b[5:4] == 2'b01 || out_b[5:4] == 2'b10);
+    // Minimal Virtual ADB Keyboard (default addr 2, Handler ID 1) for Power-Key (0x7F 0x7F)
+    reg [3:0]  adb_addr           = 4'h2;
+    reg [1:0]  adb_resp_len       = 2'd0;
+    reg [1:0]  adb_byte_idx       = 2'd0;
+    reg [7:0]  adb_resp0          = 8'h00;
+    reg [7:0]  adb_resp1          = 8'h00;
+    reg        adb_last_byte_ok   = 1'b0;
+    reg [1:0]  adb_listen_len     = 2'd0;
+    reg [1:0]  adb_listen_idx     = 2'd0;
+    reg [7:0]  adb_listen_b0      = 8'h00;
+    reg        adb_pwr_press_pend = 1'b0;
+    reg        adb_pwr_rel_pend   = 1'b0;
+
+    wire       adb_pend     = adb_pwr_press_pend || adb_pwr_rel_pend;
+    wire       adb_st_idle  = (dir_b[5:4] == 2'b11) && (out_b[5:4] == 2'b11);
+    wire       adb_st_cmd   = (dir_b[5:4] == 2'b11) && (out_b[5:4] == 2'b00);
+    wire       adb_st_data  = (dir_b[5:4] == 2'b11) && (out_b[5:4] == 2'b01 || out_b[5:4] == 2'b10);
+    // vFDBInt (Port B[3]):
+    //   - ST=1/2 data phase: 1 when valid byte returned, 0 on timeout/end-of-packet
+    //   - ST=0/3 cmd/idle:   0 when SRQ pending (power key queued), 1 when idle
+    wire       adb_vfdbint  = adb_st_data ? adb_last_byte_ok :
+                              (adb_st_cmd || adb_st_idle) ? ~adb_pend : 1'b1;
+
     wire [7:0] pin_a = (out_a & dir_a) | (porta_strap & ~dir_a);
     wire [7:0] pin_b = {
         (dir_b[7] ? out_b[7] : 1'b1),
         (dir_b[6] ? out_b[6] : 1'b1),
         (dir_b[5] ? out_b[5] : 1'b1),
         (dir_b[4] ? out_b[4] : 1'b1),
-        (dir_b[3] ? out_b[3] : ~adb_no_data), // active-low vFDBInt
+        (dir_b[3] ? out_b[3] : adb_vfdbint), // vFDBInt
         (dir_b[2] ? out_b[2] : 1'b1), // rtc_enb_n
         (dir_b[1] ? out_b[1] : 1'b0), // rtc_clk
         (dir_b[0] ? out_b[0] : rtc_data_in)
@@ -132,11 +155,27 @@ module mac_via1 #(
             vbl_cnt   <= 20'd0;
             hz_cnt    <= 20'd0;
             hz_pulse  <= 1'b0;
+            adb_addr           <= 4'h2;
+            adb_resp_len       <= 2'd0;
+            adb_byte_idx       <= 2'd0;
+            adb_resp0          <= 8'h00;
+            adb_resp1          <= 8'h00;
+            adb_last_byte_ok   <= 1'b0;
+            adb_listen_len     <= 2'd0;
+            adb_listen_idx     <= 2'd0;
+            adb_listen_b0      <= 8'h00;
+            adb_pwr_press_pend <= 1'b0;
+            adb_pwr_rel_pend   <= 1'b0;
             req_ack   <= 1'b0;
             rdata     <= 16'd0;
         end else begin
             req_ack  <= 1'b0;
             hz_pulse <= 1'b0;
+
+            if (adb_pwr_trig) begin
+                adb_pwr_press_pend <= 1'b1;
+                adb_pwr_rel_pend   <= 1'b1;
+            end
 
             // E-clock divider (781.25 kHz @ 25 MHz)
             e_div <= e_div + 5'd1;
@@ -166,13 +205,67 @@ module mac_via1 #(
                     end
                 end
 
-                // Shift register stub completion (ADB uses CB2/SR)
+                // Shift register + Virtual ADB Keyboard completion (ADB uses CB2/SR)
                 if (sr_busy) begin
                     if (sr_cnt == 4'd0) begin
                         sr_busy <= 1'b0;
                         ifr[2]  <= 1'b1;
-                        if (!acr[4])
-                            sr  <= 8'hFF; // No ADB device response / timeout byte
+                        if (adb_st_cmd && acr[4]) begin
+                            adb_byte_idx     <= 2'd0;
+                            adb_listen_idx   <= 2'd0;
+                            adb_last_byte_ok <= 1'b0;
+                            adb_listen_len   <= 2'd0;
+                            if (sr[3:0] == 4'h0) begin
+                                adb_addr           <= 4'h2;
+                                adb_pwr_press_pend <= 1'b0;
+                                adb_pwr_rel_pend   <= 1'b0;
+                                adb_resp_len       <= 2'd0;
+                            end else if (sr[7:4] == adb_addr && sr[3:0] == 4'hF) begin
+                                adb_resp_len <= 2'd2;
+                                adb_resp0    <= {4'b0110, adb_addr};
+                                adb_resp1    <= 8'h01;
+                            end else if (sr[7:4] == adb_addr && sr[3:0] == 4'hC) begin
+                                if (adb_pwr_press_pend) begin
+                                    adb_resp_len       <= 2'd2;
+                                    adb_resp0          <= 8'h7F;
+                                    adb_resp1          <= 8'h7F;
+                                    adb_pwr_press_pend <= 1'b0;
+                                end else if (adb_pwr_rel_pend) begin
+                                    adb_resp_len       <= 2'd2;
+                                    adb_resp0          <= 8'hFF;
+                                    adb_resp1          <= 8'hFF;
+                                    adb_pwr_rel_pend   <= 1'b0;
+                                end else begin
+                                    adb_resp_len <= 2'd0;
+                                end
+                            end else if (sr[7:4] == adb_addr && sr[3:0] == 4'hB) begin
+                                adb_resp_len   <= 2'd0;
+                                adb_listen_len <= 2'd2;
+                            end else begin
+                                adb_resp_len <= 2'd0;
+                            end
+                        end else if (adb_st_data && !acr[4]) begin
+                            if (adb_byte_idx < adb_resp_len) begin
+                                sr               <= (adb_byte_idx == 2'd0) ? adb_resp0 : adb_resp1;
+                                adb_byte_idx     <= adb_byte_idx + 2'd1;
+                                adb_last_byte_ok <= 1'b1;
+                            end else begin
+                                sr               <= 8'hFF;
+                                adb_last_byte_ok <= 1'b0;
+                            end
+                        end else if (adb_st_data && acr[4]) begin
+                            adb_last_byte_ok <= 1'b0;
+                            if (adb_listen_idx < adb_listen_len) begin
+                                if (adb_listen_idx == 2'd0)
+                                    adb_listen_b0 <= sr;
+                                else if (adb_listen_idx == 2'd1 && sr == 8'hFE)
+                                    adb_addr <= adb_listen_b0[3:0];
+                                adb_listen_idx <= adb_listen_idx + 2'd1;
+                            end
+                        end else if (!acr[4]) begin
+                            sr               <= 8'hFF; // No ADB device response / timeout byte
+                            adb_last_byte_ok <= 1'b0;
+                        end
                     end else begin
                         sr_cnt <= sr_cnt - 4'd1;
                     end

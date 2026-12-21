@@ -24,6 +24,7 @@ TIMESPEC "TS_cdc_clk25_to_pix" = FROM "tnm_g1_clk25" TO "tnm_g1_pixclk" TIG;
 TIMESPEC "TS_cdc_pix_to_clk25" = FROM "tnm_g1_pixclk" TO "tnm_g1_clk25" TIG;
 TIMESPEC "TS_cdc_clk25_to_idt" = FROM "tnm_g1_clk25" TO "idt_clk1" TIG;
 TIMESPEC "TS_cdc_idt_to_clk25" = FROM "idt_clk1" TO "tnm_g1_clk25" TIG;
+TIMESPEC "TS_cdc_clk25_to_clk24" = FROM "tnm_g1_clk25" TO "u_clk_rst_clk_24_raw" TIG;
 
 # SPI Flash — Micron M25P80 / 4 MB SPI Flash
 NET "spi_cs_n" LOC = U3  | IOSTANDARD = LVCMOS33;

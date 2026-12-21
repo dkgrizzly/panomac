@@ -1,30 +1,73 @@
 # PanoMac
 
-**PanoMac** turns the unmodified **Panologic G1** zero client (`XC3S1600E-5FGG320C`) into a **Macintosh IIci** running Motorola **68020** software (`TG68K.C`), Macintosh **System 6** (24-bit) and **System 7** (24-bit / 32-bit), native **RBV** `512×384` / `640×480` color & grayscale VGA video, **Apple Sound Chip** I2S audio, and **NuBus** USB & Ethernet expansion.
+**PanoMac** turns a **Panologic G1** zero client (`XC3S1600E-5FGG320C`, upgraded with a `4 MB` SPI flash) into a **Macintosh IIci**. It runs Motorola **68020** software on the `TG68K.C` CPU core with an unpatched Macintosh IIci ROM (`368CADFE`).
 
-## Highlights
+## What Works
 
-- **CPU & Memory:** `TG68K.C` in 68020 mode (`25 MHz` synchronous to `100 MHz` LPDDR), `24 MB` Mac RAM in 32-bit mode (`8 MB` in 24-bit mode), lightweight `68030` PMMU stub + 24/32-bit hardware address translator.
-- **Unpatched Mac IIci ROM (`368CADFE`):** User-supplied `build/mac_iici.rom` (`524288` bytes, expected Apple ROM checksum `0x368CADFE` / CRC32 `0x46ADBF74`, never committed to git) and LZ4-compressed alongside the FPGA bitstream inside G1's stock `1 MB` `M25P80` SPI flash.
-- **RBV Slot `$0` Video + Single-BRAM Scanline Buffer:** Native `1/2/4/8-bit` grayscale & color via Ariel CLUT; `512×384` mode double-scans to `1024×768@60Hz` (`65 MHz`) with zero LPDDR reads on odd lines, alongside `640×480@60Hz`.
-- **NuBus Slot `$9` USB (Pure 68k Decl ROM):** Reuses G1's `ISP1760BE` + `USB2513` hub to adapt USB keyboards/mice (ADB), USB UFI floppies (`.Sony`), and USB flash drives (`_SCSIDispatch` / NuBus boot driver).
-- **NuBus Slot `$A` Ethernet & ASC Audio:** `KSZ8721BL` `10/100` MII `.ENET` driver + `ASC` wavetable/FIFO audio to `WM8750BL`.
+- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `16 KB` L1 cache, `68030` PMMU instruction stub, `24-bit` and `32-bit` addressing (`8 MB` RAM in `24-bit` mode, `24 MB` RAM in `32-bit` mode).
+- **Macintosh IIci ROM and Operating Systems:** Boots an unpatched user-supplied `512 KB` Macintosh IIci ROM (`368CADFE`), Macintosh **System 6**, and Macintosh **System 7**.
+- **Video:** Native RBV Slot `$0` video and Ariel `256x24` color palette (`1-bit`, `2-bit`, `4-bit`, and `8-bit` color and grayscale) at `640x480` (`60 Hz`) and `512x384` doubled to `1024x768` (`60 Hz`).
+- **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
+- **USB Drives and Optional ROM Disk:** Supports USB flash drives (`_SCSIDispatch` and Drive Queue), USB floppy drives (read, write, format, and boot auto-mount), and an optional LZ4-compressed HFS disk image in SPI flash.
+- **Power, Reset, and Settings:** Supports Restart, Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), persistent `256 B` PRAM in SPI flash, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode selection.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for the **M0–M9** roadmap.
+## What Remains
 
-## Quick Start (M0)
+- **Sound:** Apple Sound Chip (`ASC`) stereo audio output through the `WM8750BL` codec.
+- **Network:** NuBus Slot `$A` `KSZ8721BL` `10/100` Ethernet hardware mapping and `.ENET` driver.
+- **Optional Storage Feature:** Mounting `.hda`, `.dsk`, and `.img` disk image files from `FAT32` USB flash drives.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for full roadmap status.
+
+## Quick Start
+
+### Required Software
+
+Install these tools on your build host:
+
+- **Xilinx ISE 14.7** (must include `xst`, `ngdbuild`, `map`, `par`, `trce`, and `bitgen`, sourced from `/opt/Xilinx/14.7/ISE_DS/settings64.sh`)
+- **68k Cross-Compiler:** `gcc-m68k-linux-gnu` and `binutils-m68k-linux-gnu` (`m68k-linux-gnu-gcc`, `m68k-linux-gnu-as`, `m68k-linux-gnu-objcopy`)
+- **Build Utilities:** GNU `make` and `python3`
+- **FPGA Programmer:** `openFPGALoader`
+
+### Required Hardware and ROM
+
+- A **Panologic G1** zero client upgraded to a `4 MB` SPI flash, with a JTAG programmer such as DirtyJTAG connected.
+- A user-supplied `512 KB` Macintosh IIci ROM image saved at `build/mac_iici.rom` (expected Apple checksum `0x368CADFE` / CRC32 `0x46ADBF74`; never committed to git).
+
+### Build Instructions
+
+1. Copy your Macintosh IIci ROM to `build/mac_iici.rom`.
+2. *(Optional)* Copy a bootable HFS disk image to `build/macrd.dsk` (for System 6) or `build/macrd7.dsk` (for System 7).
+3. Run the build targets:
 
 ```sh
-# Verify user-supplied Mac IIci ROM at build/mac_iici.rom (never committed)
-make check-rom
-
-# Run M0 RTL simulation and repository hygiene checks
-make test-smoke check-licenses check-privacy
-
-# Build G1 smoke bitstream and check TG68K.C synthesis (requires Xilinx ISE 14.7)
-make smoke-g1-bit tg68k-xst-check
+make panomac-g1-bit slot9-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
 ```
+
+This creates:
+
+- `build/panomac_g1_base.bin` (base flash image without ROM disk)
+- `build/panomac_g1_macrd.bin` / `build/panomac_g1_macrd7.bin` (flash images with ROM disk, if `.dsk` files exist)
+- `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash bridge bitstream)
+- `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel and standalone `PanoMac App`)
+
+### Flash Instructions
+
+1. Flash the image to the Panologic G1 SPI flash (use `build/panomac_g1_base.bin`, `build/panomac_g1_macrd.bin`, or `build/panomac_g1_macrd7.bin`):
+
+```sh
+openFPGALoader -c dirtyJtag -B build/spi_over_jtag_g1.bit -f --verify build/panomac_g1_base.bin
+```
+
+2. Reset the Panologic G1 to start from SPI flash:
+
+```sh
+openFPGALoader -c dirtyJtag -r
+```
+
+3. *(Optional)* Copy `PanoMac` or `PanoMac App` from `build/panomac_tools.dsk` (or unpack `build/PanoMac.cdev.bin` / `build/PanoMacApp.bin`) onto Mac OS to switch between `640x480` and `512x384` video modes.
 
 ## License
 
-GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE). TG68K.C is copyright Tobias Gubener (`GPL-3.0-or-later` / GPLv3 compatible); see [rtl/third_party/tg68k/UPSTREAM.md](rtl/third_party/tg68k/UPSTREAM.md).
+GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE). `TG68K.C` is copyright Tobias Gubener (`GPL-3.0-or-later`); see [rtl/third_party/tg68k/UPSTREAM.md](rtl/third_party/tg68k/UPSTREAM.md).

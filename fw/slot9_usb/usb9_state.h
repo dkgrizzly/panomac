@@ -229,6 +229,9 @@ typedef struct usb9_state {
     uint8_t          held_valid;
     uint32_t         next_repeat_tick;
     uint8_t          boot_mount_done;
+    uint8_t          pwr_btn_pending;
+    uint32_t         orig_gne;
+    uint16_t         gne_stub[6];
     usb9_vbl_task_t  vbl;
     usb_bus_state_t  bus;
     uint8_t          hid_ctx_count;

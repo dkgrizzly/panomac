@@ -45,6 +45,8 @@ module tb_mac_via_rbv;
         .pram_dirty      (pram_dirty)
     );
 
+    reg        adb_pwr_trig = 1'b0;
+
     mac_via1 #(.SIM_FAST_TICK(1)) u_via1 (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -62,6 +64,7 @@ module tb_mac_via_rbv;
         .rtc_data_in (rtc_data_in),
         .tick_1hz    (tick_1hz),
         .porta_strap (8'h56),
+        .adb_pwr_trig(adb_pwr_trig),
         .via1_irq    (via1_irq)
     );
 
@@ -76,6 +79,7 @@ module tb_mac_via_rbv;
     reg  [15:0] r_wdata = 16'd0;
     wire        r_ack;
     wire [15:0] r_rdata;
+    wire        rbv_power_off;
     wire        rbv_irq;
 
     wire [1:0] rbv_depth_unused;
@@ -99,6 +103,7 @@ module tb_mac_via_rbv;
         .vid_vblank   (1'b0),
         .rbv_depth    (rbv_depth_unused),
         .rbv_vid_blank(rbv_blank_unused),
+        .rbv_power_off(rbv_power_off),
         .rbv_irq      (rbv_irq)
     );
 
@@ -319,6 +324,76 @@ module tb_mac_via_rbv;
         end
         via_wr(13'h1C00, 8'h7F); // restore disabled IRQs
 
+        // 2d. Virtual ADB Keyboard: Talk Reg 3 (0x2F -> 0x62 0x01) + Power-Key (0x2C -> 0x7F 0x7F -> 0xFF 0xFF)
+        via_wr(13'h1A00, 8'h7F);
+        via_wr(13'h0400, 8'h30);
+        via_wr(13'h0000, 8'h30); // ST=11 idle
+        via_wr(13'h1C00, 8'h84); // enable SR IRQ
+        via_wr(13'h1600, 8'h1C); // shift out
+        via_wr(13'h1400, 8'h2F); // Talk Reg 3 addr 2
+        via_wr(13'h0000, 8'h00); // ST=00 cmd
+        while (!via1_irq) @(posedge clk);
+        via_wr(13'h1600, 8'h0C); // shift in
+        via_rd(13'h1400, v);
+        via_wr(13'h0000, 8'h10); // ST=01 byte 0
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b1) begin $display("FAIL adb talk3 b0 no data"); $finish; end
+        via_rd(13'h1400, v);
+        if (v !== 8'h62) begin $display("FAIL adb talk3 b0=%h", v); $finish; end
+        via_wr(13'h0000, 8'h20); // ST=10 byte 1
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b1) begin $display("FAIL adb talk3 b1 no data"); $finish; end
+        via_rd(13'h1400, v);
+        if (v !== 8'h01) begin $display("FAIL adb talk3 b1=%h", v); $finish; end
+        via_wr(13'h0000, 8'h10); // ST=01 end
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b0) begin $display("FAIL adb talk3 expected eop pin_b[3]=%b", v[3]); $finish; end
+        via_rd(13'h1400, v);
+        via_wr(13'h0000, 8'h30); // ST=11 idle
+
+        @(negedge clk); adb_pwr_trig = 1'b1; @(posedge clk); @(negedge clk); adb_pwr_trig = 1'b0;
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b0) begin $display("FAIL adb srq pin_b[3]=%b", v[3]); $finish; end
+        // Read press packet (0x7F, 0x7F)
+        via_wr(13'h1600, 8'h1C);
+        via_wr(13'h1400, 8'h2C);
+        via_wr(13'h0000, 8'h00);
+        while (!via1_irq) @(posedge clk);
+        via_wr(13'h1600, 8'h0C);
+        via_rd(13'h1400, v);
+        via_wr(13'h0000, 8'h10);
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h1400, v);
+        if (v !== 8'h7F) begin $display("FAIL adb pwr press0=%h", v); $finish; end
+        via_wr(13'h0000, 8'h20);
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h1400, v);
+        if (v !== 8'h7F) begin $display("FAIL adb pwr press1=%h", v); $finish; end
+        via_wr(13'h0000, 8'h30);
+        // Read release packet (0xFF, 0xFF)
+        via_wr(13'h1600, 8'h1C);
+        via_wr(13'h1400, 8'h2C);
+        via_wr(13'h0000, 8'h00);
+        while (!via1_irq) @(posedge clk);
+        via_wr(13'h1600, 8'h0C);
+        via_rd(13'h1400, v);
+        via_wr(13'h0000, 8'h10);
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h1400, v);
+        if (v !== 8'hFF) begin $display("FAIL adb pwr rel0=%h", v); $finish; end
+        via_wr(13'h0000, 8'h20);
+        while (!via1_irq) @(posedge clk);
+        via_rd(13'h1400, v);
+        if (v !== 8'hFF) begin $display("FAIL adb pwr rel1=%h", v); $finish; end
+        via_wr(13'h0000, 8'h30);
+        @(posedge clk);
+        via_rd(13'h0000, v);
+        if (v[3] !== 1'b1) begin $display("FAIL adb srq still asserted"); $finish; end
+        via_wr(13'h1C00, 8'h7F);
+
         // 3. RBV IER probe (matching 40803150 masked with 0x9F) & VBL IRQ
         rbv_wr(5'h13, 8'h7F);
         rbv_rd(5'h13, v);
@@ -342,6 +417,11 @@ module tb_mac_via_rbv;
         rbv_wr(5'h12, 8'hC0);
         @(posedge clk);
         if (rbv_irq !== 1'b0) begin $display("FAIL rbv sier[6] vbl clear"); $finish; end
+        // 3b. Soft power-off via rBufB bit 2
+        if (rbv_power_off !== 1'b0) begin $display("FAIL rbv_power_off initial=%b", rbv_power_off); $finish; end
+        rbv_wr(5'h00, 8'hFB);
+        @(posedge clk);
+        if (rbv_power_off !== 1'b1) begin $display("FAIL rbv_power_off after bclr=%b", rbv_power_off); $finish; end
 
         // 4. SCC 0x4744 baud probe (matching 40803178)
         stub_rd(24'hF0_4000, v);

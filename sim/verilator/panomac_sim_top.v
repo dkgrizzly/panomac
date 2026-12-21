@@ -143,6 +143,8 @@ module panomac_sim_top #(
         .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
         .sim_uhub_sda_i    (sim_uhub_sda_i),
         .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n),
+        .power_off_out     (),
+        .lpddr_rst_n_out   (),
         .dbg_sys_scratch   (dbg_sys_scratch),
         .dbg_pmmu_cnt      (dbg_pmmu_cnt),
         .dbg_cpu_addr      (dbg_cpu_addr),

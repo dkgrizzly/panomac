@@ -29,6 +29,7 @@ module mac_rbv #(
 
     output wire [1:0]  rbv_depth,
     output wire        rbv_vid_blank,
+    output wire        rbv_power_off,
     output wire        rbv_irq
 );
 
@@ -46,6 +47,7 @@ module mac_rbv #(
 
     assign rbv_depth     = mon_p[1:0];
     assign rbv_vid_blank = mon_p[6];
+    assign rbv_power_off = ~buf_b[2];
 
     // Active-low rSIFR: bit 6 = video VBL (!vbl_irq_raw), bits [5:0] = !slot_irqs
     wire [6:0] sifr_lo = {~vbl_irq_raw, ~slot_irqs};

@@ -458,8 +458,8 @@ module mac_rbv_video (
             s3_blank    <= s2_blank;
             s3_vid_en   <= s2_vid_en;
 
-            vga_hsync   <= s3_hsync;
-            vga_vsync   <= s3_vsync;
+            vga_hsync   <= s3_vid_en ? s3_hsync  : 1'b0;
+            vga_vsync   <= s3_vid_en ? s3_vsync  : 1'b0;
             vga_blank_n <= s3_active && s3_vid_en;
             if (s3_active && s3_vid_en && !s3_blank) begin
                 vga_r <= clut_dout_pix[23:16];

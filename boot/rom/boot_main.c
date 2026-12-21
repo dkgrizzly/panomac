@@ -19,6 +19,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_TIME_US   (*(volatile uint32_t *)0xF001001CU)
 #define SYS_ROMDISK   (*(volatile uint32_t *)0xF0010020U)
 #define SYS_RD_PAGE   (*(volatile uint32_t *)0xF0010024U)
+#define SYS_PWR       (*(volatile uint32_t *)0xF0010028U)
 
 #define GPIO_OUT      (*(volatile uint32_t *)0xF0011000U)
 #define GPIO_IN       (*(volatile uint32_t *)0xF0011004U)
@@ -65,6 +66,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define BANKB_WLSC     (*(volatile uint32_t *)0x047FFFE0U)
 #define FLASH_ROM_OFF_4MB 0x000C0000U
 #define FLASH_ROM_OFF_1MB 0x00090000U
+#define FLASH_CFG_OFF_4MB 0x003F0000U
 #define MAX_ROM_BYTES     0x00080000U
 #define MAX_RD_BYTES      0x00400000U
 #define MAX_RD_LZ4        0x002F0000U
@@ -305,15 +307,23 @@ void boot_main(void)
     pram_off = rom_off + 0x0006B000U;
     rd_off   = rom_off + 0x00070000U;
 
-    /* Read PTCF monitor-sense config (default 6=640x480, 2=512x384 doubled) */
+    /* Read PTCF monitor-sense config (4 MB flash config sector overrides packed PTCF) */
     spi_read_flash(ptcf_off, ptcf, 8U);
     if (ptcf[0] == PTCF_MAGIC) {
         uint32_t cfg_sense = ptcf[1] & 7U;
         if (cfg_sense == 2U || cfg_sense == 6U)
             sense = cfg_sense;
     }
-    if (GPIO_IN & 1U)
-        sense = (sense == 2U) ? 6U : 2U;
+    if (rom_off == FLASH_ROM_OFF_4MB) {
+        uint32_t *cfg = (uint32_t *)SPI_STAGING;
+        spi_read_flash(FLASH_CFG_OFF_4MB, cfg, 272U);
+        if (cfg[0] == PTCF_MAGIC && (cfg[1] == 2U || cfg[1] == 6U)) {
+            uint32_t exp = cfg[0] + cfg[1] + cfg[2] +
+                           ((cfg[2] & 1U) ? sum_words(&cfg[4], 64U) : 0U);
+            if (cfg[3] == exp)
+                sense = cfg[1];
+        }
+    }
 
     /* Program ICS307M pixel clock before ROM unpack so VCO settles cleanly */
     IDT_WORD = (sense == 2U) ? IDT_WORD_1024X768 : IDT_WORD_640X480;
@@ -374,40 +384,62 @@ void boot_main(void)
         }
     }
 
-    /* Seed 256-byte PRAM from SPI flash if PRAM header is present,
-     * otherwise seed valid default PRAM + Slot $9 startup when Slot $9 is enabled.
+    /* Seed 256-byte PRAM once on FPGA power-up: prefer 4 MB SPI config sector,
+     * then packed PRAM image, then default IIci + Slot $9 PRAM.
+     * Preserve live PRAM across 4 s hard resets and soft power-off/on cycles.
      */
-    {
-        uint32_t pram_magic = 0U;
-        spi_read_flash(pram_off, &pram_magic, 4U);
-        if (pram_magic == PRAM_MAGIC) {
-            uint8_t *pram_buf = SPI_STAGING;
-            spi_read_flash(pram_off + 4U, (uint32_t *)pram_buf, 256U);
-            for (i = 0U; i < 256U; i++) {
-                SYS_PRAM_ADDR = i;
-                SYS_PRAM_DATA = pram_buf[i];
+    if ((SYS_PWR & (1U << 8)) == 0U) {
+        uint8_t seeded = 0U;
+        if (rom_off == FLASH_ROM_OFF_4MB) {
+            uint32_t *cfg = (uint32_t *)SPI_STAGING;
+            spi_read_flash(FLASH_CFG_OFF_4MB, cfg, 272U);
+            if (cfg[0] == PTCF_MAGIC && (cfg[2] & 1U) != 0U) {
+                uint32_t exp = cfg[0] + cfg[1] + cfg[2] + sum_words(&cfg[4], 64U);
+                if (cfg[3] == exp) {
+                    uint8_t *pram_buf = SPI_STAGING + 16U;
+                    for (i = 0U; i < 256U; i++) {
+                        SYS_PRAM_ADDR = i;
+                        SYS_PRAM_DATA = pram_buf[i];
+                    }
+                    SYS_PRAM_ADDR = (1U << 16);
+                    seeded = 1U;
+                    uart_puts("CFG PRAM\r\n");
+                }
             }
-            SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
-            uart_puts("PRAM SEED\r\n");
-        } else if ((SYS_CTRL & SYS_SLOT9_EN) != 0U) {
-            static const uint8_t s9_pram_addrs[] = {
-                0x00U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U,
-                0x0CU, 0x0DU, 0x0EU, 0x0FU,
-                0x10U, 0x11U, 0x12U, 0x13U,
-                0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x7BU
-            };
-            static const uint8_t s9_pram_vals[] = {
-                0xA8U, 0x22U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
-                0x4EU, 0x75U, 0x4DU, 0x63U,
-                0x13U, 0x88U, 0x00U, 0x4CU,
-                0x00U, 0x01U, 0x00U, 0x00U, 0x09U, 0x80U
-            };
-            for (i = 0U; i < (uint32_t)sizeof(s9_pram_addrs); i++) {
-                SYS_PRAM_ADDR = s9_pram_addrs[i];
-                SYS_PRAM_DATA = s9_pram_vals[i];
-            }
-            SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
         }
+        if (!seeded) {
+            uint32_t pram_magic = 0U;
+            spi_read_flash(pram_off, &pram_magic, 4U);
+            if (pram_magic == PRAM_MAGIC) {
+                uint8_t *pram_buf = SPI_STAGING;
+                spi_read_flash(pram_off + 4U, (uint32_t *)pram_buf, 256U);
+                for (i = 0U; i < 256U; i++) {
+                    SYS_PRAM_ADDR = i;
+                    SYS_PRAM_DATA = pram_buf[i];
+                }
+                SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
+                uart_puts("PRAM SEED\r\n");
+            } else if ((SYS_CTRL & SYS_SLOT9_EN) != 0U) {
+                static const uint8_t s9_pram_addrs[] = {
+                    0x00U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U,
+                    0x0CU, 0x0DU, 0x0EU, 0x0FU,
+                    0x10U, 0x11U, 0x12U, 0x13U,
+                    0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x7BU
+                };
+                static const uint8_t s9_pram_vals[] = {
+                    0xA8U, 0x22U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
+                    0x4EU, 0x75U, 0x4DU, 0x63U,
+                    0x13U, 0x88U, 0x00U, 0x4CU,
+                    0x00U, 0x01U, 0x00U, 0x00U, 0x09U, 0x80U
+                };
+                for (i = 0U; i < (uint32_t)sizeof(s9_pram_addrs); i++) {
+                    SYS_PRAM_ADDR = s9_pram_addrs[i];
+                    SYS_PRAM_DATA = s9_pram_vals[i];
+                }
+                SYS_PRAM_ADDR = (1U << 16); /* clear dirty flag */
+            }
+        }
+        SYS_PWR = (1U << 8);
     }
 
     BANKB_WLSC = WLSC_MAGIC;

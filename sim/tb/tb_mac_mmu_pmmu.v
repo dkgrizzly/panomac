@@ -126,6 +126,10 @@ module tb_mac_mmu_pmmu;
         if (!sel_sys_regs) begin $display("FAIL 32b 50FF sys alias"); $finish; end
         mmu_cpu_addr = 32'h50FF_1000; #1;
         if (!sel_gpio) begin $display("FAIL 32b 50FF gpio alias"); $finish; end
+        mmu_cpu_addr = 32'h50FF_2000; #1;
+        if (!sel_spi) begin $display("FAIL 32b 50FF spi alias"); $finish; end
+        mmu_cpu_addr = 32'h50FF_3000; #1;
+        if (!sel_idt) begin $display("FAIL 32b 50FF idt alias"); $finish; end
         mmu_cpu_addr = 32'h50F0_0000; #1;
         if (!sel_via1) begin $display("FAIL 32b via1"); $finish; end
         mmu_cpu_addr = 32'h50F4_1C00; #1;
@@ -165,6 +169,10 @@ module tb_mac_mmu_pmmu;
         if (!sel_sys_regs) begin $display("FAIL 24b FF sys alias"); $finish; end
         mmu_cpu_addr = 32'hEEFF_1000; #1;
         if (!sel_gpio) begin $display("FAIL 24b FF gpio alias"); $finish; end
+        mmu_cpu_addr = 32'hEEFF_2000; #1;
+        if (!sel_spi) begin $display("FAIL 24b FF spi alias"); $finish; end
+        mmu_cpu_addr = 32'hEEFF_3000; #1;
+        if (!sel_idt) begin $display("FAIL 24b FF idt alias"); $finish; end
         mmu_cpu_addr = 32'hEEF0_4000; #1;
         if (!sel_io_stubs) begin $display("FAIL 24b mac_io"); $finish; end
         rd_page = 7'd5;

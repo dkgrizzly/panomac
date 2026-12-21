@@ -1,13 +1,31 @@
 # PanoMac Milestone Roadmap
 
-Each milestone is verified in simulation and/or Xilinx ISE 14.7 before committing with an ASD-STE100 commit message.
+Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/or Panologic G1 hardware before committing with an ASD-STE100 commit message.
 
 ---
 
-## M0 — Repository, Architecture Docs, G1 Gateware Skeleton & TG68K.C
+## Status Summary
+
+| Milestone | Scope | Status |
+| :--- | :--- | :--- |
+| **M0** | Repository, Architecture Docs, G1 Gateware Skeleton & TG68K.C | **Complete** |
+| **M1** | TG68K.C SoC, 32 MB LPDDR, L1 Cache, 24/32-Bit MMU Stub & 68k Boot Stub | **Complete** |
+| **M2** | VIA1, RBV/VIA2, Persistent PRAM/RTC, Power/Reset Control & Unpatched Mac IIci ROM Boot | **Complete** |
+| **M3** | Native RBV Slot `$0` Video, Ariel CLUT & Single-BRAM Scanline Buffer | **Complete** |
+| **M4** | NuBus Interconnect & Slot `$9` USB Bridge + Decl ROM Framework | **Complete** |
+| **M5** | 68k USB Stack: HID Keyboard & Mouse (ADB / Event Shim) | **Complete** |
+| **M6** | 68k USB Stack: Mass Storage (SCSI Shim), USB Floppy (`.PanoUSB9`) & ROM Disk | **Complete** |
+| **M7** | Apple Sound Chip (`ASC`) -> `WM8750BL` Audio | **Remaining** |
+| **M8** | NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) | **Remaining** |
+| **M9** | 4 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up | **In Progress (Core G1 Bring-Up Complete)** |
+| **M10** | *(Optional)* FAT32 Disk Image Mounting from USB Sticks | **Remaining** |
+
+---
+
+## M0 — Repository, Architecture Docs, G1 Gateware Skeleton & TG68K.C — Complete
 - **Scope:**
-  - Initialize `~/panologic/panomac` (`GPL-3.0-or-later`), `.gitignore` (excluding `build/` and all ROM/binary artifacts), `docs/ARCHITECTURE.md`, `docs/MILESTONES.md`, and `README.md`.
-  - Copy reusable G1 RTL (`clock_reset_gen.v`, `smoke_top.v`, `lpddr_ctrl.v`, `lpddr_phy_s3e.v`, `spi_master.v`, `boot_sram.v`, `idt_i2c_ctrl.v`, `isp1760_bridge.v`, `eth_mac.v`, `eth_mdio.v`, `eth_crc32.v`, `eth_crc32_8b.v`, `dp_bram_8x32.v`, `uart_dbg.v`, `gpio_ctrl.v`), `constraints/pano_g1.ucf`, `constraints/smoke_g1.ucf`, and flashing/hygiene tools.
+  - Initialize `~/panologic/panomac` (`GPL-3.0-or-later`), `.gitignore` (excluding `build/` and all ROM/disk/binary artifacts), `docs/ARCHITECTURE.md`, `docs/MILESTONES.md`, and `README.md`.
+  - Copy reusable G1 RTL (`clock_reset_gen.v`, `smoke_top.v`, `lpddr_ctrl.v`, `lpddr_phy_s3e.v`, `spi_master.v`, `idt_i2c_ctrl.v`, `isp1760_bridge.v`, `eth_mac.v`, `eth_mdio.v`, `eth_crc32.v`, `eth_crc32_8b.v`, `dp_bram_8x32.v`, `uart_dbg.v`, `gpio_ctrl.v`), `constraints/smoke_g1.ucf`, and flashing/hygiene tools.
   - Vendor `TobiFlex/TG68K.C` VHDL sources under `rtl/third_party/tg68k/`.
   - Add `tools/check_rom.py` (`make check-rom`) to verify that user-supplied `build/mac_iici.rom` is present and `524288` bytes (printing a warning if Apple ROM checksum `0x368CADFE` or CRC32 `0x46ADBF74` differs).
 - **Verification:**
@@ -16,67 +34,71 @@ Each milestone is verified in simulation and/or Xilinx ISE 14.7 before committin
   - `make smoke-g1-bit` closes XC3S1600E timing with `0` errors.
   - `make tg68k-xst-check` synthesizes `TG68KdotC_Kernel` in ISE `xst` cleanly for `xc3s1600e-5-fg320`.
 
-## M1 — TG68K.C SoC, 32 MB LPDDR, L1 Cache, 24/32-Bit MMU Stub & 68k Boot Stub
+## M1 — TG68K.C SoC, 32 MB LPDDR, L1 Cache, 24/32-Bit MMU Stub & 68k Boot Stub — Complete
 - **Scope:**
-  - Set up `ghdl` (VHDL -> Verilog netlist for Verilator) and `m68k-linux-gnu-gcc` + `vasm68k_mot`.
-  - Wrap `TG68K.C` (`CPU="11"`, 68020 32-bit bus @ `25 MHz`) with an L1 cache (`~10 RAMB16`), `lpddr_ctrl` bridge (`100 MHz`), 24-bit/32-bit hardware address translator, lightweight `68030` PMMU instruction stub (`PMOVE`/`PFLUSH`/`PTEST`), and ROM write-protection.
-  - Implement 68k internal BRAM boot stub that calibrates LPDDR, configures `IDT ICS307M` + `USB2513`, unpacks LZ4-compressed `368CADFE` ROM into upper LPDDR (`$4080_0000`), and transfers control to the Mac IIci reset vector.
+  - Set up `ghdl` (VHDL -> Verilog netlist for Verilator) and `m68k-linux-gnu-gcc` / `m68k-linux-gnu-as` (`binutils-m68k-linux-gnu`).
+  - Wrap `TG68K.C` (`CPU="11"`, 68020 32-bit addressing @ `16.67 MHz` on G1 / `25 MHz` in Verilator) with a `16 KB` unified direct-mapped write-through L1 cache (`9 RAMB16`), `lpddr_ctrl` bridge (`100 MHz` PHY / `50 MHz` controller), 24-bit/32-bit hardware address translator (`mac_mmu_addr.v`), lightweight `68030` PMMU instruction stub (`PMOVE`/`PFLUSH`/`PTEST`), and ROM write-protection.
+  - Implement 68k internal `4 KB` Boot ROM BRAM + `2 KB` Boot SRAM (`boot/rom/`) that calibrates LPDDR, initializes `IDT ICS307M` + `USB2513`, unpacks LZ4-compressed `368CADFE` ROM into upper LPDDR (`$4080_0000`), and transfers control to the Mac IIci reset vector.
 - **Verification:**
-  - Verilator SoC testbench verifies 68k boot stub, LZ4 ROM decompress, 24-bit/32-bit address translation, PMMU stub, and L1 cache coherency against LPDDR.
+  - `make test-m1-unit test-m1-verilator` passes (L1 cache, MMU/PMMU stub, 68k boot stub, LZ4 ROM decompress, and LPDDR coherency).
 
-## M2 — VIA1, RBV/VIA2, Persistent PRAM/RTC & Unpatched Mac IIci ROM Boot
+## M2 — VIA1, RBV/VIA2, Persistent PRAM/RTC, Power/Reset Control & Unpatched Mac IIci ROM Boot — Complete
 - **Scope:**
-  - Implement `6522` VIA1 (`$50F00000`, `60.15 Hz` VBL, timers, RTC/PRAM shift, `SwapMMUMode`), RBV/VIA2 (`$50F26000`), persistent `256 B` PRAM SPI flash sector, and minimal `SCC`/`SWIM`/`53C80` probe stubs.
+  - Implement `6522` VIA1 (`$50F00000`, `60.15 Hz` VBL, timers, RTC/PRAM shift, `SwapMMUMode`, virtual ADB keyboard at addr `2`), RBV/VIA2 (`$50F26000`, including `BufB[2]` `_PowerOff`), persistent `256 B` PRAM + `PTCF` SPI flash config at `0x3F_0000`, and minimal `SCC`/`SWIM`/`53C80` probe stubs.
+  - Support warm Mac reset on 68k `RESET` (`cpu_nreset_out`), low-power standby on `_PowerOff`, and an always-on front Pano button (`<4 s` Power Key / Shut Down, `4–10 s` amber-blink hard reset, `>=10 s` forced power-off, and wake from standby).
 - **Verification:**
-  - Boot the unpatched `368CADFE` Mac IIci ROM in Verilator through hardware diagnostics, Happy/Sad Mac checks, and Slot Manager scan until it enters the blinking `?` floppy search loop (`0` bus-error traps).
+  - `make test-m2-unit test-m2-verilator` passes: unpatched `368CADFE` Mac IIci ROM boots cleanly in Verilator (`0` unexpected bus-error traps).
 
-## M3 — Native RBV Slot `$0` Video, Ariel CLUT & Single-BRAM Scanline Buffer
+## M3 — Native RBV Slot `$0` Video, Ariel CLUT & Single-BRAM Scanline Buffer — Complete
 - **Scope:**
-  - Implement RBV onboard video + Ariel `256×24` CLUT DAC driving G1's `TI THS8135` VGA DAC (`IDT ICS307M` dynamic clock selection).
+  - Implement RBV onboard video + Ariel `256×24` CLUT DAC driving G1's `TI THS8135` VGA DAC (`IDT ICS307M` dynamic clock selection via `BUFGMUX`, with VGA DPMS Off in standby).
   - Single-BRAM (`1 RAMB16`, `2 KB`) scanline buffer supporting:
     - `512×384` (Apple 12" RGB sense `2`) double-scanned to `1024×768@60Hz` (`65.000 MHz`) with **zero LPDDR reads on odd scanlines**.
     - `640×480@60Hz` (Apple 13" RGB sense `6`, `25.175 MHz`).
-  - Full `1-bit`, `4-bit`, and `8-bit` grayscale & color modes selectable via persistent sense config / front button.
+  - Full `1-bit`, `2-bit`, `4-bit`, and `8-bit` grayscale & color modes selectable via the `PanoMac` Control Panel (`cdev`) + `0x3F_0000` SPI config sector.
 - **Verification:**
-  - Capture rendered Mac IIci QuickDraw screen frames (boot gray desktop + `?` floppy icon) from Verilator in `512×384` (doubled) and `640×480` across `1/4/8-bit` color & grayscale, and verify ISE `65 MHz` pixel-domain timing closure.
+  - `make test-m3-unit test-m3-verilator` passes for both `640×480` and `512×384@1024×768`.
 
-## M4 — NuBus Interconnect & Slot `$9` USB Bridge + Decl ROM Framework
+## M4 — NuBus Interconnect & Slot `$9` USB Bridge + Decl ROM Framework — Complete
 - **Scope:**
-  - Implement NuBus slot decoder (`$F900_0000–$FAFF_FFFF`), Slot `$9` `isp1760_bridge` + `USB2513` I2C interface, and Slot `$9` Decl ROM shadow (`$F9FF_0000`, valid Apple sResources + FHeader CRC).
+  - Implement NuBus slot decoder (`$F900_0000–$FAFF_FFFF`), Slot `$9` `isp1760_bridge` + `USB2513` SMBus/I2C interface, and Slot `$9` Decl ROM shadow (`$F9FF_0000`, valid Apple sResources + FHeader CRC).
 - **Verification:**
-  - Unpatched `368CADFE` Mac IIci ROM Slot Manager detects Slot `$9`, executes PrimaryInit/SecondaryInit, and opens the skeleton Slot `$9` driver in Verilator.
+  - `make test-m4-unit test-m4-verilator` passes: unpatched `368CADFE` ROM Slot Manager detects Slot `$9`, executes PrimaryInit/SecondaryInit, and opens `.PanoUSB9`.
 
-## M5 — 68k USB Stack: HID Keyboard & Mouse (ADB / Event Shim)
+## M5 — 68k USB Stack: HID Keyboard & Mouse (ADB / Event Shim) — Complete
 - **Scope:**
-  - Port ISP1760 + `USB2513` hub enumeration and USB HID keyboard/mouse polling directly into the 68k Slot `$9` Decl ROM (`60 Hz` VBL/VIA poll + event injection into Mac OS ADB/Event Manager).
+  - Port ISP1760 + `USB2513` hub enumeration, HID report descriptor parser (supporting composite devices and multi-interface Logitech Unifying receivers), and keyboard/mouse polling into the 68k Slot `$9` Decl ROM (`60 Hz` VBL/VIA poll + event injection into Mac OS low-memory globals and `JGNEFilter` Power Key / `_ShutDown` trampoline).
 - **Verification:**
-  - Verilator USB HID device test confirms keystrokes and mouse movements appear cleanly inside Mac OS System 6 & 7.
+  - `make test-m5-unit test-m5-verilator` passes cleanly.
 
-## M6 — 68k USB Stack: Mass Storage (SCSI Shim) & USB Floppy (`.Sony` Shim)
+## M6 — 68k USB Stack: Mass Storage (SCSI Shim), USB Floppy (`.PanoUSB9`) & ROM Disk — Complete
 - **Scope:**
-  - Implement USB Mass Storage Bulk-Only Transport (`BOT`) in the 68k Slot `$9` Decl ROM exposing raw Apple Partition Map / HFS USB flash drives via `_SCSIDispatch` + bootable NuBus block driver.
-  - Implement USB UFI floppy support in the Slot `$9` Decl ROM hooking `.Sony` (`1.44 MB` HD / `720 KB` DD).
+  - Implement USB Mass Storage Bulk-Only Transport (`BOT`) in the 68k Slot `$9` Decl ROM exposing Apple Partition Map / HFS USB flash drives via both Drive Queue and `_SCSIDispatch` (`SCSI ID 0`).
+  - Implement USB UFI/CBI floppy support in `.PanoUSB9` (`1.44 MB` HD / `720 KB` DD), CBI reset recovery on failed writes, Finder boot auto-mount (`EVT_DISK_INSERT`), and SWIM active-low `SENSE=1` probing.
+  - Add optional LZ4-compressed `PMRD` HFS ROM disk booted via the `$50FF_8000` `32 KB` paged window in LPDDR.
 - **Verification:**
-  - Boot real Macintosh System 6 (`24-bit`) and System 7 (`32-bit`) disk images via simulated USB flash & USB UFI floppy in Verilator to the Finder desktop.
+  - `make test-m6-unit test-m6-verilator test-romdisk-verilator` pass cleanly.
 
-## M7 — Apple Sound Chip (`ASC`) -> `WM8750BL` Audio
+## M7 — Apple Sound Chip (`ASC`) -> `WM8750BL` Audio — Remaining
 - **Scope:**
   - Implement `ASC` (`$50F14000`) dual `1 KB` stereo FIFOs + 4-voice wavetable synthesizer bridged to `WM8750BL` over I2S (`audio_i2s_dma`-derived transmitter).
 - **Verification:**
   - Icarus + Verilator verify Mac IIci startup chime and System 7 alert sound waveforms at I2S pins (`DACLRC`/`DACDAT`).
 
-## M8 — NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM)
+## M8 — NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) — Remaining
 - **Scope:**
   - Map G1's `eth_mac` (`KSZ8721BL` 10/100 MII) into NuBus Slot `$A` (`$FA00_0000`) and build a `68k` `.ENET` Slot `$A` Decl ROM driver compatible with MacTCP, Open Transport, and AppleTalk.
 - **Verification:**
   - Icarus + Verilator loopback and AppleTalk/ARP frame transmit/receive tests pass.
 
-## M9 — Unified 1 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up
-- **Scope:**
-  - Pack compressed `XC3S1600E` bitstream, LZ4-compressed `368CADFE` ROM, Decl ROMs, and `PTCF`/PRAM sectors into stock `1 MB` `M25P80` SPI flash image (`tools/pack_panomac.py`), plus optional uncompressed `4 MB` flash layout.
-  - Close all ISE `XC3S1600E-5FGG320C` timing constraints (`0` errors, `<= 36 RAMB16`).
-  - Hardware bring-up & System 6/7 verification on a connected Panologic G1 unit.
+## M9 — 4 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up — In Progress (Core G1 Bring-Up Complete)
+- **Completed:**
+  - Pack uncompressed `XC3S1600E` bitstream (`746 KB`), LZ4-compressed `368CADFE` ROM, Slot `$9` Decl ROM, `PTCF` default monitor sense, and optional LZ4-compressed `PMRD` HFS ROM disk into a `4 MB` SPI flash layout (`tools/pack_panomac.py`), preserving `0x3F_0000–0x3F_FFFF` for runtime `PTCF` + PRAM persistence.
+  - Close ISE `XC3S1600E-5FGG320C` timing constraints (`0` errors, `19.420 MHz` Fmax > `16.67 MHz` CPU clock, `15/36 RAMB16`).
+  - Hardware bring-up on Panologic G1: verified System 6.0.8 and System 7 desktop boot, USB keyboard/mouse, USB flash drive, USB floppy read/write, SPI ROM disk (`macrd` / `macrd7`), Restart, Shut Down standby, Pano button power/reset control, and the `PanoMac` Control Panel + standalone `PanoMac App` (`fw/cdev_panomac/`, `tools/mk_cdev_pkg.py`, `make test-cdev-unit`).
+- **Remaining:**
+  - Integrate M7 (`ASC` I2S audio) and M8 (NuBus Slot `$A` Ethernet) into the final Panologic G1 bitstream and flash images (`<= 36 RAMB16`, `0` timing errors).
 
-## M10 (Optional) — FAT32 Disk Image Mounting from USB Sticks
+## M10 (Optional) — FAT32 Disk Image Mounting from USB Sticks — Remaining
 - **Scope:**
-  - Add read/write FAT32 container parsing in the Slot `$9` Decl ROM to mount `.hda`/`.dsk`/`.img` files from standard FAT32 USB flash drives as SCSI disks and `.Sony` floppies.
+  - Add read/write FAT32 container parsing in the Slot `$9` Decl ROM to mount `.hda`/`.dsk`/`.img` files from standard FAT32 USB flash drives as SCSI disks and floppy drives.

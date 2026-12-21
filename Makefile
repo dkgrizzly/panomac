@@ -47,7 +47,8 @@ PANOMAC_M1_VERILOG := \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
         panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check \
-        panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator clean
+        panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator \
+        panomac-cdev test-cdev-unit clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -77,6 +78,8 @@ help:
 	@echo "  make panomac-g1-bit        - Build full Panologic G1 bitstream + compressed .bin"
 	@echo "  make spi-over-jtag-g1-bit  - Build XC3S1600E SPI-over-JTAG bridge bitstream"
 	@echo "  make panomac-g1-images     - Pack 1 MB & 4 MB (macrd/macrd7) SPI flash images"
+	@echo "  make panomac-cdev          - Build PanoMac.cdev.bin & 1.44 MB panomac_tools.dsk"
+	@echo "  make test-cdev-unit        - Verify PanoMac Control Panel resource/HFS packaging"
 	@echo "  make test-romdisk-verilator - Verify PMRD ROM disk boot in Verilator"
 	@echo "  make clean                 - Remove build artifacts"
 
@@ -398,6 +401,36 @@ panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_dec
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
 			--slot9 $(BUILD_DIR)/slot9_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
 	fi
+
+$(BUILD_DIR)/panomac_cdev.elf: $(BUILD_DIR) fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panomac_cdev.bin: $(BUILD_DIR)/panomac_cdev.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/panomac_app.elf: $(BUILD_DIR) fw/cdev_panomac/app.ld fw/cdev_panomac/app_entry.S fw/cdev_panomac/app_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panomac/app.ld fw/cdev_panomac/app_entry.S fw/cdev_panomac/app_main.c fw/cdev_panomac/panomac_ui.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panomac_app.bin: $(BUILD_DIR)/panomac_app.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin tools/mk_cdev_pkg.py
+	$(PYTHON) tools/mk_cdev_pkg.py --cdev-bin $(BUILD_DIR)/panomac_cdev.bin \
+		--macbin-out $(BUILD_DIR)/PanoMac.cdev.bin \
+		--app-bin $(BUILD_DIR)/panomac_app.bin \
+		--app-macbin-out $(BUILD_DIR)/PanoMacApp.bin \
+		--dsk-out $(BUILD_DIR)/panomac_tools.dsk
+
+test-cdev-unit: panomac-cdev
+	$(PYTHON) tools/mk_cdev_pkg.py --self-test
 
 $(BUILD_DIR)/rd_bootblock.bin: $(BUILD_DIR) fw/test_romdisk/rd_bootblock.S
 	$(M68K_AS) -m68020 fw/test_romdisk/rd_bootblock.S -o $(BUILD_DIR)/rd_bootblock.o

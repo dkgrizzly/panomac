@@ -126,11 +126,13 @@ module panomac_g1_top #(
 
     wire pix_clk;
     wire pix_clk_sel_ext;
+    wire power_off;
+    wire lpddr_rst_n;
 `ifdef SIMULATION
     assign pix_clk    = pix_clk_sel_ext ? idt_clk1 : pix_clk_25_raw;
-    assign vga_clk    = ~pix_clk;
-    assign uhub_clkin = clk_24;
-    assign usb_clkin  = clk_12_q;
+    assign vga_clk    = power_off ? 1'b0 : ~pix_clk;
+    assign uhub_clkin = power_off ? 1'b0 : clk_24;
+    assign usb_clkin  = power_off ? 1'b0 : clk_12_q;
 `else
     wire idt_clk1_ibuf;
     IBUFG u_ibufg_idt_clk1 (
@@ -144,6 +146,30 @@ module panomac_g1_top #(
         .O  (pix_clk)
     );
 
+    (* ASYNC_REG = "TRUE" *) reg power_off_24_s0 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg power_off_24    = 1'b0;
+    always @(posedge clk_24 or negedge rst_n) begin
+        if (!rst_n) begin
+            power_off_24_s0 <= 1'b0;
+            power_off_24    <= 1'b0;
+        end else begin
+            power_off_24_s0 <= power_off;
+            power_off_24    <= power_off_24_s0;
+        end
+    end
+
+    (* ASYNC_REG = "TRUE" *) reg power_off_pix_s0 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg power_off_pix    = 1'b0;
+    always @(posedge pix_clk or negedge rst_n) begin
+        if (!rst_n) begin
+            power_off_pix_s0 <= 1'b0;
+            power_off_pix    <= 1'b0;
+        end else begin
+            power_off_pix_s0 <= power_off;
+            power_off_pix    <= power_off_pix_s0;
+        end
+    end
+
     ODDR2 #(
         .DDR_ALIGNMENT ("NONE"),
         .INIT          (1'b0),
@@ -153,7 +179,7 @@ module panomac_g1_top #(
         .C0 (clk_24),
         .C1 (~clk_24),
         .CE (1'b1),
-        .D0 (1'b1),
+        .D0 (~power_off_24),
         .D1 (1'b0),
         .R  (1'b0),
         .S  (1'b0)
@@ -168,8 +194,8 @@ module panomac_g1_top #(
         .C0 (clk_24),
         .C1 (~clk_24),
         .CE (1'b1),
-        .D0 (clk_12_q),
-        .D1 (clk_12_q),
+        .D0 (clk_12_q && !power_off_24),
+        .D1 (clk_12_q && !power_off_24),
         .R  (1'b0),
         .S  (1'b0)
     );
@@ -184,7 +210,7 @@ module panomac_g1_top #(
         .C1 (~pix_clk),
         .CE (1'b1),
         .D0 (1'b0),
-        .D1 (1'b1),
+        .D1 (~power_off_pix),
         .R  (1'b0),
         .S  (1'b0)
     );
@@ -206,7 +232,7 @@ module panomac_g1_top #(
         .SIM_FAST_INIT (SIM_FAST_INIT)
     ) u_lpddr (
         .clk_25       (clk_25),
-        .rst_n        (rst_n),
+        .rst_n        (lpddr_rst_n),
         .clk_100      (clk_100),
         .clk_50       (clk_50),
         .rd_tap       (lpddr_rd_tap),
@@ -248,12 +274,13 @@ module panomac_g1_top #(
 
     // Pre-boot hardware liveness LEDs (active-low on G1):
     //   !rst_n (DCM locking / POR): White (R+G+B on)
+    //   power_off (standby): OFF (R+G+B off)
     //   rst_n && CPU has not written GPIO_OUT yet: Magenta (R+B on)
-    //   Otherwise: software GPIO_OUT (Blue -> Cyan -> Green / Red)
+    //   Otherwise: software GPIO_OUT / amber-blink override
     wire soc_leds_idle = soc_led_red && soc_led_green && soc_led_blue;
-    assign led_red   = !rst_n ? 1'b0 : (soc_leds_idle ? 1'b0 : soc_led_red);
-    assign led_green = !rst_n ? 1'b0 : (soc_leds_idle ? 1'b1 : soc_led_green);
-    assign led_blue  = !rst_n ? 1'b0 : (soc_leds_idle ? 1'b0 : soc_led_blue);
+    assign led_red   = !rst_n ? 1'b0 : (power_off ? 1'b1 : (soc_leds_idle ? 1'b0 : soc_led_red));
+    assign led_green = !rst_n ? 1'b0 : (power_off ? 1'b1 : (soc_leds_idle ? 1'b1 : soc_led_green));
+    assign led_blue  = !rst_n ? 1'b0 : (power_off ? 1'b1 : (soc_leds_idle ? 1'b0 : soc_led_blue));
 
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -309,6 +336,8 @@ module panomac_g1_top #(
         .uhub_hs_ind     (uhub_hs_ind),
         .uhub_scl        (uhub_scl),
         .uhub_sda        (uhub_sda),
+        .power_off_out   (power_off),
+        .lpddr_rst_n_out (lpddr_rst_n),
         .dbg_sys_scratch (dbg_sys_scratch),
         .dbg_pmmu_cnt    (dbg_pmmu_cnt),
         .dbg_cpu_addr    (dbg_cpu_addr),

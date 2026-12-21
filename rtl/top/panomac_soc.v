@@ -90,6 +90,8 @@ module panomac_soc #(
 `endif
 
     // Status / Simulation Observability
+    output wire        power_off_out,
+    output wire        lpddr_rst_n_out,
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
     output wire [31:0] dbg_cpu_addr,
@@ -142,6 +144,46 @@ module panomac_soc #(
     assign dbg_pmmu_cnt    = pmmu_cnt;
 
     // -------------------------------------------------------------------------
+    // Always-On Power, Reset & Pano Button Controller (clk_25, POR rst_n)
+    // -------------------------------------------------------------------------
+    localparam [4:0]  US_DIV_MAX   = CPU_CLK_MHZ - 1;
+    localparam [15:0] BTN_DB_MAX   = (SIM_FAST_TICK != 0) ? 16'd4     : 16'd20000;
+    localparam [23:0] HOLD_4S_US   = (SIM_FAST_TICK != 0) ? 24'd80    : 24'd4000000;
+    localparam [23:0] HOLD_10S_US  = (SIM_FAST_TICK != 0) ? 24'd200   : 24'd10000000;
+    localparam [19:0] OFF_HZ_US    = (SIM_FAST_TICK != 0) ? 20'd2500  : 20'd1000000;
+
+    reg [4:0]  us_div           = 5'd0;
+    wire       us_tick          = (us_div == US_DIV_MAX);
+    reg [19:0] off_hz_cnt       = 20'd0;
+    reg        off_tick_1hz     = 1'b0;
+
+    reg [1:0]  pwr_btn_sync     = 2'b00;
+    reg        btn_deb          = 1'b0;
+    reg [15:0] btn_db_cnt       = 16'd0;
+    reg [23:0] hold_us          = 24'd0;
+
+    reg        power_off        = 1'b0;
+    reg [4:0]  cold_rst_cnt     = 5'd0;
+    reg        btn_short_pend   = 1'b0;
+    reg        ignore_until_rel = 1'b0;
+    reg        reg_cold_on_reset= 1'b0;
+    reg        reg_pram_seeded  = 1'b0;
+    reg        last_reset_warm  = 1'b0;
+    reg        adb_pwr_trig     = 1'b0;
+    reg        rbv_power_off_d  = 1'b0;
+    reg        cpu_nreset_out_d = 1'b1;
+    reg        warm_rst_n_r     = 1'b1;
+
+    wire       rbv_power_off;
+    wire       soc_rst_n        = rst_n && !power_off && (cold_rst_cnt == 5'd0);
+    wire       mac_warm_rst_n   = soc_rst_n && warm_rst_n_r;
+    wire       warm_rst_trig    = soc_rst_n && !reg_boot_overlay && !cpu_nreset_out && cpu_nreset_out_d && !reg_cold_on_reset;
+    reg        reg_warm_pend    = 1'b0;
+
+    assign power_off_out   = power_off;
+    assign lpddr_rst_n_out = soc_rst_n;
+
+    // -------------------------------------------------------------------------
     // TG68K.C CPU (68020 mode: CPU = 2'b11) + Interrupts + Bus Error
     // -------------------------------------------------------------------------
     wire [31:0] cpu_addr;
@@ -191,7 +233,7 @@ module panomac_soc #(
     ) u_tg68k (
 `endif
         .clk            (clk_25),
-        .nReset         (rst_n),
+        .nReset         (soc_rst_n),
         .clkena_in      (cpu_clkena),
         .data_in        (cpu_rdata_raw),
         .IPL            (cpu_ipl),
@@ -276,7 +318,7 @@ module panomac_soc #(
 
     mac_pmmu_stub u_pmmu_stub (
         .clk          (clk_25),
-        .rst_n        (rst_n),
+        .rst_n        (mac_warm_rst_n),
         .pmmu_stub_en (reg_pmmu_stub_en),
         .pmmu_op      (cpu_pmmu_op),
         .pmmu_cnt     (pmmu_cnt)
@@ -300,8 +342,8 @@ module panomac_soc #(
             boot_rom_word <= boot_rom[cpu_addr[11:2]];
     end
 
-    always @(posedge clk_25 or negedge rst_n) begin
-        if (!rst_n) begin
+    always @(posedge clk_25 or negedge soc_rst_n) begin
+        if (!soc_rst_n) begin
             boot_rom_pending <= 1'b0;
             boot_rom_half    <= 1'b0;
         end else if (boot_rom_pending) begin
@@ -344,8 +386,8 @@ module panomac_soc #(
         end
     end
 
-    always @(posedge clk_25 or negedge rst_n) begin
-        if (!rst_n)
+    always @(posedge clk_25 or negedge soc_rst_n) begin
+        if (!soc_rst_n)
             boot_sram_pending <= 1'b0;
         else if (boot_sram_pending)
             boot_sram_pending <= 1'b0;
@@ -386,9 +428,18 @@ module panomac_soc #(
     wire       rbv_vid_blank;
     wire       vid_vblank_25;
 
-    localparam [4:0] US_DIV_MAX = CPU_CLK_MHZ - 1;
-    reg [4:0]  us_div      = 5'd0;
     reg [31:0] reg_time_us = 32'd0;
+
+    wire [31:0] sys_pwr_word = {
+        15'd0,
+        last_reset_warm,
+        7'd0,
+        reg_pram_seeded,
+        5'd0,
+        btn_deb,
+        reg_cold_on_reset,
+        btn_short_pend
+    };
 
     reg [31:0] sys_rd_word;
     always @(*) begin
@@ -403,12 +454,144 @@ module panomac_soc #(
             4'd7: sys_rd_word = reg_time_us;
             4'd8: sys_rd_word = reg_romdisk_blocks;
             4'd9: sys_rd_word = {25'd0, reg_rd_page};
+            4'd10: sys_rd_word = sys_pwr_word;
             default: sys_rd_word = 32'd0;
         endcase
     end
 
+    wire sys_pwr_wr_go = soc_rst_n && bus_active && sel_sys_regs && !sys_pending &&
+                         is_write && (cpu_addr[5:2] == 4'd10);
+
     always @(posedge clk_25 or negedge rst_n) begin
         if (!rst_n) begin
+            us_div            <= 5'd0;
+            off_hz_cnt        <= 20'd0;
+            off_tick_1hz      <= 1'b0;
+            pwr_btn_sync      <= 2'b00;
+            btn_deb           <= 1'b0;
+            btn_db_cnt        <= 16'd0;
+            hold_us           <= 24'd0;
+            power_off         <= 1'b0;
+            cold_rst_cnt      <= 5'd0;
+            btn_short_pend    <= 1'b0;
+            ignore_until_rel  <= 1'b0;
+            reg_cold_on_reset <= 1'b0;
+            reg_pram_seeded   <= 1'b0;
+            last_reset_warm   <= 1'b0;
+            adb_pwr_trig      <= 1'b0;
+            rbv_power_off_d   <= 1'b0;
+            cpu_nreset_out_d  <= 1'b1;
+            warm_rst_n_r      <= 1'b1;
+        end else begin
+            off_tick_1hz     <= 1'b0;
+            adb_pwr_trig     <= 1'b0;
+            rbv_power_off_d  <= rbv_power_off && soc_rst_n;
+            cpu_nreset_out_d <= cpu_nreset_out;
+            warm_rst_n_r     <= warm_rst_trig ? 1'b0 : 1'b1;
+
+            pwr_btn_sync <= {pwr_btn_sync[0], button};
+
+            if (us_tick)
+                us_div <= 5'd0;
+            else
+                us_div <= us_div + 5'd1;
+
+            if (us_tick) begin
+                if (off_hz_cnt + 20'd1 >= OFF_HZ_US) begin
+                    off_hz_cnt   <= 20'd0;
+                    off_tick_1hz <= 1'b1;
+                end else begin
+                    off_hz_cnt <= off_hz_cnt + 20'd1;
+                end
+
+                if (pwr_btn_sync[1] != btn_deb) begin
+                    if (btn_db_cnt >= BTN_DB_MAX) begin
+                        btn_db_cnt <= 16'd0;
+                        btn_deb    <= pwr_btn_sync[1];
+                        if (!pwr_btn_sync[1]) begin
+                            // Button released
+                            if (ignore_until_rel) begin
+                                ignore_until_rel <= 1'b0;
+                            end else if (!power_off) begin
+                                if (hold_us >= HOLD_4S_US) begin
+                                    cold_rst_cnt    <= 5'd31;
+                                    last_reset_warm <= 1'b0;
+                                end else begin
+                                    btn_short_pend <= 1'b1;
+                                end
+                            end
+                            hold_us <= 24'd0;
+                        end else begin
+                            hold_us <= 24'd0;
+                        end
+                    end else begin
+                        btn_db_cnt <= btn_db_cnt + 16'd1;
+                    end
+                end else begin
+                    btn_db_cnt <= 16'd0;
+                    if (!power_off && btn_deb && !ignore_until_rel) begin
+                        if (hold_us >= HOLD_10S_US) begin
+                            power_off        <= 1'b1;
+                            ignore_until_rel <= 1'b1;
+                            btn_short_pend   <= 1'b0;
+                            hold_us          <= 24'd0;
+                        end else begin
+                            hold_us <= hold_us + 24'd1;
+                        end
+                    end
+                end
+            end
+
+            if (cold_rst_cnt != 5'd0)
+                cold_rst_cnt <= cold_rst_cnt - 5'd1;
+
+            if (power_off) begin
+                reg_cold_on_reset <= 1'b0;
+                btn_short_pend    <= 1'b0;
+                if (btn_deb && !ignore_until_rel) begin
+                    power_off        <= 1'b0;
+                    ignore_until_rel <= 1'b1;
+                    cold_rst_cnt     <= 5'd31;
+                    last_reset_warm  <= 1'b0;
+                end
+            end else begin
+                if (sys_pwr_wr_go) begin
+                    if (cpu_wstrb[0]) begin
+                        if (cpu_wdata[0])
+                            btn_short_pend <= 1'b0;
+                        if (cpu_wdata[1])
+                            reg_cold_on_reset <= 1'b1;
+                        if (cpu_wdata[2])
+                            adb_pwr_trig <= 1'b1;
+                        if (cpu_wdata[3]) begin
+                            power_off      <= 1'b1;
+                            btn_short_pend <= 1'b0;
+                        end
+                    end
+                    if (cpu_wstrb[1] && cpu_wdata[8])
+                        reg_pram_seeded <= 1'b1;
+                end
+
+                if (!reg_boot_overlay && rbv_power_off && !rbv_power_off_d && soc_rst_n) begin
+                    power_off      <= 1'b1;
+                    btn_short_pend <= 1'b0;
+                end
+
+                if (soc_rst_n && !reg_boot_overlay && !cpu_nreset_out && cpu_nreset_out_d) begin
+                    if (reg_cold_on_reset) begin
+                        reg_cold_on_reset <= 1'b0;
+                        cold_rst_cnt      <= 5'd31;
+                        last_reset_warm   <= 1'b0;
+                    end else begin
+                        last_reset_warm   <= 1'b1;
+                    end
+                end
+            end
+        end
+    end
+
+    always @(posedge clk_25 or negedge soc_rst_n) begin
+        if (!soc_rst_n) begin
             reg_boot_overlay   <= 1'b1;
             reg_rom_overlay    <= 1'b0;
             reg_rom_wp         <= 1'b0;
@@ -420,6 +603,7 @@ module panomac_soc #(
             reg_fp24_hi        <= 4'd0;
             reg_fp24_lo15      <= 1'b0;
             reg_fp24_seen      <= 1'b0;
+            reg_warm_pend      <= 1'b0;
             reg_pmmu_stub_en   <= 1'b1;
             reg_rd_tap         <= 3'd4;
             cache_flush_req    <= 1'b0;
@@ -436,18 +620,30 @@ module panomac_soc #(
             sys_rdata        <= 16'd0;
             mac_io_pending   <= 1'b0;
             berr_pending     <= 1'b0;
-            us_div           <= 5'd0;
             reg_time_us      <= 32'd0;
         end else begin
             cache_flush_req  <= 1'b0;
             pram_mmio_we     <= 1'b0;
             pram_clear_dirty <= 1'b0;
 
-            if (us_div == US_DIV_MAX) begin
-                us_div      <= 5'd0;
+            if (us_tick)
                 reg_time_us <= reg_time_us + 32'd1;
-            end else begin
-                us_div <= us_div + 5'd1;
+
+            if (warm_rst_trig) begin
+                cache_flush_req <= 1'b1;
+                reg_mmu_active  <= 1'b0;
+                reg_fp24_hi     <= 4'd0;
+                reg_fp24_lo15   <= 1'b0;
+                reg_fp24_seen   <= 1'b0;
+                if (cpu_addr[31:28] == 4'h4) begin
+                    reg_mmu_32bit <= 1'b1;
+                    reg_warm_pend <= 1'b0;
+                end else begin
+                    reg_warm_pend <= 1'b1;
+                end
+            end else if (reg_warm_pend && (cpu_addr[31:28] == 4'h4)) begin
+                reg_mmu_32bit <= 1'b1;
+                reg_warm_pend <= 1'b0;
             end
 
             // Snoop SetupMMU fp@(-24) = 0x01800000 - vram_sz (phys LPDDR 0x017F_FFCC..CF)
@@ -564,7 +760,7 @@ module panomac_soc #(
     mac_rtc_pram u_rtc_pram (
         .clk             (clk_25),
         .rst_n           (rst_n),
-        .tick_1hz        (tick_1hz),
+        .tick_1hz        (power_off ? off_tick_1hz : tick_1hz),
         .rtc_enb_n       (rtc_enb_n),
         .rtc_clk         (rtc_clk),
         .rtc_data_in     (rtc_data_out),
@@ -581,7 +777,7 @@ module panomac_soc #(
         .SIM_FAST_TICK (SIM_FAST_TICK)
     ) u_via1 (
         .clk         (clk_25),
-        .rst_n       (rst_n),
+        .rst_n       (mac_warm_rst_n),
         .req_valid   (bus_active && sel_via1),
         .req_write   (is_write),
         .addr        (cpu_addr[12:0]),
@@ -596,6 +792,7 @@ module panomac_soc #(
         .rtc_data_in (rtc_data_in),
         .tick_1hz    (tick_1hz),
         .porta_strap (8'hC7),
+        .adb_pwr_trig(adb_pwr_trig),
         .via1_irq    (via1_irq)
     );
 
@@ -605,7 +802,7 @@ module panomac_soc #(
         .SIM_FAST_TICK (SIM_FAST_TICK)
     ) u_rbv (
         .clk          (clk_25),
-        .rst_n        (rst_n),
+        .rst_n        (mac_warm_rst_n),
         .req_valid    (bus_active && sel_rbv),
         .req_write    (is_write),
         .addr         (cpu_addr[4:0]),
@@ -621,6 +818,7 @@ module panomac_soc #(
         .vid_vblank   (vid_vblank_25),
         .rbv_depth    (rbv_depth),
         .rbv_vid_blank(rbv_vid_blank),
+        .rbv_power_off(rbv_power_off),
         .rbv_irq      (rbv_irq)
     );
 
@@ -637,7 +835,7 @@ module panomac_soc #(
 
     mac_rbv_video u_video (
         .clk_25          (clk_25),
-        .rst_n           (rst_n),
+        .rst_n           (soc_rst_n),
         .pix_clk         (pix_clk),
         .ariel_valid     (bus_active && sel_ariel),
         .ariel_write     (is_write),
@@ -670,7 +868,7 @@ module panomac_soc #(
 
     mac_io_stubs u_io_stubs (
         .clk       (clk_25),
-        .rst_n     (rst_n),
+        .rst_n     (mac_warm_rst_n),
         .req_valid (bus_active && sel_io_stubs),
         .req_write (is_write),
         .addr      (cpu_addr[23:0]),
@@ -697,7 +895,7 @@ module panomac_soc #(
 
     mac_l1_cache u_l1_cache (
         .clk       (clk_25),
-        .rst_n     (rst_n),
+        .rst_n     (soc_rst_n),
         .cache_en  (reg_cache_en),
         .flush_req (cache_flush_req),
         .flushing  (cache_flushing),
@@ -744,8 +942,8 @@ module panomac_soc #(
     assign vid_dma_rvalid = (arb_state != ARB_IDLE) && arb_owner && mem_rvalid;
     assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && !arb_owner && mem_rvalid;
 
-    always @(posedge clk_25 or negedge rst_n) begin
-        if (!rst_n) begin
+    always @(posedge clk_25 or negedge soc_rst_n) begin
+        if (!soc_rst_n) begin
             arb_state <= ARB_IDLE;
             arb_owner <= 1'b0;
         end else begin
@@ -784,7 +982,7 @@ module panomac_soc #(
     reg  [31:0] m_hrdata;
     wire        m_hready_in;
 
-    wire        m_is_pano = (m_haddr[31:16] == 16'hF001) || (m_haddr[23:12] == 12'hFF1);
+    wire        m_is_pano = (m_haddr[31:16] == 16'hF001) || (m_haddr[23:14] == 10'h3FC);
     wire        gpio_hsel = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd1);
     wire        spi_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd2);
     wire        idt_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd3);
@@ -813,8 +1011,8 @@ module panomac_soc #(
         else               m_hrdata = 32'd0;
     end
 
-    always @(posedge clk_25 or negedge rst_n) begin
-        if (!rst_n) begin
+    always @(posedge clk_25 or negedge soc_rst_n) begin
+        if (!soc_rst_n) begin
             dph_gpio <= 1'b0;
             dph_spi  <= 1'b0;
             dph_idt  <= 1'b0;
@@ -829,7 +1027,7 @@ module panomac_soc #(
 
     m68k_ahb_bridge u_ahb_bridge (
         .clk       (clk_25),
-        .rst_n     (rst_n),
+        .rst_n     (soc_rst_n),
         .req_valid (ahb_sel_bus),
         .req_write (is_write),
         .req_addr  (cpu_addr),
@@ -846,13 +1044,23 @@ module panomac_soc #(
         .hready_in (m_hready_in)
     );
 
+    wire gpio_led_red;
+    wire gpio_led_green;
+    wire gpio_led_blue;
+    wire led_amber_arm = !power_off && btn_deb && !ignore_until_rel && (hold_us >= HOLD_4S_US);
+    wire amber_on      = hold_us[17];
+
+    assign led_red   = power_off ? 1'b1 : (led_amber_arm ? ~amber_on : gpio_led_red);
+    assign led_green = power_off ? 1'b1 : (led_amber_arm ? ~amber_on : gpio_led_green);
+    assign led_blue  = power_off ? 1'b1 : (led_amber_arm ? 1'b1      : gpio_led_blue);
+
     gpio_ctrl #(
         .CLK_MHZ        (CPU_CLK_MHZ),
         .BTN_ACTIVE_LOW (0),
         .LED_ACTIVE_LOW (1)
     ) u_gpio (
         .clk          (clk_25),
-        .rst_n        (rst_n),
+        .rst_n        (soc_rst_n),
         .hsel         (gpio_hsel),
         .htrans       (m_htrans),
         .hwrite       (m_hwrite),
@@ -863,9 +1071,9 @@ module panomac_soc #(
         .hreadyout    (gpio_hreadyout),
         .hresp        (gpio_hresp),
         .button       (button),
-        .led_red      (led_red),
-        .led_green    (led_green),
-        .led_blue     (led_blue),
+        .led_red      (gpio_led_red),
+        .led_green    (gpio_led_green),
+        .led_blue     (gpio_led_blue),
         .usb_rst_n    (usb_rst_n),
         .uhub_rst_n   (uhub_rst_n),
         .eth_rst_n    (eth_rst_n),
@@ -877,7 +1085,7 @@ module panomac_soc #(
 
     spi_master u_spi (
         .clk       (clk_25),
-        .rst_n     (rst_n),
+        .rst_n     (soc_rst_n),
         .hsel      (spi_hsel),
         .htrans    (m_htrans),
         .hwrite    (m_hwrite),
@@ -898,7 +1106,7 @@ module panomac_soc #(
         .INTERNAL_MCLK_SEL(0)
     ) u_idt_i2c (
         .clk               (clk_25),
-        .rst_n             (rst_n),
+        .rst_n             (soc_rst_n),
         .hsel              (idt_hsel),
         .htrans            (m_htrans),
         .hwrite            (m_hwrite),
@@ -926,7 +1134,7 @@ module panomac_soc #(
 
     isp1760_bridge u_usb (
         .clk               (clk_25),
-        .rst_n             (rst_n),
+        .rst_n             (soc_rst_n),
         .usb_dcm_locked    (usb_dcm_locked),
         .hsel              (usb_hsel),
         .htrans            (m_htrans),
