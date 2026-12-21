@@ -29,6 +29,14 @@ static uint16_t rd16be(const uint8_t *p)
     return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
 }
 
+static void wr32be(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
 static uint32_t rd32be(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -95,67 +103,135 @@ int usb_msc_parse_apm_entry(const uint8_t blk[512], uint32_t *out_start,
  *   +2: scParam1 (uint32, e.g. buffer ptr)
  *   +6: scParam2 (uint32, e.g. byte count or loop count)
  */
-int usb_scsi_run_tib(const uint8_t *tib_ptr, uint8_t *xfer_buf, uint32_t max_len,
+static int tib_advance_loop(usb_tib_cursor_t *c, uint32_t p1, uint32_t p2)
+{
+    uint8_t d = c->loop_depth;
+    if (d == 0u || c->loop_ptr[d - 1u] != c->cur) {
+        if (d >= 4u)
+            return -1;
+        c->loop_ptr[d] = c->cur;
+        c->loop_rem[d] = p2;
+        c->loop_depth  = (uint8_t)(d + 1u);
+        d++;
+    }
+    if (c->loop_rem[d - 1u] > 1u) {
+        c->loop_rem[d - 1u]--;
+        c->cur += (int32_t)p1;
+    } else {
+        c->loop_depth = (uint8_t)(d - 1u);
+        c->cur += 10u;
+    }
+    c->elem_off = 0u;
+    return 0;
+}
+
+void usb_scsi_tib_init(usb_tib_cursor_t *c, const uint8_t *tib_ptr)
+{
+    msc_zero(c, (uint32_t)sizeof(*c));
+    c->cur = tib_ptr;
+}
+
+int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
                       uint8_t is_write, uint32_t *out_bytes)
 {
-    if (!tib_ptr)
+    if (!c || !c->cur)
         return -1;
 
-    const uint8_t *cur_tib = tib_ptr;
     uint32_t offset = 0u;
-
-    for (uint32_t steps = 0u; steps < 256u; steps++) {
-        uint16_t op = rd16be(cur_tib + 0u);
-        uint32_t p1 = rd32be(cur_tib + 2u);
-        uint32_t p2 = rd32be(cur_tib + 6u);
+    while (c->steps < 4096u) {
+        c->steps++;
+        uint16_t op = rd16be(c->cur + 0u);
+        uint32_t p1 = rd32be(c->cur + 2u);
+        uint32_t p2 = rd32be(c->cur + 6u);
 
         if (op == 7u /* scStop */ || op == 8u /* scComp */) {
             if (out_bytes)
                 *out_bytes = offset;
             return 0;
         } else if (op == 6u /* scNop */) {
-            cur_tib += 10u;
+            c->cur     += 10u;
+            c->elem_off = 0u;
         } else if (op == 1u /* scInc */ || op == 2u /* scNoInc */) {
             uint8_t *mem = (uint8_t *)(uintptr_t)p1;
             uint32_t cnt = p2;
-            for (uint32_t i = 0u; i < cnt; i++) {
-                uint8_t *dst = (op == 1u) ? (mem + i) : mem;
-                if (is_write) {
-                    if (xfer_buf && offset < max_len)
-                        xfer_buf[offset] = *dst;
-                } else {
-                    if (xfer_buf && offset < max_len)
-                        *dst = xfer_buf[offset];
+            while (c->elem_off < cnt) {
+                if (offset >= max_bytes) {
+                    if (out_bytes)
+                        *out_bytes = offset;
+                    return 1;
                 }
+                uint8_t *dst = (op == 1u) ? (mem + c->elem_off) : mem;
+                if (is_write) {
+                    if (buf)
+                        buf[offset] = *dst;
+                } else {
+                    if (buf)
+                        *dst = buf[offset];
+                }
+                c->elem_off++;
                 offset++;
             }
-            cur_tib += 10u;
+            c->cur     += 10u;
+            c->elem_off = 0u;
         } else if (op == 3u /* scAdd */) {
-            uint32_t *addr_slot = (uint32_t *)(uintptr_t)p1;
-            *addr_slot += p2;
-            cur_tib += 10u;
+            uint8_t *slot = (uint8_t *)(uintptr_t)p1;
+            wr32be(slot, rd32be(slot) + p2);
+            c->cur     += 10u;
+            c->elem_off = 0u;
         } else if (op == 4u /* scMove */) {
-            uint32_t *src = (uint32_t *)(uintptr_t)p1;
-            uint32_t *dst = (uint32_t *)(uintptr_t)p2;
-            *dst = *src;
-            cur_tib += 10u;
+            const uint8_t *src = (const uint8_t *)(uintptr_t)p1;
+            uint8_t *dst       = (uint8_t *)(uintptr_t)p2;
+            for (uint32_t b = 0u; b < 4u; b++)
+                dst[b] = src[b];
+            c->cur     += 10u;
+            c->elem_off = 0u;
         } else if (op == 5u /* scLoop */) {
-            if (p2 > 1u) {
-                uint8_t *w_tib = (uint8_t *)(uintptr_t)cur_tib;
-                uint32_t next_cnt = p2 - 1u;
-                w_tib[6] = (uint8_t)(next_cnt >> 24);
-                w_tib[7] = (uint8_t)(next_cnt >> 16);
-                w_tib[8] = (uint8_t)(next_cnt >> 8);
-                w_tib[9] = (uint8_t)(next_cnt & 0xFFu);
-                cur_tib += (int32_t)p1;
-            } else {
-                cur_tib += 10u;
-            }
+            if (tib_advance_loop(c, p1, p2) < 0)
+                return -1;
         } else {
             return -1;
         }
     }
     return -1;
+}
+
+uint32_t usb_scsi_tib_measure(const uint8_t *tib_ptr)
+{
+    if (!tib_ptr)
+        return 0u;
+
+    usb_tib_cursor_t c;
+    usb_scsi_tib_init(&c, tib_ptr);
+    uint32_t total = 0u;
+
+    while (c.steps < 4096u) {
+        c.steps++;
+        uint16_t op = rd16be(c.cur + 0u);
+        uint32_t p1 = rd32be(c.cur + 2u);
+        uint32_t p2 = rd32be(c.cur + 6u);
+
+        if (op == 7u || op == 8u)
+            return total;
+        if (op == 1u || op == 2u) {
+            total += p2;
+            c.cur += 10u;
+        } else if (op == 5u) {
+            if (tib_advance_loop(&c, p1, p2) < 0)
+                return total;
+        } else {
+            c.cur += 10u;
+        }
+    }
+    return total;
+}
+
+int usb_scsi_run_tib(const uint8_t *tib_ptr, uint8_t *xfer_buf, uint32_t max_len,
+                     uint8_t is_write, uint32_t *out_bytes)
+{
+    usb_tib_cursor_t c;
+    usb_scsi_tib_init(&c, tib_ptr);
+    int rc = usb_scsi_tib_step(&c, xfer_buf, max_len, is_write, out_bytes);
+    return (rc < 0) ? -1 : 0;
 }
 
 #ifndef HOST_UNIT_TEST
@@ -362,6 +438,38 @@ static int ufi_query_capacity(usb9_state_t *st, usb_msc_drive_t *drv,
     return 0;
 }
 
+void usb_msc_refresh_apm(usb9_state_t *st, usb_msc_drive_t *drv)
+{
+    if (!st || !drv || drv->is_ufi || drv->is_romdisk || drv->block_count <= 16u)
+        return;
+
+    drv->part_lba    = 0u;
+    drv->part_blocks = drv->block_count;
+
+    uint32_t map_entries = 16u;
+    for (uint32_t lba = 1u; lba <= map_entries && lba <= 32u; lba++) {
+        uint8_t cdb_r[10] = {
+            0x28u, 0u, 0u, 0u, 0u, (uint8_t)lba, 0u, 0u, 1u, 0u
+        };
+        if (usb_msc_scsi_cmd(st, drv, cdb_r, 10u, st->sec_buf, 512u, 1u) < 0)
+            break;
+        uint32_t pstart = 0u, pcnt = 0u, me = 0u;
+        int apm = usb_msc_parse_apm_entry(st->sec_buf, &pstart, &pcnt, &me);
+        if (apm < 0)
+            break;
+        if (me > 0u && me < map_entries)
+            map_entries = me;
+        if (apm == 1 && pcnt > 0u && pstart + pcnt <= drv->block_count) {
+            drv->part_lba    = pstart;
+            drv->part_blocks = pcnt;
+            break;
+        }
+    }
+
+    drv->dqe.dQDrvSz  = (uint16_t)(drv->part_blocks & 0xFFFFu);
+    drv->dqe.dQDrvSz2 = (uint16_t)(drv->part_blocks >> 16);
+}
+
 int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
 {
     if (!st || !drv || dev_idx >= USB_MAX_DEVS)
@@ -422,28 +530,7 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
     drv->active      = 1u;
     drv->part_lba    = 0u;
     drv->part_blocks = drv->block_count;
-
-    if (!drv->is_ufi && drv->block_count > 16u) {
-        uint32_t map_entries = 16u;
-        for (uint32_t lba = 1u; lba <= map_entries && lba <= 32u; lba++) {
-            uint8_t cdb_r[10] = {
-                0x28u, 0u, 0u, 0u, 0u, (uint8_t)lba, 0u, 0u, 1u, 0u
-            };
-            if (usb_msc_scsi_cmd(st, drv, cdb_r, 10u, st->sec_buf, 512u, 1u) < 0)
-                break;
-            uint32_t pstart = 0u, pcnt = 0u, me = 0u;
-            int apm = usb_msc_parse_apm_entry(st->sec_buf, &pstart, &pcnt, &me);
-            if (apm < 0)
-                break;
-            if (me > 0u && me < map_entries)
-                map_entries = me;
-            if (apm == 1 && pcnt > 0u && pstart + pcnt <= drv->block_count) {
-                drv->part_lba    = pstart;
-                drv->part_blocks = pcnt;
-                break;
-            }
-        }
-    }
+    usb_msc_refresh_apm(st, drv);
 
     uint8_t  has_mdb = 0u;
     uint16_t mdb_sig = 0xFFFFu;

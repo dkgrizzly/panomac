@@ -25,6 +25,55 @@
 #define SC_PHASE_ERR       (-5)
 #define SC_BAD_PARMS_ERR   (-4)
 
+#define SCSI_MAX_BLOCKS    4194048u /* 0x003FFF00: <2 GiB cap for Mac OS HFS / HD SC Setup */
+
+static uint32_t tib_rd32be(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+static uint16_t tib_rd16be(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t scsi_reported_blocks(const usb_msc_drive_t *drv)
+{
+    uint32_t blks = drv ? drv->block_count : 0u;
+    return (blks > SCSI_MAX_BLOCKS) ? SCSI_MAX_BLOCKS : blks;
+}
+
+static int scsi_decode_rw(const uint8_t *cdb, uint8_t cdb_len,
+                          uint32_t *out_lba, uint32_t *out_cnt, uint8_t *out_is_wr)
+{
+    if (!cdb || cdb_len == 0u)
+        return 0;
+    uint8_t op = cdb[0];
+    if ((op == 0x08u || op == 0x0Au) && cdb_len >= 6u) {
+        *out_lba   = ((uint32_t)(cdb[1] & 0x1Fu) << 16) | ((uint32_t)cdb[2] << 8) | cdb[3];
+        *out_cnt   = (cdb[4] == 0u) ? 256u : cdb[4];
+        *out_is_wr = (op == 0x0Au) ? 1u : 0u;
+        return 1;
+    }
+    if ((op == 0x28u || op == 0x2Au) && cdb_len >= 10u) {
+        *out_lba   = tib_rd32be(cdb + 2u);
+        *out_cnt   = ((uint32_t)cdb[7] << 8) | cdb[8];
+        *out_is_wr = (op == 0x2Au) ? 1u : 0u;
+        return 1;
+    }
+    return 0;
+}
+
+static void scsi_log_err(uint8_t op, int rc)
+{
+    usb_uart_puts("USB: SCSI op=");
+    usb_uart_hex(op, 2u);
+    usb_uart_puts(" rc=-");
+    usb_uart_dec((uint32_t)(-rc));
+    usb_uart_puts("\r\n");
+}
+
 static inline uint32_t mac_get_tool_trap(uint16_t trap_num)
 {
     register uint32_t d0 __asm__("d0") = (uint32_t)trap_num;
@@ -62,53 +111,188 @@ static int find_drive_by_scsi_id(const usb9_state_t *st, int16_t target_id)
     return -1;
 }
 
-static uint32_t tib_measure_bytes(const uint8_t *tib_ptr)
+static int scsi_build_mode_sense(const usb_msc_drive_t *drv, const uint8_t *cdb,
+                                 uint8_t cdb_len, uint8_t *out, uint32_t len)
 {
-    if (!tib_ptr)
-        return 0u;
-    const uint8_t *cur = tib_ptr;
-    uint32_t total = 0u;
-    for (uint32_t steps = 0u; steps < 64u; steps++) {
-        uint16_t op = (uint16_t)(((uint16_t)cur[0] << 8) | cur[1]);
-        uint32_t p2 = ((uint32_t)cur[6] << 24) | ((uint32_t)cur[7] << 16) |
-                      ((uint32_t)cur[8] << 8)  | (uint32_t)cur[9];
-        if (op == 7u || op == 8u)
-            return total;
-        if (op == 1u || op == 2u) {
-            total += p2;
-            cur += 10u;
-        } else if (op == 5u) {
-            uint32_t lcnt = p2;
-            int32_t disp = (int32_t)(((uint32_t)cur[2] << 24) | ((uint32_t)cur[3] << 16) |
-                                     ((uint32_t)cur[4] << 8)  | (uint32_t)cur[5]);
-            if (lcnt > 1u && disp == -10) {
-                uint32_t prev_p2 = ((uint32_t)(cur - 10)[6] << 24) | ((uint32_t)(cur - 10)[7] << 16) |
-                                   ((uint32_t)(cur - 10)[8] << 8)  | (uint32_t)(cur - 10)[9];
-                return total + (lcnt - 1u) * prev_p2;
-            }
-            cur += 10u;
-        } else {
-            cur += 10u;
-        }
+    uint8_t is10 = (cdb[0] == 0x5Au) ? 1u : 0u;
+    if (!out || cdb_len < (is10 ? 10u : 6u))
+        return -1;
+
+    uint8_t  dbd   = (uint8_t)((cdb[1] >> 3) & 1u);
+    uint8_t  page  = (uint8_t)(cdb[2] & 0x3Fu);
+    uint32_t alloc = is10 ? (((uint32_t)cdb[7] << 8) | cdb[8]) : cdb[4];
+
+    uint8_t ms[128];
+    for (uint32_t i = 0u; i < sizeof(ms); i++)
+        ms[i] = 0u;
+
+    uint32_t pos = is10 ? 8u : 4u;
+    uint32_t blks = scsi_reported_blocks(drv);
+    if (!dbd) {
+        ms[pos + 1u] = (uint8_t)(blks >> 16);
+        ms[pos + 2u] = (uint8_t)(blks >> 8);
+        ms[pos + 3u] = (uint8_t)(blks);
+        ms[pos + 6u] = 0x02u; /* 512 bytes/sector */
+        pos += 8u;
     }
-    return total;
+
+    if (page == 0x01u || page == 0x3Fu) {
+        ms[pos + 0u] = 0x01u;
+        ms[pos + 1u] = 0x0Au;
+        ms[pos + 3u] = 0x03u;
+        ms[pos + 8u] = 0x03u;
+        pos += 12u;
+    }
+    if (page == 0x03u || page == 0x3Fu) {
+        ms[pos + 0u]  = 0x03u;
+        ms[pos + 1u]  = 0x16u;
+        ms[pos + 11u] = 64u;   /* 64 sectors/track */
+        ms[pos + 12u] = 0x02u; /* 512 bytes/sector */
+        ms[pos + 15u] = 1u;    /* interleave 1 */
+        ms[pos + 20u] = 0x40u; /* soft sectored */
+        pos += 24u;
+    }
+    if (page == 0x04u || page == 0x3Fu) {
+        uint32_t cyls = blks >> 10; /* 16 heads * 64 spt = 1024 sectors/cyl */
+        if (cyls == 0u)
+            cyls = 1u;
+        ms[pos + 0u]  = 0x04u;
+        ms[pos + 1u]  = 0x16u;
+        ms[pos + 2u]  = (uint8_t)(cyls >> 16);
+        ms[pos + 3u]  = (uint8_t)(cyls >> 8);
+        ms[pos + 4u]  = (uint8_t)(cyls);
+        ms[pos + 5u]  = 16u;
+        ms[pos + 20u] = 0x0Eu; /* 3600 RPM */
+        ms[pos + 21u] = 0x10u;
+        pos += 24u;
+    }
+    if (page == 0x30u || page == 0x3Fu) {
+        static const char apple_id[29] = "APPLE COMPUTER, INC.        ";
+        ms[pos + 0u] = 0x30u;
+        ms[pos + 1u] = 0x1Cu;
+        for (uint32_t i = 0u; i < 28u; i++)
+            ms[pos + 2u + i] = (uint8_t)apple_id[i];
+        pos += 30u;
+    }
+
+    uint32_t bd_len = dbd ? 0u : 8u;
+    if (is10) {
+        ms[0] = (uint8_t)((pos - 2u) >> 8);
+        ms[1] = (uint8_t)(pos - 2u);
+        ms[3] = drv->write_prot ? 0x80u : 0x00u;
+        ms[7] = (uint8_t)bd_len;
+    } else {
+        ms[0] = (uint8_t)(pos - 1u);
+        ms[2] = drv->write_prot ? 0x80u : 0x00u;
+        ms[3] = (uint8_t)bd_len;
+    }
+
+    uint32_t n = (pos < alloc) ? pos : alloc;
+    if (n > len)
+        n = len;
+    for (uint32_t i = 0u; i < n; i++)
+        out[i] = ms[i];
+    return 0;
+}
+
+static int scsi_exec_rw(usb9_state_t *st, usb_msc_drive_t *drv,
+                        uint32_t lba, uint32_t cnt, uint8_t is_wr, void *buf)
+{
+    if (cnt == 0u)
+        return 0;
+    if (!buf || lba >= drv->block_count || cnt > (drv->block_count - lba))
+        return -101;
+    int rc;
+    if (drv->is_romdisk) {
+        rc = usb9_romdisk_rw(lba, cnt, buf, is_wr);
+    } else {
+        st->in_poll = 1u;
+        rc = usb_msc_rw_blocks(st, drv, lba, cnt, buf, is_wr ? 0u : 1u);
+        if (rc == 0 && is_wr && lba <= 32u)
+            usb_msc_refresh_apm(st, drv);
+        st->in_poll = 0u;
+        if (rc < 0 && rc > -100)
+            scsi_log_err(is_wr ? 0x2Au : 0x28u, rc);
+    }
+    return rc;
 }
 
 static int scsi_exec_drive_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
                                const uint8_t *cdb, uint8_t cdb_len,
                                void *buf, uint32_t len, uint8_t dir_in)
 {
+    if (!drv || cdb_len == 0u)
+        return -101;
+
+    uint8_t  op = cdb[0];
+    uint8_t *out = (uint8_t *)buf;
+    uint32_t lba = 0u, cnt = 0u;
+    uint8_t  is_wr = 0u;
+
+    if (scsi_decode_rw(cdb, cdb_len, &lba, &cnt, &is_wr)) {
+        if (cnt * 512u > len)
+            return -101;
+        return scsi_exec_rw(st, drv, lba, cnt, is_wr, buf);
+    }
+
+    if (op == 0x25u && out && len >= 8u) { /* READ CAPACITY(10) */
+        uint32_t blks = scsi_reported_blocks(drv);
+        uint32_t last_lba = (blks > 0u) ? (blks - 1u) : 0u;
+        out[0] = (uint8_t)(last_lba >> 24);
+        out[1] = (uint8_t)(last_lba >> 16);
+        out[2] = (uint8_t)(last_lba >> 8);
+        out[3] = (uint8_t)(last_lba);
+        out[4] = 0u; out[5] = 0u; out[6] = 0x02u; out[7] = 0u;
+        return 0;
+    }
+
+    if (op == 0x1Au || op == 0x5Au) /* MODE SENSE(6)/(10) */
+        return scsi_build_mode_sense(drv, cdb, cdb_len, out, len);
+
+    /* Non-destructive format/control commands expected by HD SC Setup */
+    if (op == 0x01u || op == 0x04u || op == 0x07u || op == 0x15u ||
+        op == 0x1Bu || op == 0x1Eu || op == 0x2Fu || op == 0x35u || op == 0x55u)
+        return 0;
+
+    if (op == 0x12u && out) { /* INQUIRY */
+        if (drv->is_romdisk) {
+            static const uint8_t inq_hdr[8] = { 0x00u, 0x00u, 0x02u, 0x02u, 31u, 0u, 0u, 0u };
+            static const char id_str[25] = "PANOMAC ROM DISK        ";
+            for (uint32_t i = 0u; i < len; i++) {
+                if (i < 8u) out[i] = inq_hdr[i];
+                else if (i < 32u) out[i] = (uint8_t)id_str[i - 8u];
+                else out[i] = 0u;
+            }
+            return 0;
+        }
+        uint32_t inq_len = (len > 36u) ? 36u : len;
+        st->in_poll = 1u;
+        int rc = usb_msc_scsi_cmd(st, drv, cdb, cdb_len, out, inq_len, 1u);
+        st->in_poll = 0u;
+        if (rc < 0) {
+            if (rc > -100)
+                scsi_log_err(op, rc);
+            return rc;
+        }
+        for (uint32_t i = inq_len; i < len; i++)
+            out[i] = 0u;
+        if (len > 0u) out[0] = 0x00u;
+        if (len > 1u) out[1] &= 0x7Fu; /* RMB=0 fixed disk for HD SC Setup */
+        if (len > 2u && out[2] < 2u) out[2] = 2u;
+        if (len > 3u) out[3] = 0x02u;
+        if (len > 4u) out[4] = 31u;
+        return 0;
+    }
+
     if (!drv->is_romdisk) {
         st->in_poll = 1u;
         int rc = usb_msc_scsi_cmd(st, drv, cdb, cdb_len, buf, len, dir_in);
         st->in_poll = 0u;
+        if (rc < 0 && rc > -100)
+            scsi_log_err(op, rc);
         return rc;
     }
-    if (cdb_len == 0u)
-        return -101;
 
-    uint8_t op = cdb[0];
-    uint8_t *out = (uint8_t *)buf;
     if (op == 0x00u) /* TEST UNIT READY */
         return 0;
     if (op == 0x03u && out) { /* REQUEST SENSE */
@@ -117,38 +301,52 @@ static int scsi_exec_drive_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
         if (n > 0u) out[0] = 0x70u;
         return 0;
     }
-    if (op == 0x12u && out) { /* INQUIRY */
-        static const uint8_t inq_hdr[8] = { 0x00u, 0x00u, 0x02u, 0x02u, 31u, 0u, 0u, 0u };
-        static const char id_str[25] = "PANOMAC ROM DISK        ";
-        uint32_t n = (len < 36u) ? len : 36u;
-        for (uint32_t i = 0u; i < n; i++) {
-            if (i < 8u) out[i] = inq_hdr[i];
-            else if (i < 32u) out[i] = (uint8_t)id_str[i - 8u];
-            else out[i] = 0u;
-        }
-        return 0;
-    }
-    if (op == 0x25u && out && len >= 8u) { /* READ CAPACITY(10) */
-        uint32_t last_lba = drv->block_count - 1u;
-        out[0] = (uint8_t)(last_lba >> 24);
-        out[1] = (uint8_t)(last_lba >> 16);
-        out[2] = (uint8_t)(last_lba >> 8);
-        out[3] = (uint8_t)(last_lba);
-        out[4] = 0u; out[5] = 0u; out[6] = 0x02u; out[7] = 0u;
-        return 0;
-    }
-    if ((op == 0x08u || op == 0x0Au) && cdb_len >= 6u && out) {
-        uint32_t lba = ((uint32_t)(cdb[1] & 0x1Fu) << 16) | ((uint32_t)cdb[2] << 8) | cdb[3];
-        uint32_t cnt = (cdb[4] == 0u) ? 256u : cdb[4];
-        return (cnt * 512u <= len) ? usb9_romdisk_rw(lba, cnt, out, (op == 0x0Au) ? 1u : 0u) : -1;
-    }
-    if ((op == 0x28u || op == 0x2Au) && cdb_len >= 10u && out) {
-        uint32_t lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) |
-                       ((uint32_t)cdb[4] << 8)  | (uint32_t)cdb[5];
-        uint32_t cnt = ((uint32_t)cdb[7] << 8) | (uint32_t)cdb[8];
-        return (cnt * 512u <= len) ? usb9_romdisk_rw(lba, cnt, out, (op == 0x2Au) ? 1u : 0u) : -1;
-    }
     return -101;
+}
+
+static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
+                             const uint8_t *tib_ptr, uint32_t lba, uint32_t cnt, uint8_t is_wr)
+{
+    if (cnt == 0u)
+        return 0;
+    if (lba >= drv->block_count || cnt > (drv->block_count - lba))
+        return -101;
+
+    usb_tib_cursor_t cur;
+    usb_scsi_tib_init(&cur, tib_ptr);
+    st->in_poll = 1u;
+
+    int rc = 0;
+    for (uint32_t s = 0u; s < cnt; s++) {
+        uint32_t got = 0u;
+        if (is_wr) {
+            for (uint32_t i = 0u; i < 512u; i++)
+                st->sec_buf[i] = 0u;
+            if (usb_scsi_tib_step(&cur, st->sec_buf, 512u, 1u, &got) < 0) {
+                rc = -2;
+                break;
+            }
+            rc = drv->is_romdisk ? usb9_romdisk_rw(lba + s, 1u, st->sec_buf, 1u)
+                                 : usb_msc_rw_blocks(st, drv, lba + s, 1u, st->sec_buf, 0u);
+            if (rc < 0)
+                break;
+        } else {
+            rc = drv->is_romdisk ? usb9_romdisk_rw(lba + s, 1u, st->sec_buf, 0u)
+                                 : usb_msc_rw_blocks(st, drv, lba + s, 1u, st->sec_buf, 1u);
+            if (rc < 0)
+                break;
+            if (usb_scsi_tib_step(&cur, st->sec_buf, 512u, 0u, &got) < 0) {
+                rc = -2;
+                break;
+            }
+        }
+    }
+    if (rc == 0 && is_wr && !drv->is_romdisk && lba <= 32u)
+        usb_msc_refresh_apm(st, drv);
+    st->in_poll = 0u;
+    if (rc < 0 && rc > -100)
+        scsi_log_err(is_wr ? 0x2Au : 0x28u, rc);
+    return rc;
 }
 
 static int exec_data_phase(usb9_state_t *st, const uint8_t *tib_ptr, uint8_t is_write)
@@ -157,22 +355,35 @@ static int exec_data_phase(usb9_state_t *st, const uint8_t *tib_ptr, uint8_t is_
         return SC_PHASE_ERR;
 
     usb_msc_drive_t *drv = &st->drives[(uint8_t)st->scsi.drive_idx];
-    uint16_t op0 = (uint16_t)(((uint16_t)tib_ptr[0] << 8) | tib_ptr[1]);
-    uint16_t op1 = (uint16_t)(((uint16_t)tib_ptr[10] << 8) | tib_ptr[11]);
+    uint16_t op0 = tib_rd16be(tib_ptr + 0u);
+    uint16_t op1 = tib_rd16be(tib_ptr + 10u);
+    uint16_t op2 = tib_rd16be(tib_ptr + 20u);
+
+    uint32_t lba = 0u, cnt = 0u;
+    uint8_t  cdb_wr = 0u;
+    int      is_rw = scsi_decode_rw(st->scsi.cdb, st->scsi.cdb_len, &lba, &cnt, &cdb_wr);
 
     int rc;
     st->scsi.cmd_pending = 0u;
-    /* Fast direct zero-copy path for simple [scInc(buf, len), scStop] TIBs */
+    /* Fast direct zero-copy path 1: [scInc(buf, len), scStop/scComp] */
     if (op0 == 1u && (op1 == 7u || op1 == 8u)) {
-        uint8_t *buf = (uint8_t *)(uintptr_t)(
-            ((uint32_t)tib_ptr[2] << 24) | ((uint32_t)tib_ptr[3] << 16) |
-            ((uint32_t)tib_ptr[4] << 8)  | (uint32_t)tib_ptr[5]);
-        uint32_t len = ((uint32_t)tib_ptr[6] << 24) | ((uint32_t)tib_ptr[7] << 16) |
-                       ((uint32_t)tib_ptr[8] << 8)  | (uint32_t)tib_ptr[9];
+        uint8_t *buf = (uint8_t *)(uintptr_t)tib_rd32be(tib_ptr + 2u);
+        uint32_t len = tib_rd32be(tib_ptr + 6u);
         rc = scsi_exec_drive_cmd(st, drv, st->scsi.cdb, st->scsi.cdb_len,
                                  buf, len, is_write ? 0u : 1u);
+    /* Fast direct zero-copy path 2: [scInc(buf, blk), scLoop(-10, cnt), scStop/scComp] */
+    } else if (is_rw && op0 == 1u && op1 == 5u &&
+               (int32_t)tib_rd32be(tib_ptr + 12u) == -10 && (op2 == 7u || op2 == 8u)) {
+        uint8_t *buf   = (uint8_t *)(uintptr_t)tib_rd32be(tib_ptr + 2u);
+        uint32_t bsz   = tib_rd32be(tib_ptr + 6u);
+        uint32_t lcnt  = tib_rd32be(tib_ptr + 16u);
+        uint32_t total = (lcnt > 0u && bsz <= 0x10000000u / lcnt) ? (bsz * lcnt) : 0u;
+        rc = scsi_exec_drive_cmd(st, drv, st->scsi.cdb, st->scsi.cdb_len,
+                                 buf, total, is_write ? 0u : 1u);
+    } else if (is_rw) {
+        rc = exec_rw_streaming(st, drv, tib_ptr, lba, cnt, is_write ? 1u : 0u);
     } else {
-        uint32_t need = tib_measure_bytes(tib_ptr);
+        uint32_t need = usb_scsi_tib_measure(tib_ptr);
         uint32_t xfer = (need > 512u) ? 512u : need;
         if (is_write && xfer > 0u) {
             uint32_t out_b = 0u;
