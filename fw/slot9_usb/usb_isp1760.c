@@ -343,7 +343,7 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
                 if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
                     break;
             }
-            if ((uint32_t)(time_us() - t0) > 250000u) {
+            if ((uint32_t)(time_us() - t0) > 2000000u) {
                 timed_out = 1;
                 break;
             }
@@ -382,7 +382,7 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
 
         if ((dw3 & (1u << 31)) == 0u || (len > 0u && rem == 0u))
             break;
-        if ((uint32_t)(time_us() - t_start) > 1000000u) {
+        if ((uint32_t)(time_us() - t_start) > 5000000u) {
             if (dt_io) *dt_io = dt;
             return -1;
         }
@@ -457,10 +457,13 @@ int usb_ctrl_xfer(usb9_state_t *st, const usb_device_t *dev,
 int usb_bulk_xfer(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint8_t dir_in,
                   uint16_t mps, uint8_t *dt_io, void *data, uint32_t len)
 {
+    uint32_t max_chunk = (dev->speed != USB_SPEED_HIGH && mps > 0u) ? (uint32_t)mps : 4096u;
+    if (max_chunk > 4096u)
+        max_chunk = 4096u;
     uint8_t *p   = (uint8_t *)data;
     uint32_t done = 0u;
     while (done < len) {
-        uint16_t chunk = (uint16_t)((len - done > 4096u) ? 4096u : (len - done));
+        uint16_t chunk = (uint16_t)((len - done > max_chunk) ? max_chunk : (len - done));
         int rc = isp_run_atl(st, dev, ep & 0x0Fu, dir_in ? TOK_IN : TOK_OUT,
                              EPT_BULK, mps, dt_io, p + done, chunk);
         if (rc < 0)
@@ -573,6 +576,86 @@ void usb_int_in_clear_slots(usb9_state_t *st)
     st->bus.int_done_latch  = 0u;
     isp_wr32(ISP_INT_SKIP, 0xFFFFFFFFu);
     isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) & ~0x02u);
+}
+
+int usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16_t mps,
+                         uint8_t interval, uint8_t *dt_io, void *buf, uint16_t len,
+                         uint32_t timeout_ms)
+{
+    (void)interval;
+    if (!st || !dev || ep == 0u || len == 0u)
+        return -1;
+
+    const uint8_t  slot    = 7u;
+    const uint32_t mask    = (1u << slot);
+    const uint16_t ptd_off = (uint16_t)(ISP_INT_PTD0_OFF + (uint16_t)slot * 32u);
+    const uint16_t pay_off = (uint16_t)(ISP_INT_PAY_OFF + (uint16_t)slot * 64u);
+
+    uint16_t eff_mps = mps ? mps : 8u;
+    if (eff_mps > 64u)
+        eff_mps = 64u;
+    uint16_t xlen = (len > 64u) ? 64u : len;
+    uint8_t  dt   = dt_io ? *dt_io : 0u;
+
+    uint32_t ptd[8];
+    build_ptd(ptd, dev, ep & 0x0Fu, TOK_IN, EPT_INT,
+              eff_mps, xlen, dt, 0u, pay_off, 0x08u, 0u);
+
+    st->bus.int_done_latch &= ~mask;
+    isp_ptd_write((uint16_t)(ptd_off + 4u), &ptd[1], 7u);
+    isp_wr32(ptd_off, ptd[0]);
+    st->bus.int_active_mask |= mask;
+    isp_wr32(ISP_INT_LAST, highest_set_bit_mask(st->bus.int_active_mask));
+    isp_wr32(ISP_INT_SKIP, ~st->bus.int_active_mask);
+    isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) | 0x02u);
+
+    uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
+    uint32_t t0        = time_us();
+    uint32_t timeout_us = timeout_ms * 1000u;
+    uint32_t polls     = 0u;
+    int      timed_out = 0;
+
+    for (;;) {
+        st->bus.int_done_latch |= isp_rd32(ISP_INT_DONE);
+        if (st->bus.int_done_latch & mask)
+            break;
+        if ((++polls & 3u) == 0u) {
+            isp_ptd_read(ptd_off, ptd_rb, 4u);
+            if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
+                break;
+        }
+        if ((uint32_t)(time_us() - t0) >= timeout_us) {
+            timed_out = 1;
+            break;
+        }
+        delay_us(100u);
+    }
+
+    isp_ptd_read(ptd_off, ptd_rb, 4u);
+    st->bus.int_done_latch &= ~mask;
+    st->bus.int_active_mask &= ~mask;
+    isp_wr32(ISP_INT_SKIP, ~st->bus.int_active_mask);
+    isp_wr32(ptd_off, 0u);
+    isp_wr32(ISP_INT_LAST, st->bus.int_active_mask ? highest_set_bit_mask(st->bus.int_active_mask) : 1u);
+    if (st->bus.int_active_mask == 0u)
+        isp_wr32(ISP_BUFFER_STATUS, isp_rd32(ISP_BUFFER_STATUS) & ~0x02u);
+
+    uint32_t dw3 = ptd_rb[3];
+    if (dt_io)
+        *dt_io = (uint8_t)((dw3 >> 25) & 1u);
+    if (timed_out)
+        return -1;
+    if (dw3 & (1u << 30))
+        return -2;
+    if (dw3 & ((1u << 29) | (1u << 28)))
+        return -3;
+
+    uint16_t n = (uint16_t)(dw3 & 0x7FFFu);
+    if (n > xlen)
+        n = xlen;
+    if (n > 0u && buf)
+        isp_mem_read(pay_off, buf, n);
+    return (int)n;
 }
 
 static int alloc_dev_slot(const usb_bus_state_t *bus)
@@ -717,12 +800,18 @@ static int enum_usb_dev(usb9_state_t *st, uint8_t speed,
             uint8_t  ivl     = cfg[pos + 6u];
 
             if (cur_cls == 0x08u && (cur_sub == 0x06u || cur_sub == 0x04u) &&
-                (cur_prt == 0x50u || cur_prt == 0x00u || cur_prt == 0x01u) && bm_attr == 2u) {
+                (cur_prt == 0x50u || cur_prt == 0x00u || cur_prt == 0x01u) &&
+                (bm_attr == 2u || (bm_attr == 3u && (ep_addr & 0x80u)))) {
                 dev->has_msc      = 1u;
                 dev->msc_iface    = cur_if;
                 dev->msc_subclass = cur_sub;
                 dev->msc_proto    = cur_prt;
-                if (ep_addr & 0x80u) {
+                if (bm_attr == 3u) {
+                    dev->msc_ep_int   = ep_addr;
+                    dev->msc_mps_int  = mps ? mps : 2u;
+                    dev->msc_interval = ivl;
+                    dev->msc_dt_int   = 0u;
+                } else if (ep_addr & 0x80u) {
                     dev->msc_ep_in  = ep_addr;
                     dev->msc_mps_in = mps ? mps : 512u;
                 } else {

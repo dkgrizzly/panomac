@@ -23,6 +23,7 @@ int  usb_msc_scsi_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
                       const uint8_t *cdb, uint8_t cdb_len,
                       void *data, uint32_t data_len, uint8_t dir_in);
 int  usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx);
+int  usb_msc_poll_ufi_media(usb9_state_t *st, usb_msc_drive_t *drv);
 int  usb_msc_rw_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
                        uint32_t lba, uint32_t count, void *buf, uint8_t dir_in);
 #endif

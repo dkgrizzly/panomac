@@ -359,7 +359,7 @@ module tb_mac_via_rbv;
         // 5. SWIM/IWM Q7H/Q7L mode register latch ($50F1_7E00 -> $50F1_7C00)
         stub_wr(24'hF1_7E00, 8'h17);
         stub_rd(24'hF1_7C00, v);
-        if (v !== 8'h17) begin $display("FAIL iwm mode=%h", v); $finish; end
+        if (v !== 8'h97) begin $display("FAIL iwm mode=%h", v); $finish; end
 
         $display("PASS: tb_mac_via_rbv");
         $finish;

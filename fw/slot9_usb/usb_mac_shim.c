@@ -22,6 +22,7 @@
 #define MAC_KEY_THRESH     (*(volatile int16_t  *)0x018Eu)
 #define MAC_KEY_REP_THRESH (*(volatile int16_t  *)0x0190u)
 #define MAC_DRV_QHDR_HEAD  (*(volatile uint32_t *)0x030Au)
+#define MAC_VCB_QHDR_HEAD  (*(volatile uint32_t *)0x0358u)
 
 #define MAC_MTEMP_V        (*(volatile int16_t  *)0x0828u)
 #define MAC_MTEMP_H        (*(volatile int16_t  *)0x082Au)
@@ -323,6 +324,21 @@ static int drive_num_in_use(const usb9_state_t *st, int16_t drv_num)
     return 0;
 }
 
+static int drive_is_mounted(int16_t drv_num)
+{
+    const uint8_t *v = (const uint8_t *)(uintptr_t)MAC_VCB_QHDR_HEAD;
+    for (uint32_t steps = 0u; v != 0 && steps < 32u; steps++) {
+        v = (const uint8_t *)clean_mac_ptr((void *)(uintptr_t)v);
+        if (!v)
+            break;
+        int16_t vdrv = *(const int16_t *)(v + 64u);
+        if (vdrv == drv_num)
+            return 1;
+        v = (const uint8_t *)(uintptr_t)(*(const uint32_t *)v);
+    }
+    return 0;
+}
+
 static int16_t alloc_free_drive_num(const usb9_state_t *st, uint8_t is_ufi)
 {
     int16_t cand = is_ufi ? 3 : 5;
@@ -340,7 +356,7 @@ static void install_drive_dqe(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t *n
     drv->scsi_id = drv->is_ufi ? 0xFFu : (*next_scsi_id)++;
 
     drv->dqe.write_prot  = drv->write_prot ? 0x80u : 0x00u;
-    drv->dqe.disk_in_plc = drv->is_ufi ? 0x01u : 0x08u;
+    drv->dqe.disk_in_plc = drv->is_ufi ? (drv->media_present ? 0x01u : 0x00u) : 0x08u;
     drv->dqe.drv_inst    = 0x01u;
     drv->dqe.two_side    = drv->is_ufi ? 0x80u : 0x00u;
     drv->dqe.qLink       = 0u;
@@ -427,6 +443,36 @@ int usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write)
         ptr += 512u;
     }
     return 0;
+}
+
+static void uart_put_s16(int16_t v)
+{
+    if (v < 0) {
+        usb_uart_puts("-");
+        usb_uart_dec((uint32_t)(-(int32_t)v));
+    } else {
+        usb_uart_dec((uint32_t)v);
+    }
+}
+
+static void log_drive_queue(void)
+{
+    const uint8_t *q = (const uint8_t *)(uintptr_t)MAC_DRV_QHDR_HEAD;
+    usb_uart_puts("USB: DrvQ:");
+    for (uint32_t steps = 0u; q != 0 && steps < 16u; steps++) {
+        uint8_t dip  = *(const uint8_t *)(q - 3u);
+        int16_t qd   = *(const int16_t *)(q + 6u);
+        int16_t refn = *(const int16_t *)(q + 8u);
+        usb_uart_puts(" [drv=");
+        uart_put_s16(qd);
+        usb_uart_puts(" ref=");
+        uart_put_s16(refn);
+        usb_uart_puts(" in=");
+        usb_uart_hex(dip, 2u);
+        usb_uart_puts("]");
+        q = (const uint8_t *)(uintptr_t)(*(const uint32_t *)q);
+    }
+    usb_uart_puts("\r\n");
 }
 
 static void attach_storage_drives(usb9_state_t *st)
@@ -592,6 +638,7 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
             attach_hid_endpoints(st);
         }
     }
+    log_drive_queue();
     attach_storage_drives(st);
     usb9_scsi_install(st, clean_mac_ptr(scsi_fn));
 
@@ -654,6 +701,22 @@ void usb9_vbl_poll(usb9_state_t *st)
 
         mac_call_jcrsr_task();
 
+        if (!st->boot_mount_done && st->poll_count >= 120u &&
+            MAC_SYS_EVT_BUF != 0u && MAC_CRSR_PIN_RIGHT > MAC_CRSR_PIN_LEFT + 64) {
+            st->boot_mount_done = 1u;
+            for (uint8_t j = 0u; j < st->drive_count && j < USB9_MAX_DRIVES; j++) {
+                usb_msc_drive_t *drv = &st->drives[j];
+                if (!drv->active || drv->is_romdisk || !drv->media_present)
+                    continue;
+                if (drive_is_mounted(drv->drv_num))
+                    continue;
+                usb_uart_puts("USB: auto-mount drv=");
+                uart_put_s16(drv->drv_num);
+                usb_uart_puts("\r\n");
+                mac_post_event(EVT_DISK_INSERT, (uint32_t)(uint16_t)drv->drv_num);
+            }
+        }
+
         if (st->held_valid) {
             uint32_t now = MAC_TICKS;
             if ((int32_t)(now - st->next_repeat_tick) >= 0) {
@@ -666,7 +729,7 @@ void usb9_vbl_poll(usb9_state_t *st)
             }
         }
 
-        if (++st->hotplug_div >= 30u) {
+        if (++st->hotplug_div >= 60u) {
             st->hotplug_div = 0u;
             if (usb_poll_hotplug(st) > 0) {
                 attach_hid_endpoints(st);
@@ -683,9 +746,27 @@ void usb9_vbl_poll(usb9_state_t *st)
                     if (!already) {
                         uint8_t prev = st->drive_count;
                         register_usb_drive(st, d, &next_id);
-                        if (st->drive_count > prev && st->drives[prev].is_ufi)
+                        if (st->drive_count > prev && st->drives[prev].is_ufi && st->drives[prev].media_present)
                             mac_post_event(EVT_DISK_INSERT, (uint32_t)(uint16_t)st->drives[prev].drv_num);
                     }
+                }
+            }
+            for (uint8_t j = 0u; j < st->drive_count && j < USB9_MAX_DRIVES; j++) {
+                usb_msc_drive_t *drv = &st->drives[j];
+                if (!drv->active || !drv->is_ufi)
+                    continue;
+                int mrc = usb_msc_poll_ufi_media(st, drv);
+                if (mrc > 0) {
+                    usb_uart_puts("USB: UFI inserted drv=");
+                    uart_put_s16(drv->drv_num);
+                    usb_uart_puts(" blks=");
+                    usb_uart_dec(drv->block_count);
+                    usb_uart_puts("\r\n");
+                    mac_post_event(EVT_DISK_INSERT, (uint32_t)(uint16_t)drv->drv_num);
+                } else if (mrc < 0) {
+                    usb_uart_puts("USB: UFI removed drv=");
+                    uart_put_s16(drv->drv_num);
+                    usb_uart_puts("\r\n");
                 }
             }
         }
@@ -726,6 +807,8 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
     usb_msc_drive_t *drv = find_drive_by_vref(st, vref);
     if (!drv || !drv->ready)
         return -56; /* nsDrvErr */
+    if (!drv->media_present)
+        return -65; /* offLinErr */
     if (!buf || (req & 511u) != 0u || (pos & 511u) != 0u)
         return -50; /* paramErr */
 
@@ -746,6 +829,32 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
             st->in_poll = 1u;
             xrc = usb_msc_rw_blocks(st, drv, lba, blocks, buf, is_write ? 0u : 1u);
             st->in_poll = 0u;
+            if (xrc != 0 && drv->dbg_io_logs < 8u) {
+                drv->dbg_io_logs++;
+                uint16_t sig = (xrc == 0) ? (uint16_t)(((uint16_t)buf[0] << 8) | buf[1]) : 0u;
+                usb_uart_puts("USB: RW drv=");
+                uart_put_s16(drv->drv_num);
+                usb_uart_puts(" w=");
+                usb_uart_dec(is_write);
+                usb_uart_puts(" lba=");
+                usb_uart_dec(lba);
+                usb_uart_puts(" n=");
+                usb_uart_dec(blocks);
+                usb_uart_puts(" rc=");
+                if (xrc < 0) {
+                    usb_uart_puts("-");
+                    usb_uart_dec((uint32_t)(-xrc));
+                } else {
+                    usb_uart_dec((uint32_t)xrc);
+                }
+                usb_uart_puts(" sig=");
+                usb_uart_hex(sig, 4u);
+                if (xrc != 0) {
+                    usb_uart_puts(" dw3=");
+                    usb_uart_hex(st->bus.last_dw3, 8u);
+                }
+                usb_uart_puts("\r\n");
+            }
         }
         if (xrc != 0)
             return is_write ? -20 : -19; /* writErr / readErr */
@@ -777,6 +886,7 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
     case 7u:  /* Eject */
         if (drv && drv->is_ufi) {
             drv->media_present   = 0u;
+            drv->ejected         = 1u;
             drv->dqe.disk_in_plc = 0u;
         }
         return 0;

@@ -80,7 +80,8 @@ module mac_io_stubs (
                     default: read_byte = 8'h00;
                 endcase
             end else if (is_swim) begin
-                read_byte = (addr[12:9] == 4'hE) ? {3'b000, iwm_mode} : 8'h00;
+                // Bit 7 is active-low SENSE (1 = no internal floppy drive / no disk in place)
+                read_byte = (addr[12:9] == 4'hE) ? {1'b1, 2'b00, iwm_mode} : 8'h80;
             end else begin
                 read_byte = 8'h00;
             end

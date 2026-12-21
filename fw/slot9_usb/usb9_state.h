@@ -12,7 +12,7 @@
 
 #define USB_MAX_DEVS      8u
 #define USB_MAX_HID_EPS   6u
-#define USB9_MAX_HID_CTXS 8u
+#define USB9_MAX_HID_CTXS 7u
 #define USB9_MAX_DRIVES   4u
 
 #define HID_MAX_REPORTS     12u
@@ -56,10 +56,14 @@ typedef struct {
     uint8_t      msc_proto;
     uint8_t      msc_ep_in;
     uint8_t      msc_ep_out;
+    uint8_t      msc_ep_int;
+    uint8_t      msc_interval;
     uint16_t     msc_mps_in;
     uint16_t     msc_mps_out;
+    uint16_t     msc_mps_int;
     uint8_t      msc_dt_in;
     uint8_t      msc_dt_out;
+    uint8_t      msc_dt_int;
 
     /* HID interfaces */
     uint8_t      has_hid;
@@ -172,6 +176,8 @@ typedef struct {
     uint8_t       ready;
     uint8_t       write_prot;
     uint8_t       media_present;
+    uint8_t       ejected;
+    uint8_t       dbg_io_logs;
     uint8_t       scsi_id;
     int16_t       drv_num;
     uint32_t      tag;
@@ -222,6 +228,7 @@ typedef struct usb9_state {
     uint8_t          held_ascii;
     uint8_t          held_valid;
     uint32_t         next_repeat_tick;
+    uint8_t          boot_mount_done;
     usb9_vbl_task_t  vbl;
     usb_bus_state_t  bus;
     uint8_t          hid_ctx_count;
@@ -266,6 +273,9 @@ int  usb_bulk_xfer(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint8_t dir_
 int  usb_int_in_arm_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uint8_t slot);
 int  usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
                           void *buf, uint16_t max_len);
+int  usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint16_t mps,
+                          uint8_t interval, uint8_t *dt_io, void *buf, uint16_t len,
+                          uint32_t timeout_ms);
 void usb_int_in_clear_slots(usb9_state_t *st);
 void usb_delay_ms(uint32_t ms);
 void usb_uart_puts(const char *s);

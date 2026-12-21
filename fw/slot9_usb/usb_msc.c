@@ -187,6 +187,20 @@ static void bot_reset_recovery(usb9_state_t *st, usb_device_t *dev)
     clear_halt(st, dev, dev->msc_ep_out, &dev->msc_dt_out);
 }
 
+static void cbi_reset_recovery(usb9_state_t *st, usb_device_t *dev)
+{
+    uint8_t rst[12] = {
+        0x1Du, 0x04u, 0xFFu, 0xFFu, 0xFFu, 0xFFu,
+        0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu
+    };
+    (void)usb_ctrl_xfer(st, dev, 0x21u, 0x00u, 0x0000u, dev->msc_iface, rst, 12u);
+    msc_delay_ms(50u);
+    clear_halt(st, dev, dev->msc_ep_in, &dev->msc_dt_in);
+    clear_halt(st, dev, dev->msc_ep_out, &dev->msc_dt_out);
+    if (dev->msc_ep_int != 0u)
+        clear_halt(st, dev, dev->msc_ep_int, &dev->msc_dt_int);
+}
+
 int usb_msc_scsi_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
                      const uint8_t *cdb, uint8_t cdb_len,
                      void *data, uint32_t data_len, uint8_t dir_in)
@@ -205,15 +219,37 @@ int usb_msc_scsi_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
         int rc = usb_ctrl_xfer(st, dev, 0x21u, 0x00u, 0u, dev->msc_iface, cdb12, 12u);
         if (rc < 0)
             return -1;
+        int data_err = 0;
         if (data_len > 0u) {
             uint8_t  ep  = dir_in ? dev->msc_ep_in  : dev->msc_ep_out;
             uint16_t mps = dir_in ? dev->msc_mps_in : dev->msc_mps_out;
             uint8_t *dt  = dir_in ? &dev->msc_dt_in : &dev->msc_dt_out;
             rc = usb_bulk_xfer(st, dev, ep, dir_in, mps, dt, data, data_len);
-            if (rc < 0 || (uint32_t)rc < data_len)
-                return -1;
+            if (rc == -2) {
+                clear_halt(st, dev, ep, dt);
+                data_err = -2;
+            } else if (rc < 0 || (uint32_t)rc < data_len) {
+                data_err = -1;
+            }
         }
-        return 0;
+        if (dev->msc_proto == 0x00u && dev->msc_ep_int != 0u) {
+            uint8_t istat[2] = {0u, 0u};
+            int irc = usb_int_in_xfer_once(st, dev, dev->msc_ep_int,
+                                           dev->msc_mps_int ? dev->msc_mps_int : 2u,
+                                           dev->msc_interval, &dev->msc_dt_int,
+                                           istat, 2u, 5000u);
+            if (irc == -2) {
+                clear_halt(st, dev, dev->msc_ep_int, &dev->msc_dt_int);
+                return -2;
+            }
+            if (irc < 0) {
+                cbi_reset_recovery(st, dev);
+                return irc;
+            }
+            if (irc >= 2 && istat[0] != 0u)
+                return -(200 + (int)istat[0]);
+        }
+        return (data_err < 0) ? data_err : 0;
     }
 
     uint8_t cbw[31];
@@ -257,6 +293,75 @@ int usb_msc_scsi_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
     return csw_rc;
 }
 
+static void log_msc_dev(const usb_device_t *dev, const usb_msc_drive_t *drv,
+                        uint8_t has_mdb, uint16_t mdb_sig)
+{
+    usb_uart_puts("USB: MSC dev ");
+    usb_uart_dec(dev->addr);
+    usb_uart_puts(" prt=");
+    usb_uart_hex(dev->msc_proto, 2u);
+    usb_uart_puts(" ep=");
+    usb_uart_hex(dev->msc_ep_in, 2u);
+    usb_uart_puts("/");
+    usb_uart_hex(dev->msc_ep_out, 2u);
+    usb_uart_puts("/");
+    usb_uart_hex(dev->msc_ep_int, 2u);
+    usb_uart_puts(" blks=");
+    usb_uart_dec(drv->block_count);
+    usb_uart_puts(" media=");
+    usb_uart_dec(drv->media_present);
+    if (drv->part_lba != 0u) {
+        usb_uart_puts(" plba=");
+        usb_uart_dec(drv->part_lba);
+        usb_uart_puts(" pblks=");
+        usb_uart_dec(drv->part_blocks);
+    }
+    if (has_mdb) {
+        usb_uart_puts(" mdb=");
+        usb_uart_hex(mdb_sig, 4u);
+    }
+    usb_uart_puts(" [");
+    usb_uart_puts(drv->vendor);
+    usb_uart_puts(" ");
+    usb_uart_puts(drv->product);
+    usb_uart_puts("]\r\n");
+}
+
+static int ufi_query_capacity(usb9_state_t *st, usb_msc_drive_t *drv,
+                              uint32_t *out_blocks, uint32_t *out_bsz)
+{
+    uint8_t cap[8];
+    uint8_t cdb_cap[10] = { 0x25u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+    int cap_rc = -1;
+    for (int retry = 0; retry < 3; retry++) {
+        cap_rc = usb_msc_scsi_cmd(st, drv, cdb_cap, 10u, cap, 8u, 1u);
+        if (cap_rc == 0)
+            break;
+        uint8_t sense[18];
+        uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
+        (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
+        msc_delay_ms(5u);
+    }
+    if (cap_rc == 0) {
+        *out_blocks = rd32be(cap + 0u) + 1u;
+        *out_bsz    = rd32be(cap + 4u);
+        return 1;
+    }
+
+    uint8_t fc[12];
+    msc_zero(fc, sizeof(fc));
+    uint8_t cdb_fc[10] = { 0x23u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 12u, 0u };
+    if (usb_msc_scsi_cmd(st, drv, cdb_fc, 10u, fc, 12u, 1u) >= 0 && fc[3] >= 8u) {
+        uint8_t desc_code = (uint8_t)(fc[8] & 0x03u);
+        if (desc_code == 0x01u || desc_code == 0x02u) {
+            *out_blocks = rd32be(fc + 4u);
+            *out_bsz    = ((uint32_t)fc[9] << 16) | ((uint32_t)fc[10] << 8) | fc[11];
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
 {
     if (!st || !drv || dev_idx >= USB_MAX_DEVS)
@@ -280,51 +385,43 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
     for (uint8_t i = 0u; i < 16u; i++)
         drv->product[i] = (char)inq[16u + i];
 
+    int tur_ok = 0;
     for (int retry = 0; retry < 4; retry++) {
         uint8_t cdb_tur[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
-        if (usb_msc_scsi_cmd(st, drv, cdb_tur, 6u, 0, 0u, 0u) == 0)
+        if (usb_msc_scsi_cmd(st, drv, cdb_tur, 6u, 0, 0u, 0u) == 0) {
+            tur_ok = 1;
             break;
+        }
         uint8_t sense[18];
         uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
         (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
-        msc_delay_ms(5u);
+        msc_delay_ms((drv->is_cbi && dev->msc_proto == 0x00u) ? 50u : 5u);
     }
 
-    uint8_t cap[8];
-    uint8_t cdb_cap[10] = { 0x25u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
-    int cap_rc = -1;
-    for (int retry = 0; retry < 3; retry++) {
-        cap_rc = usb_msc_scsi_cmd(st, drv, cdb_cap, 10u, cap, 8u, 1u);
-        if (cap_rc == 0)
-            break;
-        uint8_t sense[18];
-        uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
-        (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
-        msc_delay_ms(5u);
-    }
-
-    if (cap_rc == 0) {
-        drv->block_count = rd32be(cap + 0u) + 1u;
-        drv->block_size  = rd32be(cap + 4u);
-    } else if (drv->is_ufi) {
-        uint8_t fc[12];
-        uint8_t cdb_fc[10] = { 0x23u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 12u, 0u };
-        if (usb_msc_scsi_cmd(st, drv, cdb_fc, 10u, fc, 12u, 1u) < 0 || fc[3] < 8u)
-            return -3;
-        drv->block_count = rd32be(fc + 4u);
-        drv->block_size  = ((uint32_t)fc[9] << 16) | ((uint32_t)fc[10] << 8) | fc[11];
+    if (drv->is_ufi) {
+        uint32_t blks = 0u, bsz = 0u;
+        if (tur_ok && ufi_query_capacity(st, drv, &blks, &bsz) > 0 && bsz == 512u && blks > 0u) {
+            drv->block_count   = blks;
+            drv->block_size    = bsz;
+            drv->media_present = 1u;
+        } else {
+            drv->block_count   = 2880u;
+            drv->block_size    = 512u;
+            drv->media_present = 0u;
+        }
     } else {
-        return -3;
+        uint32_t blks = 0u, bsz = 0u;
+        if (ufi_query_capacity(st, drv, &blks, &bsz) <= 0 || bsz != 512u || blks == 0u)
+            return -3;
+        drv->block_count   = blks;
+        drv->block_size    = bsz;
+        drv->media_present = 1u;
     }
 
-    if (drv->block_size != 512u || drv->block_count == 0u)
-        return -4;
-
-    drv->ready         = 1u;
-    drv->active        = 1u;
-    drv->media_present = 1u;
-    drv->part_lba      = 0u;
-    drv->part_blocks   = drv->block_count;
+    drv->ready       = 1u;
+    drv->active      = 1u;
+    drv->part_lba    = 0u;
+    drv->part_blocks = drv->block_count;
 
     if (!drv->is_ufi && drv->block_count > 16u) {
         uint32_t map_entries = 16u;
@@ -348,6 +445,63 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx)
         }
     }
 
+    uint8_t  has_mdb = 0u;
+    uint16_t mdb_sig = 0xFFFFu;
+    if ((!drv->is_ufi || drv->media_present) && drv->part_blocks >= 3u) {
+        has_mdb = 1u;
+        uint32_t mdb_lba = drv->part_lba + 2u;
+        uint8_t cdb_mdb[10] = {
+            0x28u, 0u,
+            (uint8_t)(mdb_lba >> 24), (uint8_t)(mdb_lba >> 16),
+            (uint8_t)(mdb_lba >> 8),  (uint8_t)(mdb_lba & 0xFFu),
+            0u, 0u, 1u, 0u
+        };
+        if (usb_msc_scsi_cmd(st, drv, cdb_mdb, 10u, st->sec_buf, 512u, 1u) == 0)
+            mdb_sig = rd16be(st->sec_buf);
+    }
+
+    log_msc_dev(dev, drv, has_mdb, mdb_sig);
+    return 0;
+}
+
+int usb_msc_poll_ufi_media(usb9_state_t *st, usb_msc_drive_t *drv)
+{
+    if (!st || !drv || !drv->active || !drv->is_ufi)
+        return 0;
+
+    uint8_t cdb_tur[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    int trc = usb_msc_scsi_cmd(st, drv, cdb_tur, 6u, 0, 0u, 0u);
+    if (trc != 0) {
+        uint8_t sense[18];
+        uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
+        (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
+        trc = usb_msc_scsi_cmd(st, drv, cdb_tur, 6u, 0, 0u, 0u);
+    }
+
+    if (trc == 0) {
+        if (!drv->media_present && !drv->ejected) {
+            uint32_t blks = 0u, bsz = 0u;
+            if (ufi_query_capacity(st, drv, &blks, &bsz) > 0 && bsz == 512u && blks > 0u) {
+                drv->block_count   = blks;
+                drv->block_size    = bsz;
+                drv->part_lba      = 0u;
+                drv->part_blocks   = blks;
+                drv->dqe.dQDrvSz   = (uint16_t)(blks & 0xFFFFu);
+                drv->dqe.dQDrvSz2  = (uint16_t)(blks >> 16);
+                drv->media_present = 1u;
+                drv->dqe.disk_in_plc = 0x01u;
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    drv->ejected = 0u;
+    if (drv->media_present) {
+        drv->media_present   = 0u;
+        drv->dqe.disk_in_plc = 0x00u;
+        return -1;
+    }
     return 0;
 }
 
@@ -361,8 +515,11 @@ int usb_msc_rw_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
     uint32_t cur = lba;
     uint8_t  op  = dir_in ? 0x28u : 0x2Au;
 
+    uint32_t max_chunk = drv->is_ufi ? 4u : 8u;
+    usb_device_t *dev = (drv->dev_idx < USB_MAX_DEVS) ? &st->bus.devs[drv->dev_idx] : 0;
+
     while (rem > 0u) {
-        uint32_t chunk = (rem > 8u) ? 8u : rem;
+        uint32_t chunk = (rem > max_chunk) ? max_chunk : rem;
         uint8_t cdb[10] = {
             op, 0u,
             (uint8_t)(cur >> 24), (uint8_t)(cur >> 16),
@@ -376,9 +533,18 @@ int usb_msc_rw_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
             xrc = usb_msc_scsi_cmd(st, drv, cdb, 10u, ptr, chunk * 512u, dir_in);
             if (xrc == 0)
                 break;
+            if (attempt == 0) {
+                if (xrc <= -200) {
+                    uint8_t sense[18];
+                    uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
+                    (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
+                } else if (drv->is_cbi && dev && dev->msc_proto == 0x00u) {
+                    cbi_reset_recovery(st, dev);
+                }
+            }
         }
         if (xrc < 0)
-            return -2;
+            return xrc;
         cur += chunk;
         ptr += chunk * 512u;
         rem -= chunk;
