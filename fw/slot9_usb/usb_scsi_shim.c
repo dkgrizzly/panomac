@@ -652,13 +652,13 @@ static int exec_data_phase(usb9_state_t *st, uint8_t *tib_ptr, uint8_t is_write)
 
     int rc;
     st->scsi.cmd_pending = 0u;
-    /* Fast direct zero-copy path 1: [scInc(buf, len), scStop] */
-    if (op0 == 1u && op1 == 7u) {
+    /* Fast direct zero-copy path 1: [scInc/scNoInc(buf, len), scStop] */
+    if ((op0 == 1u || op0 == 2u) && op1 == 7u) {
         uint8_t *buf = (uint8_t *)(uintptr_t)tib_rd32be(tib_ptr + 2u);
         uint32_t len = tib_rd32be(tib_ptr + 6u);
         rc = scsi_exec_drive_cmd(st, drv, st->scsi.cdb, st->scsi.cdb_len,
                                  buf, len, is_write ? 0u : 1u);
-        if (rc == 0)
+        if (rc == 0 && op0 == 1u)
             tib_wr32be(tib_ptr + 2u, (uint32_t)(uintptr_t)buf + (is_rw ? (cnt * 512u) : len));
     /* Fast direct zero-copy path 2: [scInc(buf, blk), scLoop(-10, cnt), scStop] */
     } else if (is_rw && op0 == 1u && op1 == 5u &&

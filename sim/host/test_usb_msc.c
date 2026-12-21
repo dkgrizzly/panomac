@@ -202,19 +202,35 @@ int main(void)
               ((uint32_t)tib[4] << 8)  | (uint32_t)tib[5];
     assert(end_ptr == (uint32_t)(uintptr_t)(dst + 36u));
 
-    /* 5. scNoInc fill (writes all bytes of buffer into 1 target byte) */
-    uint8_t *sink = big_arena + 4096u + 512u;
-    *sink = 0u;
+    /* 5. scNoInc sequential transfer without mutating scParam1 */
+    memset(dst, 0, 64u);
+    memset(tib, 0, 20u);
+    wr16be(tib + 0u, 2u); /* scNoInc */
+    wr32be(tib + 2u, (uint32_t)(uintptr_t)dst);
+    wr32be(tib + 6u, 8u);
+    wr16be(tib + 10u, 7u); /* scStop */
+    assert(usb_scsi_run_tib(tib, src, 8u, 0u, &ob) == 0);
+    assert(ob == 8u && memcmp(dst, src, 8u) == 0 && dst[8] == 0u);
+    end_ptr = ((uint32_t)tib[2] << 24) | ((uint32_t)tib[3] << 16) |
+              ((uint32_t)tib[4] << 8)  | (uint32_t)tib[5];
+    assert(end_ptr == (uint32_t)(uintptr_t)dst);
+
+    /* Streaming scNoInc(big_dst, 512) in two 256-byte calls */
+    memset(big_dst, 0, 512u);
     memset(big_tib, 0, 20u);
     wr16be(big_tib + 0u, 2u); /* scNoInc */
-    wr32be(big_tib + 2u, (uint32_t)(uintptr_t)sink);
+    wr32be(big_tib + 2u, (uint32_t)(uintptr_t)big_dst);
     wr32be(big_tib + 6u, 512u);
     wr16be(big_tib + 10u, 7u); /* scStop */
+    for (uint32_t i = 0u; i < 512u; i++)
+        sec[i] = (uint8_t)(i ^ 0x5Au);
     usb_scsi_tib_init(&cur, big_tib);
-    memset(sec, 0x55, sizeof(sec));
-    sec[511] = 0xA9u;
-    assert(usb_scsi_tib_step(&cur, sec, 512u, 0u, &ob) == 0);
-    assert(ob == 512u && *sink == 0xA9u);
+    assert(usb_scsi_tib_step(&cur, sec, 256u, 0u, &ob) == 1 && ob == 256u);
+    assert(usb_scsi_tib_step(&cur, sec + 256u, 256u, 0u, &ob) == 0 && ob == 256u);
+    assert(memcmp(big_dst, sec, 512u) == 0);
+    end_ptr = ((uint32_t)big_tib[2] << 24) | ((uint32_t)big_tib[3] << 16) |
+              ((uint32_t)big_tib[4] << 8)  | (uint32_t)big_tib[5];
+    assert(end_ptr == (uint32_t)(uintptr_t)big_dst);
 
     munmap(big_arena, 8192u);
     munmap(arena, 4096u);

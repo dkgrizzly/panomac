@@ -168,7 +168,7 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
             c->cur     += 10u;
             c->elem_off = 0u;
         } else if (op == 1u /* scInc */ || op == 2u /* scNoInc */ || op == 8u /* scComp */) {
-            uint32_t addr = p1;
+            uint32_t addr = (op == 2u) ? (p1 + c->elem_off) : p1;
             uint32_t cnt  = p2;
             while (c->elem_off < cnt) {
                 if (offset >= max_bytes) {
@@ -182,7 +182,6 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
                 if (op == 8u) {
                     if (is_write && buf)
                         buf[offset] = *dst;
-                    addr++;
                 } else {
                     if (is_write) {
                         if (buf)
@@ -191,9 +190,8 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
                         if (buf)
                             *dst = buf[offset];
                     }
-                    if (op == 1u)
-                        addr++;
                 }
+                addr++;
                 c->elem_off++;
                 offset++;
             }
