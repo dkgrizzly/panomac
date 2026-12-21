@@ -173,6 +173,7 @@ typedef struct {
     uint8_t       is_ufi;
     uint8_t       is_cbi;
     uint8_t       is_romdisk;
+    uint8_t       has_scsi_driver;
     uint8_t       ready;
     uint8_t       write_prot;
     uint8_t       media_present;
@@ -204,7 +205,6 @@ typedef struct {
     uint8_t  sense_key;
     uint8_t  sense_asc;
     uint8_t  dbg_unk_logs;
-    uint8_t  dbg_trace_logs;
     uint16_t phase;
     uint16_t resp_len;
     uint16_t resp_off;

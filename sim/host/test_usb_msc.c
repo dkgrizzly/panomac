@@ -267,6 +267,35 @@ int main(void)
                                       31250000u, parts, USB9_MAX_APM_PARTS);
     assert(found == 0u);
 
-    printf("PASS: test_usb_msc (BOT CBW/CSW, APM PM multi-part, SCSI TIB + streaming)\n");
+    /* 7. Driver Descriptor Map (DDM) SCSI driver detection */
+    uint8_t ddm[512];
+    memset(ddm, 0, sizeof(ddm));
+    wr16be(ddm + 0u, 0x4552u); /* 'ER' */
+    wr16be(ddm + 2u, 512u);
+    wr32be(ddm + 4u, 7831552u);
+    wr16be(ddm + 16u, 1u);     /* drv_cnt = 1 (Lido style) */
+    wr32be(ddm + 18u, 64u);    /* ddBlock */
+    wr16be(ddm + 22u, 18u);    /* ddSize */
+    wr16be(ddm + 24u, 0x0001u);/* Mac SCSI driver */
+    assert(usb_msc_has_ddm_driver(ddm, 7831552u) == 1u);
+
+    /* Out-of-bounds ddBlock -> 0 */
+    wr32be(ddm + 18u, 7831550u);
+    assert(usb_msc_has_ddm_driver(ddm, 7831552u) == 0u);
+
+    /* Unsupported ddType -> 0 */
+    wr32be(ddm + 18u, 64u);
+    wr16be(ddm + 24u, 0x0701u);
+    assert(usb_msc_has_ddm_driver(ddm, 7831552u) == 0u);
+
+    /* m6_usb_hd.img style (drv_cnt = 0) -> 0 */
+    wr16be(ddm + 16u, 0u);
+    assert(usb_msc_has_ddm_driver(ddm, 256u) == 0u);
+
+    /* Raw / non-ER block 0 -> 0 */
+    ddm[0] = 0u;
+    assert(usb_msc_has_ddm_driver(ddm, 7831552u) == 0u);
+
+    printf("PASS: test_usb_msc (BOT CBW/CSW, APM PM multi-part, DDM, SCSI TIB + streaming)\n");
     return 0;
 }

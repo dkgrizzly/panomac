@@ -308,32 +308,6 @@ static int scsi_build_mode_sense(const usb_msc_drive_t *drv, const uint8_t *cdb,
     return 0;
 }
 
-static void scsi_trace_cmd(usb9_state_t *st, const usb_msc_drive_t *drv, uint8_t lun)
-{
-    if (!st || !drv || st->scsi.dbg_trace_logs >= 64u)
-        return;
-    const uint8_t *cdb = st->scsi.cdb;
-    uint8_t cdb_len = st->scsi.cdb_len;
-    st->scsi.dbg_trace_logs++;
-    usb_uart_puts("S:id=");
-    usb_uart_dec(drv->scsi_id);
-    usb_uart_puts(" op=");
-    usb_uart_hex(cdb[0], 2u);
-    usb_uart_puts(" l=");
-    usb_uart_dec(lun);
-    usb_uart_puts(" b1=");
-    usb_uart_hex((cdb_len > 1u) ? cdb[1] : 0u, 2u);
-    usb_uart_puts(" b2=");
-    usb_uart_hex((cdb_len > 2u) ? cdb[2] : 0u, 2u);
-    usb_uart_puts(" b4=");
-    usb_uart_hex((cdb_len > 4u) ? cdb[4] : 0u, 2u);
-    usb_uart_puts(" ph=");
-    usb_uart_hex(st->scsi.phase, 2u);
-    usb_uart_puts(" rl=");
-    usb_uart_dec(st->scsi.resp_len);
-    usb_uart_puts("\r\n");
-}
-
 static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
 {
     const uint8_t *cdb     = st->scsi.cdb;
@@ -360,7 +334,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
             st->scsi.sense_key = sk;
             st->scsi.sense_asc = asc;
             st->scsi.phase     = SCSI_PHASE_STATUS;
-            scsi_trace_cmd(st, drv, lun);
             return;
         }
         st->scsi.sense_key   = 0u;
@@ -368,7 +341,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = rlen;
         st->scsi.resp_active = (rlen > 0u) ? 1u : 0u;
         st->scsi.phase       = (rlen > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -388,7 +360,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = (uint16_t)n;
         st->scsi.resp_active = (n > 0u) ? 1u : 0u;
         st->scsi.phase       = (n > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -397,7 +368,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.sense_key = 0x05u; /* ILLEGAL REQUEST */
         st->scsi.sense_asc = 0x25u; /* LOGICAL UNIT NOT SUPPORTED */
         st->scsi.phase     = SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -429,7 +399,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = 8u;
         st->scsi.resp_active = 1u;
         st->scsi.phase       = SCSI_PHASE_DATA_IN;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -441,7 +410,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
             st->scsi.sense_key = 0x05u;
             st->scsi.sense_asc = 0x24u;
             st->scsi.phase     = SCSI_PHASE_STATUS;
-            scsi_trace_cmd(st, drv, lun);
             return;
         }
         st->scsi.sense_key   = 0u;
@@ -449,7 +417,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = rlen;
         st->scsi.resp_active = (rlen > 0u) ? 1u : 0u;
         st->scsi.phase       = (rlen > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -465,7 +432,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.resp_len    = (uint16_t)n;
         st->scsi.resp_active = (n > 0u) ? 1u : 0u;
         st->scsi.phase       = (n > 0u) ? SCSI_PHASE_DATA_IN : SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -482,7 +448,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
         st->scsi.sense_asc   = 0u;
         st->scsi.cmd_pending = (plen > 0u) ? 1u : 0u;
         st->scsi.phase       = (plen > 0u) ? SCSI_PHASE_DATA_OUT : SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -498,7 +463,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
             st->scsi.sense_asc = 0u;
         }
         st->scsi.phase = SCSI_PHASE_STATUS;
-        scsi_trace_cmd(st, drv, lun);
         return;
     }
 
@@ -514,7 +478,6 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
     st->scsi.sense_key = 0x05u; /* ILLEGAL REQUEST */
     st->scsi.sense_asc = 0x20u; /* INVALID COMMAND OPERATION CODE */
     st->scsi.phase     = SCSI_PHASE_STATUS;
-    scsi_trace_cmd(st, drv, lun);
 }
 
 static int exec_buffered_read(usb9_state_t *st, uint8_t *tib_ptr)
@@ -835,34 +798,8 @@ int32_t usb9_scsi_dispatch_c(usb9_state_t *st, uint8_t *frame)
             err = SC_BAD_PARMS_ERR;
             break;
         }
-        uint8_t  was_buf = st->scsi.resp_active;
-        uint8_t  op      = st->scsi.cdb[0];
-        uint8_t  is_rw   = (op == 0x08u || op == 0x0Au || op == 0x28u || op == 0x2Au) ? 1u : 0u;
-        uint16_t op0     = tib_rd16be(tib + 0u);
-        uint32_t p2      = tib_rd32be(tib + 6u);
-        uint16_t op1     = tib_rd16be(tib + 10u);
-        uint16_t roff0   = st->scsi.resp_off;
-        err = was_buf ? (int16_t)exec_buffered_read(st, tib)
-                      : (int16_t)exec_data_phase(st, tib, 0u);
-        if ((was_buf || (!is_rw && err < 0)) && st->scsi.dbg_trace_logs < 64u) {
-            st->scsi.dbg_trace_logs++;
-            usb_uart_puts("S:rd op0=");
-            usb_uart_dec(op0);
-            usb_uart_puts(" p2=");
-            usb_uart_dec(p2);
-            usb_uart_puts(" op1=");
-            usb_uart_dec(op1);
-            usb_uart_puts(" to=");
-            usb_uart_dec((uint32_t)(st->scsi.resp_off - roff0));
-            usb_uart_puts(" rc=");
-            if (err < 0) {
-                usb_uart_puts("-");
-                usb_uart_dec((uint32_t)(-err));
-            } else {
-                usb_uart_dec((uint32_t)err);
-            }
-            usb_uart_puts("\r\n");
-        }
+        err = st->scsi.resp_active ? (int16_t)exec_buffered_read(st, tib)
+                                   : (int16_t)exec_data_phase(st, tib, 0u);
         break;
     }
 

@@ -595,7 +595,8 @@ static void install_drive_dqe(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t *n
     st->drive_count++;
 }
 
-static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx, uint8_t *next_scsi_id)
+static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx,
+                               uint8_t *next_scsi_id, uint8_t is_boot)
 {
     if (st->drive_count >= USB9_MAX_DRIVES)
         return;
@@ -605,6 +606,20 @@ static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx, uint8_t *next_
     usb_msc_drive_t *drv = &st->drives[st->drive_count];
     if (usb_msc_init_drive(st, drv, dev_idx, parts, USB9_MAX_APM_PARTS, &part_cnt) != 0)
         return;
+
+    if (is_boot && !drv->is_ufi && drv->has_scsi_driver) {
+        drv->part_index = 0u;
+        drv->drv_num    = 0;
+        if (!next_scsi_id || *next_scsi_id >= 7u)
+            drv->scsi_id = 0xFFu;
+        else
+            drv->scsi_id = (*next_scsi_id)++;
+        st->drive_count++;
+        usb_uart_puts("USB: MSC SCSI-only (DDM driver) id=");
+        usb_uart_dec((uint32_t)drv->scsi_id);
+        usb_uart_puts("\r\n");
+        return;
+    }
 
     drv->part_index = 0u;
     install_drive_dqe(st, drv, next_scsi_id);
@@ -731,7 +746,7 @@ static void attach_storage_drives(usb9_state_t *st)
                 uint8_t is_ufi = (dev->msc_subclass == 0x04u) ? 1u : 0u;
                 if (is_ufi != ufi_pass)
                     continue;
-                register_usb_drive(st, d, &next_scsi_id);
+                register_usb_drive(st, d, &next_scsi_id, 1u);
             }
         }
         if (ufi_pass == 0u)
@@ -741,7 +756,7 @@ static void attach_storage_drives(usb9_state_t *st)
 
 static usb_msc_drive_t *find_drive_by_vref(usb9_state_t *st, int16_t vref)
 {
-    if (!st)
+    if (!st || vref <= 0)
         return 0;
     for (uint8_t i = 0u; i < st->drive_count && i < USB9_MAX_DRIVES; i++) {
         if (st->drives[i].active && st->drives[i].drv_num == vref)
@@ -1008,7 +1023,7 @@ void usb9_vbl_poll(usb9_state_t *st)
                 while (st->boot_mount_idx < st->drive_count &&
                        st->boot_mount_idx < USB9_MAX_DRIVES) {
                     usb_msc_drive_t *drv = &st->drives[st->boot_mount_idx++];
-                    if (!drv->active || drv->is_romdisk || !drv->media_present)
+                    if (!drv->active || drv->is_romdisk || !drv->media_present || drv->drv_num <= 0)
                         continue;
                     if (drive_is_mounted(drv->drv_num))
                         continue;
@@ -1044,9 +1059,9 @@ void usb9_vbl_poll(usb9_state_t *st)
                     }
                     if (!already) {
                         uint8_t prev = st->drive_count;
-                        register_usb_drive(st, d, &next_id);
+                        register_usb_drive(st, d, &next_id, 0u);
                         for (uint8_t j = prev; j < st->drive_count && j < USB9_MAX_DRIVES; j++) {
-                            if (st->drives[j].active && st->drives[j].media_present)
+                            if (st->drives[j].active && st->drives[j].media_present && st->drives[j].drv_num > 0)
                                 mac_post_event(EVT_DISK_INSERT, (uint32_t)(uint16_t)st->drives[j].drv_num);
                         }
                     }

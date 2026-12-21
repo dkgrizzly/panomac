@@ -97,6 +97,31 @@ int usb_msc_parse_apm_entry(const uint8_t blk[512], uint32_t *out_start,
     return 0;
 }
 
+uint8_t usb_msc_has_ddm_driver(const uint8_t blk0[512], uint32_t disk_blocks)
+{
+    if (!blk0 || disk_blocks <= 2u)
+        return 0u;
+    if (rd16be(blk0 + 0u) != 0x4552u || rd16be(blk0 + 2u) != 512u)
+        return 0u;
+
+    uint16_t drv_cnt = rd16be(blk0 + 16u);
+    if (drv_cnt > 61u)
+        drv_cnt = 61u;
+
+    for (uint16_t i = 0u; i < drv_cnt; i++) {
+        uint32_t off      = 18u + (uint32_t)i * 8u;
+        uint32_t dd_block = rd32be(blk0 + off);
+        uint16_t dd_size  = rd16be(blk0 + off + 4u);
+        uint16_t dd_type  = rd16be(blk0 + off + 6u);
+        if ((dd_type == 0x0001u || dd_type == 0xFFFFu) &&
+            dd_block > 0u && dd_size > 0u &&
+            dd_block < disk_blocks && (uint32_t)dd_size <= (disk_blocks - dd_block)) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
 uint8_t usb_msc_collect_apm_parts(usb_apm_read_fn read_blk, void *ctx,
                                   uint8_t sec_buf[512], uint32_t disk_blocks,
                                   usb_apm_part_t *out_parts, uint8_t max_parts)
@@ -518,7 +543,7 @@ uint8_t usb_msc_scan_apm(usb9_state_t *st, usb_msc_drive_t *drv,
 
 void usb_msc_refresh_apm(usb9_state_t *st, usb_msc_drive_t *drv)
 {
-    if (!st || !drv || drv->is_ufi || drv->is_romdisk || drv->block_count <= 16u)
+    if (!st || !drv || drv->is_ufi || drv->is_romdisk || drv->drv_num <= 0 || drv->block_count <= 16u)
         return;
 
     usb_apm_part_t parts[USB9_MAX_APM_PARTS];
@@ -626,6 +651,14 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx,
     drv->active      = 1u;
     drv->part_lba    = 0u;
     drv->part_blocks = drv->block_count;
+
+    if (!drv->is_ufi && drv->block_count > 16u) {
+        usb_apm_scan_ctx_t ddm_ctx;
+        ddm_ctx.st  = st;
+        ddm_ctx.drv = drv;
+        if (apm_read_block(&ddm_ctx, 0u, st->sec_buf) == 0)
+            drv->has_scsi_driver = usb_msc_has_ddm_driver(st->sec_buf, drv->block_count);
+    }
 
     usb_apm_part_t parts[USB9_MAX_APM_PARTS];
     uint8_t n = usb_msc_scan_apm(st, drv, parts, USB9_MAX_APM_PARTS);

@@ -33,6 +33,7 @@ void usb_msc_build_cbw(uint8_t cbw[31], uint32_t tag, uint32_t data_len,
 int  usb_msc_check_csw(const uint8_t csw[13], uint32_t expect_tag);
 int  usb_msc_parse_apm_entry(const uint8_t blk[512], uint32_t *out_start,
                              uint32_t *out_count, uint32_t *out_map_entries);
+uint8_t usb_msc_has_ddm_driver(const uint8_t blk0[512], uint32_t disk_blocks);
 uint8_t usb_msc_collect_apm_parts(usb_apm_read_fn read_blk, void *ctx,
                                   uint8_t sec_buf[512], uint32_t disk_blocks,
                                   usb_apm_part_t *out_parts, uint8_t max_parts);
