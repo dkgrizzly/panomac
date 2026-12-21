@@ -634,7 +634,7 @@ static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx, uint8_t *next_
     }
 }
 
-static void register_romdisk_drive(usb9_state_t *st, uint8_t *next_scsi_id)
+static void register_romdisk_drive(usb9_state_t *st)
 {
     if (st->drive_count >= USB9_MAX_DRIVES)
         return;
@@ -656,7 +656,7 @@ static void register_romdisk_drive(usb9_state_t *st, uint8_t *next_scsi_id)
     drv->block_size    = 512u;
     drv->part_lba      = 0u;
     drv->part_blocks   = rd_blocks;
-    install_drive_dqe(st, drv, next_scsi_id);
+    install_drive_dqe(st, drv, 0);
 }
 
 int usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write)
@@ -735,7 +735,7 @@ static void attach_storage_drives(usb9_state_t *st)
             }
         }
         if (ufi_pass == 0u)
-            register_romdisk_drive(st, &next_scsi_id);
+            register_romdisk_drive(st);
     }
 }
 

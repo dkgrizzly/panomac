@@ -565,10 +565,18 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx,
     if (usb_msc_scsi_cmd(st, drv, cdb_inq, 6u, inq, 36u, 1u) < 0)
         return -2;
 
-    for (uint8_t i = 0u; i < 8u; i++)
-        drv->vendor[i] = (char)inq[8u + i];
-    for (uint8_t i = 0u; i < 16u; i++)
-        drv->product[i] = (char)inq[16u + i];
+    for (uint8_t i = 0u; i < 8u; i++) {
+        uint8_t ch = inq[8u + i];
+        drv->vendor[i] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : ' ';
+    }
+    for (uint8_t i = 0u; i < 16u; i++) {
+        uint8_t ch = inq[16u + i];
+        drv->product[i] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : ' ';
+    }
+    for (uint8_t i = 0u; i < 4u; i++) {
+        uint8_t ch = inq[32u + i];
+        drv->rev[i] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : ' ';
+    }
 
     int tur_ok = 0;
     for (int retry = 0; retry < 4; retry++) {

@@ -188,6 +188,7 @@ typedef struct {
     uint32_t      part_blocks;
     char          vendor[9];
     char          product[17];
+    char          rev[5];
     mac_drv_qel_t dqe;
 } usb_msc_drive_t;
 
@@ -198,10 +199,19 @@ typedef struct {
     uint8_t  cdb_len;
     uint8_t  cdb[16];
     uint8_t  cmd_pending;
+    uint8_t  lun;
+    uint8_t  resp_active;
+    uint8_t  sense_key;
+    uint8_t  sense_asc;
+    uint8_t  dbg_unk_logs;
+    uint16_t phase;
+    uint16_t resp_len;
+    uint16_t resp_off;
     int16_t  last_stat;
     int16_t  last_msg;
     uint32_t orig_dispatch;
     uint16_t stub[6];
+    uint8_t  resp_buf[160];
 } usb9_scsi_ctx_t;
 
 struct usb9_state;
