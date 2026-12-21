@@ -688,14 +688,15 @@ int main(int argc, char **argv) {
                         return 1;
                     }
                 } else if (stage == STAGE_KEY_REL_SENT) {
-                    if ((km0 & 0x01u) == 0u && (km7 & 0x01u) == 0u) {
-                        std::printf("[M5 cyc=%llu] Key release OK: KeyMap[0]=0x%02X KeyMap[7]=0x%02X\n",
-                                    static_cast<unsigned long long>(cyc), km0, km7);
+                    if ((km0 & 0x01u) == 0u && (km7 & 0x01u) == 0u && key_last == 0x0000u) {
+                        std::printf("[M5 cyc=%llu] Key release OK: KeyMap[0]=0x%02X KeyMap[7]=0x%02X KeyLast=0x%04X\n",
+                                    static_cast<unsigned long long>(cyc), km0, km7, key_last);
                         stage = STAGE_DONE;
                         passed = (slot9_berr_count == 0u);
                         break;
                     } else if (cyc - stage_cyc > 6000000ULL) {
-                        std::fprintf(stderr, "FAIL: key release timeout km0=0x%02X km7=0x%02X\n", km0, km7);
+                        std::fprintf(stderr, "FAIL: key release timeout km0=0x%02X km7=0x%02X KeyLast=0x%04X\n",
+                                     km0, km7, key_last);
                         return 1;
                     }
                 }

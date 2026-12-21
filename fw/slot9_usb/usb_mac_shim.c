@@ -445,6 +445,10 @@ static void log_hid_attach(const usb_device_t *dev, const usb_hid_ep_t *ep,
 static void attach_hid_endpoints(usb9_state_t *st)
 {
     st->hid_ctx_count = 0u;
+    st->held_valid    = 0u;
+    MAC_KEY_LAST      = 0u;
+    for (uint32_t i = 0u; i < 16u; i++)
+        MAC_KEY_MAP[i] = 0u;
     usb_int_in_clear_slots(st);
 
     int16_t lx, ty, rx, by;
@@ -780,6 +784,24 @@ static void handle_mouse_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
 static void handle_key_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
 {
     uint8_t vk = ev->mac_vk;
+    if (ev->is_mod) {
+        if (vk < 128u) {
+            uint8_t byte_idx = (uint8_t)(vk >> 3);
+            uint8_t bit_mask = (uint8_t)(1u << (vk & 7u));
+            uint8_t pair_mask = 0u;
+            if (vk == 0x3Bu)      pair_mask = 0x11u; /* Control */
+            else if (vk == 0x38u) pair_mask = 0x22u; /* Shift */
+            else if (vk == 0x3Au) pair_mask = 0x44u; /* Option */
+            else if (vk == 0x37u) pair_mask = 0x88u; /* Command */
+
+            if (pair_mask != 0u ? ((ev->mods & pair_mask) != 0u) : (ev->down != 0u))
+                MAC_KEY_MAP[byte_idx] |= bit_mask;
+            else
+                MAC_KEY_MAP[byte_idx] &= (uint8_t)~bit_mask;
+        }
+        return;
+    }
+
     if (vk < 128u) {
         uint8_t byte_idx = (uint8_t)(vk >> 3);
         uint8_t bit_mask = (uint8_t)(1u << (vk & 7u));
@@ -789,27 +811,25 @@ static void handle_key_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
             MAC_KEY_MAP[byte_idx] &= (uint8_t)~bit_mask;
     }
 
-    if (ev->is_mod)
-        return;
-
     uint32_t msg = (((uint32_t)vk & 0x7Fu) << 8) | (uint32_t)ev->ascii;
     if (ev->down) {
         uint32_t now = MAC_TICKS;
-        int16_t thresh = MAC_KEY_THRESH;
-        if (thresh <= 0)
-            thresh = 24;
-        MAC_KEY_LAST         = (uint16_t)msg;
-        MAC_KEY_TIME         = now;
-        MAC_KEY_REP_TIME     = now;
-        st->held_usage       = ev->usage;
-        st->held_vk          = vk;
-        st->held_ascii       = ev->ascii;
-        st->held_valid       = 1u;
-        st->next_repeat_tick = now + (uint32_t)thresh;
+        if (vk != 0x39u) {
+            MAC_KEY_LAST     = (uint16_t)msg;
+            MAC_KEY_TIME     = now;
+            MAC_KEY_REP_TIME = now;
+            st->held_usage   = ev->usage;
+            st->held_vk      = vk;
+            st->held_ascii   = ev->ascii;
+            st->held_valid   = 1u;
+        }
         mac_post_event(EVT_KEY_DOWN, msg);
     } else {
-        if (st->held_valid && st->held_usage == ev->usage)
+        if (((MAC_KEY_LAST >> 8) & 0x7Fu) == (vk & 0x7Fu) ||
+            (st->held_valid && st->held_usage == ev->usage)) {
+            MAC_KEY_LAST   = 0u;
             st->held_valid = 0u;
+        }
         mac_post_event(EVT_KEY_UP, msg);
     }
 }
@@ -999,18 +1019,6 @@ void usb9_vbl_poll(usb9_state_t *st)
                     st->boot_mount_div = 10u;
                     break;
                 }
-            }
-        }
-
-        if (st->held_valid) {
-            uint32_t now = MAC_TICKS;
-            if ((int32_t)(now - st->next_repeat_tick) >= 0) {
-                int16_t rep = MAC_KEY_REP_THRESH;
-                if (rep <= 0)
-                    rep = 6;
-                st->next_repeat_tick = now + (uint32_t)rep;
-                MAC_KEY_REP_TIME = now;
-                mac_post_event(EVT_AUTO_KEY, (((uint32_t)st->held_vk & 0x7Fu) << 8) | st->held_ascii);
             }
         }
 
