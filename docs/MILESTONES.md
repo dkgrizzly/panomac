@@ -86,11 +86,12 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
   - `make test-m7-unit` passes (`TestASC` register readback, 4-voice wavetable, stereo FIFO + RBV IRQ, and Philips I2S decode).
   - `make test-m7-verilator` passes (boots unpatched `368CADFE` ROM through the Mac IIci startup chime and captures non-zero time-varying stereo I2S frames).
 
-## M8 — NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) — Remaining
+## M8 — NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) — Complete
 - **Scope:**
-  - Map G1's `eth_mac` (`KSZ8721BL` 10/100 MII) into NuBus Slot `$A` (`$FA00_0000`) and build a `68k` `.ENET` Slot `$A` Decl ROM driver compatible with MacTCP, Open Transport, and AppleTalk.
+  - Map G1's `eth_mac` (`KSZ8721BL` 10/100 MII + MDIO, 4 RX / 1 TX `dp_bram_8x32` BRAM slots, `5 RAMB16`) into NuBus Slot `$A` (`$FA00_0000`, 24-bit `$00A0_0000`) with `eth_refclk` `ODDR2` (`25 MHz`) and build the 68k `.ENET` Slot `$A` Decl ROM driver (`fw/slotA_enet/`) supporting `EGetInfo`, `EWrite` (WDS), `ERead`, `EAttachPH`/`EDetachPH` (`ReadPacket`/`ReadRest` trampolines), multicast tables, VBL protocol dispatch, and MII loopback self-test (`'PMAR'`).
 - **Verification:**
-  - Icarus + Verilator loopback and AppleTalk/ARP frame transmit/receive tests pass.
+  - `make slotA-decl test-m8-unit test-m8-verilator` passes cleanly (`tb_slotA_eth`: 16-bit BE -> AHB, MDIO `0x0022`/`0x1100`, 60B ARP & 64B EtherTalk/DDP loopback, `eth_irq`; `tb_panomac_m8`: Slot `$9`/`$A` `PrimaryInit`, `_OpenSlot`, MII loopback `'PMAR'`, and dynamic boot-block `_Control` `EGetInfo`/`EWrite`/`ERead` `'PMA8'`, `0` Slot `$9`/`$A` BERRs).
+  - Full `XC3S1600E-5FGG320C` G1 bitstream closes timing with `0` errors (`21.522 MHz` max CPU Fmax > `16.67 MHz` target, `21 / 36 RAMB16`, `4,422` FFs, `16,699` LUTs) and packs both `--slot9` and `--slotA` in `make panomac-g1-images`.
 
 ## M9 — 4 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up — In Progress (Core G1 Bring-Up Complete)
 - **Completed:**
@@ -98,7 +99,7 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
   - Close ISE `XC3S1600E-5FGG320C` timing constraints (`0` errors, `19.937 MHz` Fmax > `16.67 MHz` CPU clock, `16/36 RAMB16`).
   - Hardware bring-up on Panologic G1: verified System 6.0.8 and System 7 desktop boot, USB keyboard/mouse, USB flash drive, USB floppy read/write, SPI ROM disk (`macrd` / `macrd7`), Restart, Shut Down standby, Pano button power/reset control, and the `PanoMac` Control Panel + standalone `PanoMac App` (`fw/cdev_panomac/`, `tools/mk_cdev_pkg.py`, `make test-cdev-unit`).
 - **Remaining:**
-  - Verify M7 audio and integrate M8 (NuBus Slot `$A` Ethernet) into the final Panologic G1 bitstream and flash images (`<= 36 RAMB16`, `0` timing errors).
+  - Final on-hardware G1 verification of M7 audio and M8 Ethernet on a physical network (`M9` sign-off).
 
 ## M10 (Optional) — FAT32 Disk Image Mounting from USB Sticks — Remaining
 - **Scope:**

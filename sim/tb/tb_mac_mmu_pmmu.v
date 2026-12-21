@@ -22,7 +22,8 @@ module tb_mac_mmu_pmmu;
     reg  [6:0]  rd_page      = 7'd0;
 
     wire        sel_boot_rom, sel_boot_sram, sel_sys_regs;
-    wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_ariel, sel_slot9_usb, sel_io_stubs;
+    wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_asc, sel_ariel;
+    wire        sel_slot9_usb, sel_slotA_eth, sel_io_stubs;
     wire        sel_mac_io, sel_berr, sel_lpddr, is_wp;
     wire [24:0] lpddr_addr;
 
@@ -45,8 +46,10 @@ module tb_mac_mmu_pmmu;
         .sel_idt      (sel_idt),
         .sel_via1     (sel_via1),
         .sel_rbv      (sel_rbv),
+        .sel_asc      (sel_asc),
         .sel_ariel    (sel_ariel),
         .sel_slot9_usb(sel_slot9_usb),
+        .sel_slotA_eth(sel_slotA_eth),
         .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
         .sel_berr     (sel_berr),
@@ -116,6 +119,8 @@ module tb_mac_mmu_pmmu;
         if (!sel_slot9_usb || sel_berr) begin $display("FAIL 32b slot9 usb"); $finish; end
         mmu_cpu_addr = 32'hF9FF_0100; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h188_0100 || !is_wp) begin $display("FAIL 32b slot9"); $finish; end
+        mmu_cpu_addr = 32'hFA00_0004; #1;
+        if (!sel_slotA_eth || sel_berr) begin $display("FAIL 32b slotA eth"); $finish; end
         mmu_cpu_addr = 32'hFAFF_0200; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h18C_0200 || !is_wp) begin $display("FAIL 32b slotA"); $finish; end
         slotA_en = 1'b0;
@@ -165,6 +170,8 @@ module tb_mac_mmu_pmmu;
         if (!sel_lpddr || lpddr_addr !== 25'h188_0010 || !is_wp) begin $display("FAIL 24b slot9"); $finish; end
         mmu_cpu_addr = 32'hDDAF_0020; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h18C_0020 || !is_wp) begin $display("FAIL 24b slotA"); $finish; end
+        mmu_cpu_addr = 32'hDDA0_0008; #1;
+        if (!sel_slotA_eth || sel_berr) begin $display("FAIL 24b slotA eth"); $finish; end
         mmu_cpu_addr = 32'hEEFF_0000; #1;
         if (!sel_sys_regs) begin $display("FAIL 24b FF sys alias"); $finish; end
         mmu_cpu_addr = 32'hEEFF_1000; #1;

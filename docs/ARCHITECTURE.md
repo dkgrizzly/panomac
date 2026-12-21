@@ -1,6 +1,6 @@
 # PanoMac Architecture
 
-**PanoMac** implements a **Macintosh IIci** (`68020` / 24-bit and 32-bit clean, RBV onboard video, Apple Sound Chip I2S audio, VIA1/RBV, persistent PRAM, power management, and NuBus Slot `$9` USB expansion) on a **Panologic G1** zero client (`XC3S1600E-5FGG320C`) upgraded with a `4 MB` SPI flash. It replaces the RISC-V processor used in PanoTune, PanoVNC, and PanoBSD with **TG68K.C** in 68020 mode, while reusing proven G1 hardware controllers for LPDDR SDRAM, SPI flash, clocks, USB, audio codec control, and (planned) Ethernet.
+**PanoMac** implements a **Macintosh IIci** (`68020` / 24-bit and 32-bit clean, RBV onboard video, Apple Sound Chip I2S audio, VIA1/RBV, persistent PRAM, power management, and NuBus Slot `$9` USB + Slot `$A` Ethernet expansion) on a **Panologic G1** zero client (`XC3S1600E-5FGG320C`) upgraded with a `4 MB` SPI flash. It replaces the RISC-V processor used in PanoTune, PanoVNC, and PanoBSD with **TG68K.C** in 68020 mode, while reusing proven G1 hardware controllers for LPDDR SDRAM, SPI flash, clocks, USB, audio codec control, and Ethernet.
 
 ---
 
@@ -8,13 +8,14 @@
 
 The Spartan-3E `XC3S1600E-5FGG320C` provides `36` 18 Kbit block RAMs (`RAMB16`, `2 KB` each), `36` hardware multipliers (`MULT18X18SIO`), `29,504` 4-input LUTs, and `32 MB` of external Mobile LPDDR SDRAM (`MT46H8M32LFB5-6`).
 
-Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC (M0–M7 + M9 core bring-up, before M8 Ethernet):
+Actual Xilinx ISE 14.7 `map` utilization of the full M0–M8 G1 SoC:
 
-- **Slice Flip-Flops:** `3,862 / 29,504` (`13%`)
-- **4-input LUTs:** `15,406 / 29,504` (`52%`)
-- **RAMB16s:** `16 / 36` (`44%`)
+- **Slice Flip-Flops:** `4,422 / 29,504` (`14%`)
+- **4-input LUTs:** `16,699 / 29,504` (`56%`, `17,388` including route-thru)
+- **Occupied Slices:** `9,977 / 14,752` (`67%`)
+- **RAMB16s:** `21 / 36` (`58%`)
 - **MULT18X18SIOs:** `10 / 36` (`27%`)
-- **Timing (`trce`):** `0` errors (`19.937 MHz` max CPU frequency at `16.67 MHz` target)
+- **Timing (`trce`):** `0` errors (`21.522 MHz` max CPU frequency at `16.67 MHz` target)
 
 | Subsystem | Implementation | Status | `RAMB16` Usage |
 | :--- | :--- | :--- | :--- |
@@ -23,10 +24,9 @@ Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC (M0–M7 + M9 cor
 | **RBV Slot `$0` Video + CLUT** | Single-BRAM scanline buffer (`512×32`) + dual-port `256×24` Ariel CLUT (`512×32`) | Implemented | `2` (`1` scanline + `1` CLUT) |
 | **Apple Sound Chip (`ASC`)** | Dual-port `2048×8` BRAM (dual `1 KB` stereo FIFOs / 4×512 B wavetable) -> `WM8750BL` I2S | Implemented | `1` |
 | **NuBus Slot `$9` USB (`ISP1760`)** | `isp1760_bridge.v` + `USB2513` I2C init in NuBus slot space; Decl ROM resides in LPDDR | Implemented | `0` |
+| **NuBus Slot `$A` Ethernet (`KSZ8721BL`)** | Reused `eth_mac.v` (`10/100` MII + MDIO, `4 RX / 1 TX` `dp_bram_8x32` BRAM slots) + `.ENET` Decl ROM | Implemented | `5` (`4` RX + `1` TX) |
 | **VIA1 / RBV / MMU Stub / SPI / UART** | Registers & distributed logic (`256 B` PRAM shadow, `68030` PMMU stub, SPI master, power/button FSM) | Implemented | `0` |
-| **Current G1 Subtotal** | | **Implemented** | **`16 / 36` (44%)** |
-| **NuBus Slot `$A` Ethernet** | Reused `eth_mac.v` (`KSZ8721BL` 10/100 MII, `4 RX / 1 TX` slots) | Planned (M8) | `~5` |
-| **Projected Final Total** | | **M0–M9** | **`~21 / 36` (~58%)** |
+| **Total G1 M0–M8 Build** | | **Implemented** | **`21 / 36` (58%)** |
 
 ---
 
@@ -53,7 +53,7 @@ Reuses `lpddr_ctrl.v` (`50 MHz` controller / `100 MHz` PHY, `32 MB` contiguous):
 | `0x0000_0000 – 0x00FF_FFFF` | `16 MB` | `$0000_0000 – $00FF_FFFF` (Bank A) | RBV VRAM base + Bank A Main RAM (`8 MB` total in 24-bit mode) |
 | `0x0100_0000 – 0x017F_FFFF` | `8 MB` | `$0100_0000 – $017F_FFFF` (Bank B) | Bank B Main RAM (`24 MB` total Mac RAM in 32-bit mode) |
 | `0x0180_0000 – 0x0187_FFFF` | `512 KB` | `$4080_0000 – $4087_FFFF` (24-bit `$80_0000`) | Unpatched `368CADFE` Mac IIci ROM shadow (write-protected after boot load) |
-| `0x0188_0000 – 0x018F_FFFF` | `512 KB` | `$F9FF_0000` (Slot `$9`) / `$FAFF_0000` (Slot `$A` planned) | NuBus Decl ROM shadows (write-protected after boot load) |
+| `0x0188_0000 – 0x018F_FFFF` | `512 KB` | `$F9FF_0000` (Slot `$9`) / `$FAFF_0000` (Slot `$A`) | NuBus Decl ROM shadows (write-protected after boot load) |
 | `0x0190_0000 – 0x01CF_FFFF` | `4 MB` | `$50FF_8000` (`32 KB` `SYS_RD_PAGE` window) | Decompressed optional `PMRD` HFS ROM disk |
 | `0x01D0_0000 – 0x01FF_FFFF` | `3 MB` | Boot / DMA scratch | SPI LZ4 staging (`0x01D0_0000`) & LPDDR calibration buffer (`0x01F0_0000`) |
 
@@ -69,7 +69,7 @@ Panologic G1 targets use a `4 MB` (`32 Mbit`) SPI flash organized by `tools/pack
 | :--- | :--- | :--- |
 | `0x00_0000 – 0x0B_FFFF` | `768 KB` | Uncompressed `XC3S1600E` FPGA configuration bitstream (`~746 KB`) |
 | `0x0C_0000 – 0x11_BFFF` | `368 KB` | `PMRM` header + LZ4-compressed `512 KB` `368CADFE` Mac IIci ROM |
-| `0x11_C000 – 0x12_9FFF` | `56 KB` | `PMDR` header + LZ4-compressed Slot `$9` (and planned Slot `$A`) Decl ROMs |
+| `0x11_C000 – 0x12_9FFF` | `56 KB` | `PMDR` header + LZ4-compressed Slot `$9` and Slot `$A` Decl ROMs |
 | `0x12_A000 – 0x12_FFFF` | `24 KB` | Build-time `PTCF` header (default monitor sense: `6` = `640×480`, `2` = `512×384`) |
 | `0x13_0000 – 0x3E_FFFF` | `2.75 MB` | Optional `PMRD` header + LZ4-compressed HFS ROM disk (`macrd.dsk` / `macrd7.dsk`) |
 | `0x3F_0000 – 0x3F_FFFF` | `64 KB` | Persistent runtime `PTCF` monitor sense + `PRAM` (`256 B` Mac PRAM + checksum) sector |
@@ -103,8 +103,9 @@ PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `25
   - **USB BOT Flash Drives:** Attaches Apple Partition Map / HFS USB flash drives via both the NuBus Drive Queue and `_SCSIDispatch` (`SCSI ID 0`, with boot block driver support).
   - **Paged SPI ROM Disk (`PMRD`):** Exposes an optional LZ4-packed HFS disk image via the `32 KB` `$50FF_8000` paged LPDDR window.
 
-### Slot `$A`: Ethernet Controller (`KSZ8721BL`) — *Planned (M8)*
-- Reused `eth_mac.v` (`10/100` MII, `4 RX / 1 TX` slots) mapped at NuBus Slot `$A` (`$FA00_0000`) with a 68k `.ENET` Decl ROM (`$FAFF_0000`).
+### Slot `$A`: Ethernet Controller (`KSZ8721BL`)
+- **Hardware:** Reused `eth_mac.v` (`10/100` MII + MDIO, `4 RX / 1 TX` `dp_bram_8x32` BRAM slots, `5 RAMB16`, `eth_refclk` `25 MHz` via `ODDR2`) mapped at NuBus Slot `$A` (`$FA00_0000`, 24-bit `$00A0_0000`) with RX interrupts routed to `mac_rbv` slot IRQ bit `1` and a `$FAFF_0000` Decl ROM shadow.
+- **68k `.ENET` Driver (`fw/slotA_enet/`):** PIC zero-`.data`/`.bss` driver supporting `EGetInfo` (`csCode 242`), `EWrite` WDS (`244`), `ERead` (`243`), `EAttachPH`/`EDetachPH` (`245`/`246` with `ReadPacket`/`ReadRest` `A4` trampolines and 60 Hz VBL dispatch), `EAddMulti`/`EDelMulti` (`247`/`248`), `ERdCancel` (`249`), `ESetGeneral` (`250`), and boot-time MII loopback self-test (`'PMAR'`).
 
 ---
 

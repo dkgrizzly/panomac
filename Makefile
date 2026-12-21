@@ -41,13 +41,19 @@ PANOMAC_M1_VERILOG := \
 	rtl/mem/spi_master.v \
 	rtl/audio/idt_i2c_ctrl.v \
 	rtl/audio/mac_asc.v \
-	rtl/usb/isp1760_bridge.v
+	rtl/usb/isp1760_bridge.v \
+	rtl/net/dp_bram_8x32.v \
+	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_8b.v \
+	rtl/net/eth_mdio.v \
+	rtl/net/eth_mac.v
 
 .PHONY: help check-rom check-licenses check-privacy test-smoke smoke-g1-bit tg68k-xst-check \
-        tg68k-verilog boot-rom slot9-decl test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit \
-        test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator \
+        tg68k-verilog boot-rom slot9-decl slotA-decl \
+        test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit \
+        test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
-        panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check \
+        panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check panomac-m8-xst-check \
         panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator \
         panomac-cdev test-cdev-unit clean
 
@@ -62,6 +68,7 @@ help:
 	@echo "  make test-m5-unit       - Run M5 host unit tests (USB HID parser & Mac keymap)"
 	@echo "  make test-m6-unit       - Run M6 host unit tests (USB BOT/APM/SCSI TIB)"
 	@echo "  make test-m7-unit       - Run M7 Icarus unit tests (ASC wavetable/FIFO/I2S)"
+	@echo "  make test-m8-unit       - Run M8 Icarus unit tests (NuBus Slot A eth_mac bridge/loopback)"
 	@echo "  make test-m1-verilator  - Run M1 full-SoC Verilator test with 68k boot stub"
 	@echo "  make test-m2-verilator  - Run M2 unpatched Mac IIci ROM boot in Verilator"
 	@echo "  make test-m3-verilator  - Capture M3 640x480 & 512x384@1024x768 frames in Verilator"
@@ -69,6 +76,7 @@ help:
 	@echo "  make test-m5-verilator  - Verify USB hub + HID keyboard/mouse in Verilator"
 	@echo "  make test-m6-verilator  - Boot USB BOT HD + UFI floppy + _SCSIDispatch in Verilator"
 	@echo "  make test-m7-verilator  - Verify Mac IIci startup chime on I2S pins in Verilator"
+	@echo "  make test-m8-verilator  - Verify Slot A .ENET Decl ROM & MII loopback in Verilator"
 	@echo "  make check-licenses     - Verify SPDX GPL-3.0-or-later headers"
 	@echo "  make check-privacy      - Verify no private LAN IPs or hardware MACs"
 	@echo "  make smoke-g1-bit       - Build G1 XC3S1600E smoke bitstream via ISE XST"
@@ -375,6 +383,78 @@ test-m7-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_fl
 
 panomac-m7-xst-check: panomac-m1-xst-check
 
+$(BUILD_DIR)/slotA_primary.bin: $(BUILD_DIR) fw/slotA_enet/slotA_primary.S
+	$(M68K_AS) -m68020 fw/slotA_enet/slotA_primary.S -o $(BUILD_DIR)/slotA_primary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slotA_primary.o $@
+
+$(BUILD_DIR)/slotA_secondary.bin: $(BUILD_DIR) fw/slotA_enet/slotA_secondary.S
+	$(M68K_AS) -m68020 fw/slotA_enet/slotA_secondary.S -o $(BUILD_DIR)/slotA_secondary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slotA_secondary.o $@
+
+SLOTA_DRVR_SRCS := \
+	fw/slotA_enet/slotA_drvr.S \
+	fw/slotA_enet/enet_mac.c
+
+$(BUILD_DIR)/slotA_drvr.elf: $(BUILD_DIR) $(SLOTA_DRVR_SRCS) fw/slotA_enet/enet_state.h fw/slotA_enet/slotA_drvr.ld
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/slotA_enet/slotA_drvr.ld $(SLOTA_DRVR_SRCS) -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/slotA_drvr.bin: $(BUILD_DIR)/slotA_drvr.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/slotA_decl.bin: $(BUILD_DIR)/slotA_primary.bin $(BUILD_DIR)/slotA_secondary.bin $(BUILD_DIR)/slotA_drvr.bin tools/mk_decl_rom.py
+	$(PYTHON) tools/mk_decl_rom.py \
+		--board-name "PanoLogic G1 NuBus Ethernet" \
+		--board-id 0xA100 \
+		--part PANO-G1-ENET \
+		--func-name ENET \
+		--cat 0x0004 \
+		--ctype 0x0001 \
+		--drsw 0x0101 \
+		--drhw 0x0101 \
+		--flags 0x0006 \
+		--minor-len 0x10000 \
+		--primary $(BUILD_DIR)/slotA_primary.bin \
+		--secondary $(BUILD_DIR)/slotA_secondary.bin \
+		--driver $(BUILD_DIR)/slotA_drvr.bin \
+		-o $@
+
+slotA-decl: $(BUILD_DIR)/slotA_decl.bin
+
+$(BUILD_DIR)/m8_bootblock.bin: $(BUILD_DIR) fw/test_m8/m8_bootblock.S
+	$(M68K_AS) -m68020 fw/test_m8/m8_bootblock.S -o $(BUILD_DIR)/m8_bootblock.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/m8_bootblock.o $@
+
+$(BUILD_DIR)/mac_iici_flash_m8.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/slotA_decl.bin $(BUILD_DIR)/m8_bootblock.bin tools/pack_panomac.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) -c "import struct; d=bytearray(65536); bb=open('$(BUILD_DIR)/m8_bootblock.bin','rb').read(); assert len(bb)<=1024; d[:len(bb)]=bb; struct.pack_into('>HI',d,1024,0x4244,0); open('$(BUILD_DIR)/m8_test.img','wb').write(d)"
+	dd if=/dev/zero of=$(BUILD_DIR)/dummy_bit.bin bs=1024 count=4 status=none
+	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/dummy_bit.bin --rom $(MAC_ROM) \
+		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --romdisk $(BUILD_DIR)/m8_test.img --pad-4mb -o $@
+
+test-m8-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_slotA_eth.vvp \
+		rtl/mac/m68k_ahb_bridge.v rtl/net/dp_bram_8x32.v rtl/net/eth_crc32.v \
+		rtl/net/eth_crc32_8b.v rtl/net/eth_mdio.v rtl/net/eth_mac.v sim/tb/tb_slotA_eth.v
+	$(VVP) $(BUILD_DIR)/tb_slotA_eth.vvp
+
+test-m8-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_m8.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m8.cpp
+	@mkdir -p $(BUILD_DIR)/obj_m8
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_m8 \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_m8.cpp
+	$(BUILD_DIR)/obj_m8/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_m8.bin
+
+panomac-m8-xst-check: panomac-m1-xst-check
+
 panomac-g1-bit: boot-rom constraints/panomac_g1.ucf
 	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
 	@rm -f $(BUILD_DIR)/panomac_g1.prj $(BUILD_DIR)/panomac_g1.xst
@@ -411,17 +491,17 @@ spi-over-jtag-g1-bit: $(BUILD_DIR) rtl/top/spi_over_jtag_g1.v constraints/spi_ov
 	bitgen -w -g StartupClk:JtagClk spi_over_jtag_g1.ncd spi_over_jtag_g1.bit spi_over_jtag_g1.pcf
 	@ls -lh $(BUILD_DIR)/spi_over_jtag_g1.bit
 
-panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin tools/pack_panomac.py
+panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/slotA_decl.bin tools/pack_panomac.py
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)
 	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-		--slot9 $(BUILD_DIR)/slot9_decl.bin -o $(BUILD_DIR)/panomac_g1_base.bin
+		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin -o $(BUILD_DIR)/panomac_g1_base.bin
 	@if [ -f $(BUILD_DIR)/macrd.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-			--slot9 $(BUILD_DIR)/slot9_decl.bin --romdisk $(BUILD_DIR)/macrd.dsk -o $(BUILD_DIR)/panomac_g1_macrd.bin; \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --romdisk $(BUILD_DIR)/macrd.dsk -o $(BUILD_DIR)/panomac_g1_macrd.bin; \
 	fi
 	@if [ -f $(BUILD_DIR)/macrd7.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-			--slot9 $(BUILD_DIR)/slot9_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
 	fi
 
 $(BUILD_DIR)/panomac_cdev.elf: $(BUILD_DIR) fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h

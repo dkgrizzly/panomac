@@ -29,6 +29,7 @@ module mac_mmu_addr (
     output reg         sel_asc,
     output reg         sel_ariel,
     output reg         sel_slot9_usb,
+    output reg         sel_slotA_eth,
     output reg         sel_io_stubs,
     output reg         sel_mac_io,
     output reg         sel_berr,
@@ -132,6 +133,7 @@ module mac_mmu_addr (
         sel_asc       = 1'b0;
         sel_ariel     = 1'b0;
         sel_slot9_usb = 1'b0;
+        sel_slotA_eth = 1'b0;
         sel_io_stubs  = 1'b0;
         sel_mac_io    = 1'b0;
         sel_berr      = 1'b0;
@@ -184,6 +186,8 @@ module mac_mmu_addr (
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {9'b1_1000_1000, a24[15:0]};
                     is_wp      = rom_wp;
+                end else if (slotA_en && (a24[23:16] == 8'hA0)) begin
+                    sel_slotA_eth = 1'b1;
                 end else if (slotA_en && (a24[23:16] == 8'hAF)) begin
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {9'b1_1000_1100, a24[15:0]};
@@ -244,6 +248,9 @@ module mac_mmu_addr (
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1000, cpu_addr[15:0]};
                 is_wp      = rom_wp;
+            end else if (slotA_en && (cpu_addr[31:16] == 16'hFA00)) begin
+                // $FA00_0000 - $FA00_FFFF: NuBus Slot $A Ethernet (eth_mac)
+                sel_slotA_eth = 1'b1;
             end else if (slotA_en && (cpu_addr[31:16] == 16'hFAFF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1100, cpu_addr[15:0]};

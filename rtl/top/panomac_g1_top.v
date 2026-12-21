@@ -54,6 +54,23 @@ module panomac_g1_top #(
     output wire        uhub_reset_n,
     output wire        eth_rst_n,
 
+    // Ethernet PHY (Micrel KSZ8721BL 10/100 MII + MDIO)
+    inout  wire        eth_mdio,
+    output wire        eth_mdc,
+    input  wire [3:0]  eth_rxd,
+    input  wire        eth_rxdv,
+    input  wire        eth_rxc,
+    input  wire        eth_rxer,
+    output wire        eth_txer,
+    input  wire        eth_txc,
+    output wire        eth_txen,
+    output wire [3:0]  eth_txd,
+    input  wire        eth_col,
+    input  wire        eth_crs,
+    input  wire        eth_int_n,
+    input  wire        eth_link,
+    output wire        eth_refclk,
+
     output wire        usb_cs_n,
     output wire        usb_rd_n,
     output wire        usb_wr_n,
@@ -140,6 +157,7 @@ module panomac_g1_top #(
     assign uhub_clkin = power_off ? 1'b0 : clk_24;
     assign usb_clkin  = power_off ? 1'b0 : clk_12_q;
     assign audio_mclk = power_off ? 1'b0 : clk_12_q;
+    assign eth_refclk = power_off ? 1'b0 : pix_clk_25_raw;
 `else
     wire idt_clk1_ibuf;
     IBUFG u_ibufg_idt_clk1 (
@@ -176,6 +194,33 @@ module panomac_g1_top #(
             power_off_pix    <= power_off_pix_s0;
         end
     end
+
+    (* ASYNC_REG = "TRUE" *) reg power_off_50_s0 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg power_off_50    = 1'b0;
+    always @(posedge clk_50 or negedge rst_n) begin
+        if (!rst_n) begin
+            power_off_50_s0 <= 1'b0;
+            power_off_50    <= 1'b0;
+        end else begin
+            power_off_50_s0 <= power_off;
+            power_off_50    <= power_off_50_s0;
+        end
+    end
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_eth_refclk (
+        .Q  (eth_refclk),
+        .C0 (clk_50),
+        .C1 (~clk_50),
+        .CE (1'b1),
+        .D0 (pix_clk_25_raw && !power_off_50),
+        .D1 (pix_clk_25_raw && !power_off_50),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
 
     ODDR2 #(
         .DDR_ALIGNMENT ("NONE"),
@@ -363,6 +408,20 @@ module panomac_g1_top #(
         .uhub_hs_ind     (uhub_hs_ind),
         .uhub_scl        (uhub_scl),
         .uhub_sda        (uhub_sda),
+        .eth_mdio        (eth_mdio),
+        .eth_mdc         (eth_mdc),
+        .eth_rxd         (eth_rxd),
+        .eth_rxdv        (eth_rxdv),
+        .eth_rxc         (eth_rxc),
+        .eth_rxer        (eth_rxer),
+        .eth_txer        (eth_txer),
+        .eth_txc         (eth_txc),
+        .eth_txen        (eth_txen),
+        .eth_txd         (eth_txd),
+        .eth_col         (eth_col),
+        .eth_crs         (eth_crs),
+        .eth_int_n       (eth_int_n),
+        .eth_link        (eth_link),
         .power_off_out   (power_off),
         .lpddr_rst_n_out (lpddr_rst_n),
         .dbg_sys_scratch (dbg_sys_scratch),
@@ -375,6 +434,7 @@ module panomac_g1_top #(
         .dbg_vid_dma_req (dbg_vid_dma_req),
         .dbg_vid_odd_line(dbg_vid_odd_line),
         .dbg_asc_irq     (),
+        .dbg_eth_irq     (),
         .dbg_asc_pcm_l   (),
         .dbg_asc_pcm_r   ()
     );

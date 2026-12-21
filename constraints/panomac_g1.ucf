@@ -19,12 +19,14 @@ NET "idt_clk1"   TNM_NET = "idt_clk1";
 TIMESPEC "TS_idt_clk1" = PERIOD "idt_clk1" 65.000 MHz HIGH 50%;
 
 NET "clk_25" TNM_NET = "tnm_g1_clk25";
+NET "clk_50" TNM_NET = "tnm_g1_clk50";
 NET "pix_clk" TNM_NET = "tnm_g1_pixclk";
 TIMESPEC "TS_cdc_clk25_to_pix" = FROM "tnm_g1_clk25" TO "tnm_g1_pixclk" TIG;
 TIMESPEC "TS_cdc_pix_to_clk25" = FROM "tnm_g1_pixclk" TO "tnm_g1_clk25" TIG;
 TIMESPEC "TS_cdc_clk25_to_idt" = FROM "tnm_g1_clk25" TO "idt_clk1" TIG;
 TIMESPEC "TS_cdc_idt_to_clk25" = FROM "idt_clk1" TO "tnm_g1_clk25" TIG;
 TIMESPEC "TS_cdc_clk25_to_clk24" = FROM "tnm_g1_clk25" TO "u_clk_rst_clk_24_raw" TIG;
+TIMESPEC "TS_cdc_clk25_to_clk50" = FROM "tnm_g1_clk25" TO "tnm_g1_clk50" TIG;
 
 # SPI Flash — Micron M25P80 / 4 MB SPI Flash
 NET "spi_cs_n" LOC = U3  | IOSTANDARD = LVCMOS33;
@@ -56,6 +58,38 @@ NET "audio_scl"    LOC = R10 | IOSTANDARD = LVCMOS33;
 NET "usb_reset_n"  LOC = P11 | IOSTANDARD = LVCMOS33;
 NET "uhub_reset_n" LOC = H4  | IOSTANDARD = LVCMOS33;
 NET "eth_rst_n"    LOC = K3  | IOSTANDARD = LVCMOS33;
+
+# Ethernet PHY — Micrel KSZ8721BL (10/100 MII + MDIO)
+NET "eth_mdio"   LOC = M5 | IOSTANDARD = LVCMOS33;
+NET "eth_mdc"    LOC = T2 | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[3]" LOC = K7 | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[2]" LOC = M1 | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[1]" LOC = N1 | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[0]" LOC = N2 | IOSTANDARD = LVCMOS33;
+NET "eth_rxdv"   LOC = R1 | IOSTANDARD = LVCMOS33;
+NET "eth_rxc"    LOC = K4 | IOSTANDARD = LVCMOS33;
+NET "eth_rxer"   LOC = U1 | IOSTANDARD = LVCMOS33;
+NET "eth_txer"   LOC = R2 | IOSTANDARD = LVCMOS33;
+NET "eth_txc"    LOC = K5 | IOSTANDARD = LVCMOS33 | CLOCK_DEDICATED_ROUTE = FALSE;
+NET "eth_txen"   LOC = R3 | IOSTANDARD = LVCMOS33;
+NET "eth_txd[0]" LOC = P4 | IOSTANDARD = LVCMOS33;
+NET "eth_txd[1]" LOC = P1 | IOSTANDARD = LVCMOS33;
+NET "eth_txd[2]" LOC = P2 | IOSTANDARD = LVCMOS33;
+NET "eth_txd[3]" LOC = P3 | IOSTANDARD = LVCMOS33;
+NET "eth_col"    LOC = N5 | IOSTANDARD = LVCMOS33;
+NET "eth_crs"    LOC = N4 | IOSTANDARD = LVCMOS33;
+NET "eth_int_n"  LOC = T1 | IOSTANDARD = LVCMOS33;
+NET "eth_link"   LOC = K2 | IOSTANDARD = LVCMOS33;
+NET "eth_refclk" LOC = J1 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+
+NET "eth_rxc" TNM_NET = "eth_rxc";
+TIMESPEC "TS_eth_rxc" = PERIOD "eth_rxc" 40 ns HIGH 50%;
+NET "eth_txc" TNM_NET = "eth_txc";
+TIMESPEC "TS_eth_txc" = PERIOD "eth_txc" 40 ns HIGH 50%;
+TIMESPEC "TS_cdc_clk25_to_rx" = FROM "tnm_g1_clk25" TO "eth_rxc" TIG;
+TIMESPEC "TS_cdc_rx_to_clk25" = FROM "eth_rxc" TO "tnm_g1_clk25" TIG;
+TIMESPEC "TS_cdc_clk25_to_tx" = FROM "tnm_g1_clk25" TO "eth_txc" TIG;
+TIMESPEC "TS_cdc_tx_to_clk25" = FROM "eth_txc" TO "tnm_g1_clk25" TIG;
 
 # USB Host — NXP ISP1760BE & USB Hub — SMSC USB2513
 NET "usb_cs_n"    LOC = R12 | IOSTANDARD = LVCMOS33;

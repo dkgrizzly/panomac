@@ -67,6 +67,15 @@ module panomac_sim_top #(
     input  wire        sim_uhub_sda_i,
     output wire        sim_uhub_sda_oe_n,
 
+    input  wire        sim_eth_loopback,
+    input  wire        eth_link,
+    input  wire        sim_mdio_i,
+    output wire        sim_mdio_o,
+    output wire        sim_mdio_oe,
+    output wire        eth_mdc,
+    output wire [3:0]  eth_txd,
+    output wire        eth_txen,
+
     output wire [31:0] dbg_sys_scratch,
     output wire [31:0] dbg_pmmu_cnt,
     output wire [31:0] dbg_cpu_addr,
@@ -77,6 +86,7 @@ module panomac_sim_top #(
     output wire        dbg_vid_dma_req,
     output wire        dbg_vid_odd_line,
     output wire        dbg_asc_irq,
+    output wire        dbg_eth_irq,
     output wire signed [15:0] dbg_asc_pcm_l,
     output wire signed [15:0] dbg_asc_pcm_r
 );
@@ -85,6 +95,9 @@ module panomac_sim_top #(
     wire sim_scl_oe_n, sim_sda_oe_n;
     wire [15:0] usb_d_unused;
     wire uhub_scl_unused, uhub_sda_unused;
+    wire eth_mdio_unused, eth_txer_unused;
+    wire [3:0] sim_eth_rxd = sim_eth_loopback ? eth_txd : 4'd0;
+    wire       sim_eth_rxdv = sim_eth_loopback ? eth_txen : 1'b0;
 
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -155,6 +168,23 @@ module panomac_sim_top #(
         .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
         .sim_uhub_sda_i    (sim_uhub_sda_i),
         .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n),
+        .eth_mdio          (eth_mdio_unused),
+        .eth_mdc           (eth_mdc),
+        .eth_rxd           (sim_eth_rxd),
+        .eth_rxdv          (sim_eth_rxdv),
+        .eth_rxc           (clk_25),
+        .eth_rxer          (1'b0),
+        .eth_txer          (eth_txer_unused),
+        .eth_txc           (clk_25),
+        .eth_txen          (eth_txen),
+        .eth_txd           (eth_txd),
+        .eth_col           (1'b0),
+        .eth_crs           (1'b0),
+        .eth_int_n         (1'b1),
+        .eth_link          (eth_link),
+        .sim_mdio_i        (sim_mdio_i),
+        .sim_mdio_o        (sim_mdio_o),
+        .sim_mdio_oe       (sim_mdio_oe),
         .power_off_out     (),
         .lpddr_rst_n_out   (),
         .dbg_sys_scratch   (dbg_sys_scratch),
@@ -167,6 +197,7 @@ module panomac_sim_top #(
         .dbg_vid_dma_req   (dbg_vid_dma_req),
         .dbg_vid_odd_line  (dbg_vid_odd_line),
         .dbg_asc_irq       (dbg_asc_irq),
+        .dbg_eth_irq       (dbg_eth_irq),
         .dbg_asc_pcm_l     (dbg_asc_pcm_l),
         .dbg_asc_pcm_r     (dbg_asc_pcm_r)
     );

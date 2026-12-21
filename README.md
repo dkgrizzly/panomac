@@ -10,11 +10,12 @@
 - **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
 - **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
 - **USB Drives and Optional ROM Disk:** Supports USB flash drives (`_SCSIDispatch` and Drive Queue), USB floppy drives (read, write, format, and boot auto-mount), and an optional LZ4-compressed HFS disk image in SPI flash.
+- **Ethernet:** NuBus Slot `$A` `KSZ8721BL` `10/100` MII hardware mapping and `.ENET` driver (`EGetInfo`, `EWrite`, `ERead`, protocol handlers, multicast filtering, and MII loopback check).
 - **Power, Reset, and Settings:** Supports Restart, Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), persistent `256 B` PRAM in SPI flash, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode selection.
 
 ## What Remains
 
-- **Network:** NuBus Slot `$A` `KSZ8721BL` `10/100` Ethernet hardware mapping and `.ENET` driver.
+- **Hardware Audio and Network Checks:** Final G1 board verification of sound output and live network transfers.
 - **Optional Storage Feature:** Mounting `.hda`, `.dsk`, and `.img` disk image files from `FAT32` USB flash drives.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for full roadmap status.
@@ -42,7 +43,7 @@ Install these tools on your build host:
 3. Run the build targets:
 
 ```sh
-make panomac-g1-bit slot9-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
+make panomac-g1-bit slot9-decl slotA-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
 ```
 
 This creates:
