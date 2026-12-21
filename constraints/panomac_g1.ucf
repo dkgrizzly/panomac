@@ -4,10 +4,10 @@
 # Global 100 MHz Oscillator
 NET "osc_clk" TNM_NET = "osc_clk";
 TIMESPEC "TS_osc_clk" = PERIOD "osc_clk" 10 ns HIGH 50%;
+SYSTEM_JITTER = 500 ps;
 NET "osc_clk" LOC = U10 | IOSTANDARD = LVCMOS33;
 INST "u_clk_rst/u_dcm_sys" LOC = DCM_X2Y0;
 INST "u_clk_rst/u_dcm_usb" LOC = DCM_X2Y3;
-INST "u_bufg_pix_clk"      LOC = BUFGMUX_X1Y10;
 
 # IDT ICS307M-02LF Pixel Clock Synthesizer (up to 65.000 MHz for 1024x768@60Hz)
 NET "idt_sclk"   LOC = F2  | IOSTANDARD = LVCMOS33;
@@ -19,6 +19,9 @@ NET "idt_clk1"   TNM_NET = "idt_clk1";
 TIMESPEC "TS_idt_clk1" = PERIOD "idt_clk1" 65.000 MHz HIGH 50%;
 
 NET "clk_25" TNM_NET = "tnm_g1_clk25";
+NET "pix_clk" TNM_NET = "tnm_g1_pixclk";
+TIMESPEC "TS_cdc_clk25_to_pix" = FROM "tnm_g1_clk25" TO "tnm_g1_pixclk" TIG;
+TIMESPEC "TS_cdc_pix_to_clk25" = FROM "tnm_g1_pixclk" TO "tnm_g1_clk25" TIG;
 TIMESPEC "TS_cdc_clk25_to_idt" = FROM "tnm_g1_clk25" TO "idt_clk1" TIG;
 TIMESPEC "TS_cdc_idt_to_clk25" = FROM "idt_clk1" TO "tnm_g1_clk25" TIG;
 
@@ -51,8 +54,8 @@ NET "eth_rst_n"    LOC = K3  | IOSTANDARD = LVCMOS33;
 NET "usb_cs_n"    LOC = R12 | IOSTANDARD = LVCMOS33;
 NET "usb_rd_n"    LOC = T12 | IOSTANDARD = LVCMOS33;
 NET "usb_wr_n"    LOC = P12 | IOSTANDARD = LVCMOS33;
-NET "usb_irq"     LOC = U14 | IOSTANDARD = LVCMOS33;
-NET "usb_clkin"   LOC = K6  | IOSTANDARD = LVCMOS33;
+NET "usb_irq"     LOC = U14 | IOSTANDARD = LVCMOS33 | PULLUP;
+NET "usb_clkin"   LOC = K6  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
 
 NET "usb_a[17]"   LOC = P9  | IOSTANDARD = LVCMOS33;
 NET "usb_a[16]"   LOC = R11 | IOSTANDARD = LVCMOS33;
@@ -89,7 +92,7 @@ NET "usb_d[2]"    LOC = T15 | IOSTANDARD = LVCMOS33 | PULLUP;
 NET "usb_d[1]"    LOC = U5  | IOSTANDARD = LVCMOS33 | PULLUP;
 NET "usb_d[0]"    LOC = V6  | IOSTANDARD = LVCMOS33 | PULLUP;
 
-NET "uhub_clkin"   LOC = L2 | IOSTANDARD = LVCMOS33;
+NET "uhub_clkin"   LOC = L2 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
 NET "uhub_sda"     LOC = H3 | IOSTANDARD = LVCMOS33;
 NET "uhub_scl"     LOC = H2 | IOSTANDARD = LVCMOS33;
 NET "uhub_hs_ind"  LOC = H5 | IOSTANDARD = LVCMOS33;

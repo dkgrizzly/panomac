@@ -86,6 +86,7 @@ module panomac_sim_top #(
         .clk_25            (clk_25),
         .rst_n             (rst_n),
         .pix_clk           (pix_clk),
+        .pix_clk_sel_ext   (),
         .usb_dcm_locked    (1'b1),
         .lpddr_init_done   (lpddr_init_done),
         .lpddr_rd_tap      (lpddr_rd_tap),

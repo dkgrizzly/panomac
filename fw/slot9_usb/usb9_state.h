@@ -11,14 +11,14 @@
 #define USB_SPEED_HIGH 2u
 
 #define USB_MAX_DEVS      8u
-#define USB_MAX_HID_EPS   4u
+#define USB_MAX_HID_EPS   6u
 #define USB9_MAX_HID_CTXS 8u
 #define USB9_MAX_DRIVES   4u
 
-#define HID_MAX_REPORTS     8u
+#define HID_MAX_REPORTS     12u
 #define HID_MAX_BUTTONS     8u
-#define HID_MAX_KEY_ARRAY   6u
-#define HID_MAX_ACTIVE_KEYS 8u
+#define HID_MAX_KEY_ARRAY   16u
+#define HID_MAX_ACTIVE_KEYS 16u
 
 #define HID_CAP_KEYBOARD      (1u << 0)
 #define HID_CAP_MOUSE_REL     (1u << 1)
@@ -267,6 +267,10 @@ int  usb_int_in_arm_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, ui
 int  usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
                           void *buf, uint16_t max_len);
 void usb_int_in_clear_slots(usb9_state_t *st);
+void usb_delay_ms(uint32_t ms);
+void usb_uart_puts(const char *s);
+void usb_uart_hex(uint32_t v, uint8_t digits);
+void usb_uart_dec(uint32_t v);
 int  usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
 
 #endif /* USB9_STATE_H */

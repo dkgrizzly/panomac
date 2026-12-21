@@ -29,7 +29,7 @@
 #define HID_PAGE_BUTTON          0x09u
 #define HID_PAGE_DIGITIZER       0x0Du
 
-#define HID_MAX_LOCAL_USAGES 24u
+#define HID_MAX_LOCAL_USAGES 32u
 #define HID_GLOBAL_STACK_MAX 4u
 
 typedef struct {

@@ -359,15 +359,15 @@ panomac-g1-bit: boot-rom constraints/panomac_g1.ucf
 	@echo "verilog work \"../rtl/mem/lpddr_phy_s3e.v\"" >> $(BUILD_DIR)/panomac_g1.prj
 	@for f in $(PANOMAC_M1_VERILOG); do echo "verilog work \"../$$f\"" >> $(BUILD_DIR)/panomac_g1.prj; done
 	@echo "verilog work \"../rtl/top/panomac_g1_top.v\"" >> $(BUILD_DIR)/panomac_g1.prj
-	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_g1.prj -ifmt mixed -ofn panomac_g1 -ofmt NGC -p $(G1_PART) -top panomac_g1_top -opt_mode Speed -opt_level 1 -use_new_parser yes -fsm_extract NO\n" > $(BUILD_DIR)/panomac_g1.xst
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_g1.prj -ifmt mixed -ofn panomac_g1 -ofmt NGC -p $(G1_PART) -top panomac_g1_top -opt_mode Speed -opt_level 2 -use_new_parser yes -fsm_extract NO\n" > $(BUILD_DIR)/panomac_g1.xst
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR) && \
 	xst -ifn panomac_g1.xst -ofn panomac_g1.syr && \
 	ngdbuild -p $(G1_PART) -uc ../constraints/panomac_g1.ucf panomac_g1.ngc panomac_g1.ngd && \
-	map -p $(G1_PART) -pr b -ol high -w -o panomac_g1_map.ncd panomac_g1.ngd panomac_g1.pcf && \
+	map -p $(G1_PART) -timing -ol high -pr b -w -o panomac_g1_map.ncd panomac_g1.ngd panomac_g1.pcf && \
 	par -ol high -w panomac_g1_map.ncd panomac_g1.ncd panomac_g1.pcf && \
 	trce -v 3 -s 5 -n 5 -fastpaths panomac_g1.ncd panomac_g1.pcf -o panomac_g1.twr && \
-	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g Compress panomac_g1.ncd panomac_g1.bit panomac_g1.pcf && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk panomac_g1.ncd panomac_g1.bit panomac_g1.pcf && \
 	$(PYTHON) ../tools/bit2bin.py panomac_g1.bit -o panomac_g1.bin && \
 	bitgen -w -g StartupClk:JtagClk panomac_g1.ncd panomac_g1_jtag.bit panomac_g1.pcf
 	@ls -lh $(BUILD_DIR)/panomac_g1.bit $(BUILD_DIR)/panomac_g1.bin $(BUILD_DIR)/panomac_g1_jtag.bit

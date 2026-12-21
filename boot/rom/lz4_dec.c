@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+typedef uint32_t __attribute__((aligned(1))) u32_u;
+
 int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
                          uint8_t *dst, uint32_t max_dst_len)
 {
@@ -28,6 +30,18 @@ int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
         if ((uint32_t)(send - sp) < lit_len || (uint32_t)(dend - dp) < lit_len)
             return -1;
 
+        if (lit_len >= 4U) {
+            if (((uintptr_t)dp & 1U) != 0U) {
+                *dp++ = *sp++;
+                lit_len--;
+            }
+            while (lit_len >= 4U) {
+                *(u32_u *)dp = *(const u32_u *)sp;
+                dp += 4;
+                sp += 4;
+                lit_len -= 4U;
+            }
+        }
         while (lit_len-- > 0U)
             *dp++ = *sp++;
 
@@ -57,8 +71,38 @@ int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
             return -1;
 
         const uint8_t *mp = dp - offset;
-        while (match_len-- > 0U)
-            *dp++ = *mp++;
+        if (offset == 1U) {
+            uint8_t c = *mp;
+            uint32_t pat = ((uint32_t)c << 24) | ((uint32_t)c << 16) |
+                           ((uint32_t)c << 8)  | (uint32_t)c;
+            if (((uintptr_t)dp & 1U) != 0U) {
+                *dp++ = c;
+                match_len--;
+            }
+            while (match_len >= 4U) {
+                *(u32_u *)dp = pat;
+                dp += 4;
+                match_len -= 4U;
+            }
+            while (match_len-- > 0U)
+                *dp++ = c;
+        } else if (offset >= 4U) {
+            if (match_len >= 5U && (((uintptr_t)dp & 1U) != 0U)) {
+                *dp++ = *mp++;
+                match_len--;
+            }
+            while (match_len >= 4U) {
+                *(u32_u *)dp = *(const u32_u *)mp;
+                dp += 4;
+                mp += 4;
+                match_len -= 4U;
+            }
+            while (match_len-- > 0U)
+                *dp++ = *mp++;
+        } else {
+            while (match_len-- > 0U)
+                *dp++ = *mp++;
+        }
     }
 
     return (int)(dp - dst);

@@ -32,6 +32,8 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define IDT_WORD      (*(volatile uint32_t *)0xF0013000U)
 #define IDT_STAT      (*(volatile uint32_t *)0xF0013004U)
+#define ARIEL_ADDR    (*(volatile uint8_t *)0x50F24000U)
+#define ARIEL_DATA    (*(volatile uint8_t *)0x50F24004U)
 
 #define SYS_BOOT_OVL  (1U << 0)
 #define SYS_ROM_OVL   (1U << 1)
@@ -168,24 +170,58 @@ static void spi_read_flash(uint32_t addr, uint32_t *dst_words, uint32_t nbytes)
     uint32_t i;
     uint32_t nwords = (nbytes + 3U) >> 2;
 
-    SPI_CTRL = 0x0101U; /* CS active, clk_div=1 (6.25 MHz) */
+    SPI_CTRL = 0x0001U; /* CS active, clk_div=0 (8.33 MHz @ 16.67 MHz CPU) */
     while (SPI_STAT & 1U) {
     }
     SPI_XFER32 = (0x03U << 24) | (addr & 0x00FFFFFFU);
     while (SPI_STAT & 1U) {
     }
-    for (i = 0U; i < nwords; i++) {
+    if (nwords > 0U) {
         SPI_XFER32 = 0xFFFFFFFFU;
+        for (i = 0U; i + 1U < nwords; i++) {
+            uint32_t w;
+            while (SPI_STAT & 1U) {
+            }
+            w = SPI_XFER32;
+            SPI_XFER32 = 0xFFFFFFFFU;
+            dst_words[i] = w;
+        }
         while (SPI_STAT & 1U) {
         }
-        dst_words[i] = SPI_XFER32;
+        dst_words[nwords - 1U] = SPI_XFER32;
     }
-    SPI_CTRL = 0x0100U;
+    SPI_CTRL = 0x0000U;
+}
+
+static uint32_t sum_words(const uint32_t *p, uint32_t nwords)
+{
+    uint32_t sum = 0U;
+    uint32_t i;
+
+    for (i = 0U; i + 4U <= nwords; i += 4U)
+        sum += p[i] + p[i + 1U] + p[i + 2U] + p[i + 3U];
+    for (; i < nwords; i++)
+        sum += p[i];
+    return sum;
+}
+
+static void vram_fill_rows(uint32_t y0, uint32_t y1, uint32_t even_pat, uint32_t odd_pat)
+{
+    volatile uint32_t *vram = (volatile uint32_t *)0x01000000U;
+    uint32_t y, x;
+
+    for (y = y0; y < y1; y++) {
+        uint32_t pat = (y & 1U) ? odd_pat : even_pat;
+        uint32_t base = y * 20U;
+        for (x = 0U; x < 20U; x++)
+            vram[base + x] = pat;
+    }
 }
 
 static void fail_halt(const char *msg)
 {
     uart_puts(msg);
+    vram_fill_rows(224U, 272U, 0xFFFFFFFFU, 0xFFFFFFFFU);
     GPIO_OUT = 0x71U; /* Red LED on, keep resets released */
     SYS_SCRATCH = 0xDEAD0001U;
     for (;;) {
@@ -234,7 +270,7 @@ void boot_main(void)
     uint32_t i;
     int dec_len;
 
-    GPIO_OUT = 0x74U; /* Release usb_rst_n/uhub_rst_n/eth_rst_n; blue LED (boot start) */
+    GPIO_OUT = 0x74U; /* Release usb_rst_n/uhub_rst_n/eth_rst_n; blue LED (LPDDR cal) */
     uart_puts("PanoMac M1 Boot\r\n");
 
     while (!(SYS_CTRL & SYS_LPDDR_RDY)) {
@@ -245,7 +281,14 @@ void boot_main(void)
     uart_putc((char)('0' + (int)tap));
     uart_puts("\r\n");
 
-    GPIO_OUT = 0x76U; /* Cyan LED (SPI flash / ROM unpack) */
+    /* Turn on 640x480@60Hz video with full-screen Mac desktop stipple immediately after LPDDR calibration */
+    ARIEL_ADDR = 0xFEU;
+    ARIEL_DATA = 0xFFU; ARIEL_DATA = 0xFFU; ARIEL_DATA = 0xFFU;
+    ARIEL_DATA = 0x00U; ARIEL_DATA = 0x00U; ARIEL_DATA = 0x00U;
+    vram_fill_rows(0U, 480U, 0x55555555U, 0xAAAAAAAAU);
+    SYS_VIDEO = (1U << 3) | 6U;
+
+    GPIO_OUT = 0x73U; /* Yellow LED: SPI wakeup & Mac ROM unpack */
     spi_wakeup();
 
     /* Locate PMRM header at 0x0C_0000 (4 MB G1 layout) or fall back to 0x09_0000 (1 MB/sim) */
@@ -289,8 +332,7 @@ void boot_main(void)
     if (dec_len != (int)raw_len)
         fail_halt("ERR LZ4\r\n");
 
-    for (i = 0U; i < (raw_len >> 2); i++)
-        sum += MAC_ROM_HDR[i];
+    sum = sum_words((const uint32_t *)MAC_ROM_DST, raw_len >> 2);
     if (sum != expect_sum)
         fail_halt("ERR SUM\r\n");
 
@@ -307,6 +349,7 @@ void boot_main(void)
     }
 
     /* Unpack optional 4 MB Flash PMRD ROM disk into LPDDR $0190_0000..$01CF_FFFF */
+    GPIO_OUT = 0x76U; /* Cyan LED: PMRD ROM disk unpack */
     SYS_ROMDISK = 0U;
     SYS_RD_PAGE = 0U;
     {
@@ -322,8 +365,7 @@ void boot_main(void)
                 spi_read_flash(rd_off + 16U, (uint32_t *)SPI_STAGING, rd_lz4);
                 if (lz4_decompress_block(SPI_STAGING, rd_lz4, ROMDISK_DST, MAX_RD_BYTES) != (int)rd_raw)
                     fail_halt("ERR RDLZ\r\n");
-                for (i = 0U; i < (rd_raw >> 2); i++)
-                    rd_sum += ROMDISK_HDR[i];
+                rd_sum = sum_words((const uint32_t *)ROMDISK_DST, rd_raw >> 2);
                 if (rd_sum != rd_exp)
                     fail_halt("ERR RDSUM\r\n");
                 SYS_ROMDISK = rd_raw >> 9;
@@ -349,13 +391,13 @@ void boot_main(void)
             uart_puts("PRAM SEED\r\n");
         } else if ((SYS_CTRL & SYS_SLOT9_EN) != 0U) {
             static const uint8_t s9_pram_addrs[] = {
-                0x00U, 0x04U, 0x05U, 0x06U, 0x07U,
+                0x00U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U,
                 0x0CU, 0x0DU, 0x0EU, 0x0FU,
                 0x10U, 0x11U, 0x12U, 0x13U,
                 0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x7BU
             };
             static const uint8_t s9_pram_vals[] = {
-                0xA8U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
+                0xA8U, 0x22U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
                 0x4EU, 0x75U, 0x4DU, 0x63U,
                 0x13U, 0x88U, 0x00U, 0x4CU,
                 0x00U, 0x01U, 0x00U, 0x00U, 0x09U, 0x80U

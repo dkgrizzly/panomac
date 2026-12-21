@@ -92,7 +92,9 @@ module panomac_g1_top #(
     );
 `endif
 
-    clock_reset_gen u_clk_rst (
+    clock_reset_gen #(
+        .CLKDV_DIV (3.0)
+    ) u_clk_rst (
         .clk_100_in     (clk_100_in),
         .ext_rst_n      (1'b1),
         .clk_100        (clk_100),
@@ -114,21 +116,32 @@ module panomac_g1_top #(
             clk_12_q <= ~clk_12_q;
     end
 
+    reg pix_clk_25_raw = 1'b0;
+    always @(posedge clk_50 or negedge rst_n) begin
+        if (!rst_n)
+            pix_clk_25_raw <= 1'b0;
+        else
+            pix_clk_25_raw <= ~pix_clk_25_raw;
+    end
+
     wire pix_clk;
+    wire pix_clk_sel_ext;
 `ifdef SIMULATION
-    assign pix_clk    = idt_clk1;
+    assign pix_clk    = pix_clk_sel_ext ? idt_clk1 : pix_clk_25_raw;
     assign vga_clk    = ~pix_clk;
     assign uhub_clkin = clk_24;
     assign usb_clkin  = clk_12_q;
 `else
     wire idt_clk1_ibuf;
-    IBUF u_ibuf_idt_clk1 (
+    IBUFG u_ibufg_idt_clk1 (
         .I (idt_clk1),
         .O (idt_clk1_ibuf)
     );
-    BUFG u_bufg_pix_clk (
-        .I (idt_clk1_ibuf),
-        .O (pix_clk)
+    BUFGMUX u_bufg_pix_clk (
+        .I0 (pix_clk_25_raw),
+        .I1 (idt_clk1_ibuf),
+        .S  (pix_clk_sel_ext),
+        .O  (pix_clk)
     );
 
     ODDR2 #(
@@ -229,14 +242,28 @@ module panomac_g1_top #(
     wire        dbg_rbv_irq;
     wire        dbg_vid_dma_req;
     wire        dbg_vid_odd_line;
+    wire        soc_led_red;
+    wire        soc_led_green;
+    wire        soc_led_blue;
+
+    // Pre-boot hardware liveness LEDs (active-low on G1):
+    //   !rst_n (DCM locking / POR): White (R+G+B on)
+    //   rst_n && CPU has not written GPIO_OUT yet: Magenta (R+B on)
+    //   Otherwise: software GPIO_OUT (Blue -> Cyan -> Green / Red)
+    wire soc_leds_idle = soc_led_red && soc_led_green && soc_led_blue;
+    assign led_red   = !rst_n ? 1'b0 : (soc_leds_idle ? 1'b0 : soc_led_red);
+    assign led_green = !rst_n ? 1'b0 : (soc_leds_idle ? 1'b1 : soc_led_green);
+    assign led_blue  = !rst_n ? 1'b0 : (soc_leds_idle ? 1'b0 : soc_led_blue);
 
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
-        .SIM_FAST_TICK (0)
+        .SIM_FAST_TICK (0),
+        .CPU_CLK_MHZ   (17)
     ) u_soc (
         .clk_25         (clk_25),
         .rst_n          (rst_n),
         .pix_clk        (pix_clk),
+        .pix_clk_sel_ext(pix_clk_sel_ext),
         .usb_dcm_locked (usb_dcm_locked),
         .lpddr_init_done(lpddr_init_done),
         .lpddr_rd_tap   (lpddr_rd_tap),
@@ -250,9 +277,9 @@ module panomac_g1_top #(
         .mem_rvalid     (mem_rvalid),
         .mem_ready      (mem_ready),
         .button         (button),
-        .led_red        (led_red),
-        .led_green       (led_green),
-        .led_blue        (led_blue),
+        .led_red        (soc_led_red),
+        .led_green      (soc_led_green),
+        .led_blue       (soc_led_blue),
         .usb_rst_n       (usb_reset_n),
         .uhub_rst_n      (uhub_reset_n),
         .eth_rst_n       (eth_rst_n),

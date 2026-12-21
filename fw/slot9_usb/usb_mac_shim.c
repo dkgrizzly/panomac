@@ -31,8 +31,10 @@
 #define MAC_CRSR_PIN_LEFT  (*(volatile int16_t  *)0x0836u)
 #define MAC_CRSR_PIN_BOT   (*(volatile int16_t  *)0x0838u)
 #define MAC_CRSR_PIN_RIGHT (*(volatile int16_t  *)0x083Au)
+#define MAC_CRSR_BUSY      (*(volatile uint8_t  *)0x08CDu)
 #define MAC_CRSR_NEW       (*(volatile uint8_t  *)0x08CEu)
 #define MAC_CRSR_COUPLE    (*(volatile uint8_t  *)0x08CFu)
+#define MAC_JCRSR_TASK     (*(volatile uint32_t *)0x08EEu)
 
 #define EVT_MOUSE_DOWN     1u
 #define EVT_MOUSE_UP       2u
@@ -115,6 +117,28 @@ static inline void mac_vremove(usb9_vbl_task_t *vbl)
     );
 }
 
+static inline void mac_call_jcrsr_task(void)
+{
+    uint32_t fn = MAC_JCRSR_TASK;
+    if (fn == 0u || MAC_CRSR_NEW == 0u || MAC_CRSR_BUSY != 0u)
+        return;
+    if (MAC_CRSR_PIN_RIGHT <= MAC_CRSR_PIN_LEFT + 64 ||
+        MAC_CRSR_PIN_BOT <= MAC_CRSR_PIN_TOP + 64)
+        return;
+    register uint32_t a0 __asm__("a0") = fn;
+    __asm__ volatile (
+        "move.w %%sr, -(%%sp)\n\t"
+        "ori.w  #0x0200, %%sr\n\t"
+        "movem.l %%d0-%%d7/%%a0-%%a6, -(%%sp)\n\t"
+        "jsr    (%%a0)\n\t"
+        "movem.l (%%sp)+, %%d0-%%d7/%%a0-%%a6\n\t"
+        "move.w (%%sp)+, %%sr\n\t"
+        : "+a"(a0)
+        :
+        : "cc", "memory"
+    );
+}
+
 static inline void mac_post_event(uint16_t evt_code, uint32_t evt_msg)
 {
     if (MAC_SYS_EVT_BUF == 0u)
@@ -161,6 +185,56 @@ static void get_screen_bounds(int16_t *min_x, int16_t *min_y, int16_t *max_x, in
     }
 }
 
+static void log_hid_attach(const usb_device_t *dev, const usb_hid_ep_t *ep,
+                           int rlen, uint8_t is_boot, int8_t slot,
+                           const hid_device_caps_t *caps)
+{
+    if (slot >= 0) {
+        usb_uart_puts("USB: HID slot ");
+        usb_uart_dec((uint32_t)(uint8_t)slot);
+    } else {
+        usb_uart_puts("USB: HID skip");
+    }
+    usb_uart_puts(" dev ");
+    usb_uart_dec(dev->addr);
+    usb_uart_puts(" if=");
+    usb_uart_dec(ep->iface);
+    usb_uart_puts(" ep=");
+    usb_uart_hex(ep->ep_in, 2u);
+    usb_uart_puts(" mps=");
+    usb_uart_dec(ep->mps_in);
+    usb_uart_puts(" ivl=");
+    usb_uart_dec(ep->interval);
+    usb_uart_puts(" rdesc=");
+    if (rlen < 0) {
+        usb_uart_puts("-");
+        usb_uart_dec((uint32_t)(-rlen));
+    } else {
+        usb_uart_dec((uint32_t)rlen);
+    }
+    if (slot >= 0 && caps) {
+        usb_uart_puts(is_boot ? " mode=boot cap=" : " mode=rep cap=");
+        usb_uart_hex(caps->cap_flags, 2u);
+        usb_uart_puts(" nrep=");
+        usb_uart_dec(caps->report_count);
+        for (uint8_t r = 0u; r < caps->report_count; r++) {
+            const hid_input_report_t *rep = &caps->reports[r];
+            if (rep->kinds & (HID_CAP_MOUSE_REL | HID_CAP_TABLET_ABS)) {
+                usb_uart_puts(" mrid=");
+                usb_uart_dec(rep->report_id);
+                usb_uart_puts(" xy=");
+                usb_uart_dec((rep->kinds & HID_CAP_TABLET_ABS) ? rep->abs_x.bit_size : rep->rel_x.bit_size);
+                usb_uart_puts("/");
+                usb_uart_dec((rep->kinds & HID_CAP_TABLET_ABS) ? rep->abs_y.bit_size : rep->rel_y.bit_size);
+                break;
+            }
+        }
+    } else {
+        usb_uart_puts(" cap=00");
+    }
+    usb_uart_puts("\r\n");
+}
+
 static void attach_hid_endpoints(usb9_state_t *st)
 {
     st->hid_ctx_count = 0u;
@@ -179,25 +253,40 @@ static void attach_hid_endpoints(usb9_state_t *st)
             usb_hid_ep_t *ep = &dev->hid_eps[e];
             hid_device_caps_t caps;
             uint8_t have_caps = 0u;
+            uint8_t used_boot = 0u;
 
-            if (ep->subclass == 1u && (ep->proto == 1u || ep->proto == 2u)) {
-                (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 0u, ep->iface, 0, 0u);
-                (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Au, 0u, ep->iface, 0, 0u);
-                if (ep->proto == 1u)
-                    hid_init_boot_keyboard(&caps);
-                else
-                    hid_init_boot_mouse(&caps);
-                have_caps = 1u;
-            } else if (ep->rdesc_len > 0u) {
-                uint8_t rdesc[256];
-                uint16_t rlen = (ep->rdesc_len > (uint16_t)sizeof(rdesc)) ? (uint16_t)sizeof(rdesc) : ep->rdesc_len;
-                int rc = usb_ctrl_xfer(st, dev, 0x81u, 0x06u, 0x2200u, ep->iface, rdesc, rlen);
-                if (rc > 0 && hid_parse_report_descriptor(rdesc, (uint16_t)rc, &caps) == 0)
-                    have_caps = 1u;
-                (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Au, 0u, ep->iface, 0, 0u);
+            if (ep->subclass == 1u)
+                (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 1u, ep->iface, 0, 0u);
+            (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Au, 0u, ep->iface, 0, 0u);
+
+            uint16_t req_len = (ep->rdesc_len > 0u && ep->rdesc_len <= (uint16_t)sizeof(st->sec_buf))
+                             ? ep->rdesc_len
+                             : (uint16_t)sizeof(st->sec_buf);
+            int rlen = usb_ctrl_xfer(st, dev, 0x81u, 0x06u, 0x2200u, ep->iface, st->sec_buf, req_len);
+            if (rlen <= 0) {
+                usb_delay_ms(5u);
+                rlen = usb_ctrl_xfer(st, dev, 0x81u, 0x06u, 0x2200u, ep->iface, st->sec_buf, req_len);
             }
-            if (!have_caps)
+            if (rlen > 0 && hid_parse_report_descriptor(st->sec_buf, (uint16_t)rlen, &caps) == 0)
+                have_caps = 1u;
+
+            if (!have_caps && ep->subclass == 1u) {
+                if (ep->proto == 1u) {
+                    (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 0u, ep->iface, 0, 0u);
+                    hid_init_boot_keyboard(&caps);
+                    have_caps = 1u;
+                    used_boot = 1u;
+                } else if (ep->proto == 2u) {
+                    (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 0u, ep->iface, 0, 0u);
+                    hid_init_boot_mouse(&caps);
+                    have_caps = 1u;
+                    used_boot = 1u;
+                }
+            }
+            if (!have_caps) {
+                log_hid_attach(dev, ep, rlen, 0u, -1, 0);
                 continue;
+            }
 
             uint8_t slot = st->hid_ctx_count;
             usb9_hid_ctx_t *ctx = &st->hid_ctxs[slot];
@@ -207,10 +296,13 @@ static void attach_hid_endpoints(usb9_state_t *st)
             ctx->slot    = slot;
             hid_input_state_init(&ctx->hid, &caps, sw, sh);
 
-            if (usb_int_in_arm_slot(st, dev, e, slot) == 0)
+            if (usb_int_in_arm_slot(st, dev, e, slot) == 0) {
+                log_hid_attach(dev, ep, rlen, used_boot, (int8_t)slot, &caps);
                 st->hid_ctx_count++;
-            else
+            } else {
                 ctx->active = 0u;
+                log_hid_attach(dev, ep, rlen, used_boot, -1, &caps);
+            }
         }
     }
 }
@@ -464,6 +556,12 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
 
     uint32_t rd_blocks = *(volatile uint32_t *)(usb9_sys_base() + 0x0020u);
     uint8_t  usb_hw_ok = (*hc_scratch == PM91_MAGIC || st->open_ok) ? 1u : 0u;
+    if (!usb_hw_ok && (*(volatile uint32_t *)(usb9_usb_base() + 0x40004u) & 1u) != 0u) {
+        *(volatile uint32_t *)(usb9_usb_base() + 0x0300u) = 0u; /* 16-bit bus mode */
+        uint16_t id16 = (uint16_t)(*(volatile uint32_t *)(usb9_usb_base() + 0x0304u) & 0xFFFFu);
+        if (id16 == 0x1760u || id16 == 0x1761u)
+            usb_hw_ok = 1u;
+    }
     if (!usb_hw_ok && rd_blocks == 0u) {
         *sys_scratch = 0xBAD90002u;
         return -1;
@@ -472,6 +570,20 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn)
     st->magic          = USB9_STATE_MAGIC;
     st->mouse_btn_down = 0u;
     MAC_MB_STATE       = 0x80u;
+    /* PanoMac TG68K has no 68881/68882 FPU: clear HWCfgFlags hwCbFPU (bit 12)
+     * so ROM Gestalt('fpu ') / SysEnvirons report gestaltNoFPU instead of
+     * executing FNOP/FSAVE and faulting with dsLineFErr (ID=10).
+     */
+    *(volatile uint16_t *)0x0B22u &= (uint16_t)~0x1000u;
+
+    /* Disable AppleTalk on stubbed SCC (SPConfig = 0x22: async serial on A & B)
+     * so AppleShare / .MPP cleanly return portNotCf (-98) instead of hanging.
+     */
+    if ((*(volatile uint8_t *)0x01FBu & 0x0Fu) <= 1u) {
+        *(volatile uint8_t *)0x01FBu = 0x22u;
+        *(volatile uint32_t *)(usb9_sys_base() + 0x0010u) = 0x03u;
+        *(volatile uint32_t *)(usb9_sys_base() + 0x0014u) = 0x22u;
+    }
 
     if (usb_hw_ok) {
         int rc = usb_isp1760_init(st);
@@ -524,9 +636,11 @@ void usb9_vbl_poll(usb9_state_t *st)
             if (dev->addr == 0u)
                 continue;
 
-            int rlen = usb_int_in_poll_slot(st, dev, ctx->ep_idx, ctx->slot,
-                                            st->rx_buf, (uint16_t)sizeof(st->rx_buf));
-            if (rlen > 0) {
+            for (uint8_t burst = 0u; burst < 4u; burst++) {
+                int rlen = usb_int_in_poll_slot(st, dev, ctx->ep_idx, ctx->slot,
+                                                st->rx_buf, (uint16_t)sizeof(st->rx_buf));
+                if (rlen <= 0)
+                    break;
                 usb_hid_mac_evt_t evts[16];
                 uint32_t n = usb_hid_decode_report(&ctx->hid, st->rx_buf, (uint16_t)rlen, evts, 16u);
                 for (uint32_t k = 0u; k < n; k++) {
@@ -537,6 +651,8 @@ void usb9_vbl_poll(usb9_state_t *st)
                 }
             }
         }
+
+        mac_call_jcrsr_task();
 
         if (st->held_valid) {
             uint32_t now = MAC_TICKS;

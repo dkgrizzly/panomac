@@ -4,7 +4,9 @@
 
 `timescale 1ns / 1ps
 
-module clock_reset_gen (
+module clock_reset_gen #(
+    parameter real CLKDV_DIV = 2.0
+) (
     input  wire clk_100_in,
     input  wire ext_rst_n,
     output wire clk_100,
@@ -52,7 +54,7 @@ module clock_reset_gen (
         .CLKIN_DIVIDE_BY_2("TRUE"),
         .CLKIN_PERIOD(10.0),
         .CLK_FEEDBACK("1X"),
-        .CLKDV_DIVIDE(2.0),
+        .CLKDV_DIVIDE(CLKDV_DIV),
         .CLKOUT_PHASE_SHIFT("NONE"),
         .DESKEW_ADJUST("SYSTEM_SYNCHRONOUS"),
         .DLL_FREQUENCY_MODE("LOW"),

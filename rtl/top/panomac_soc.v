@@ -9,11 +9,13 @@
 
 module panomac_soc #(
     parameter BOOT_INIT_HEX         = "build/boot.hex",
-    parameter integer SIM_FAST_TICK = 0
+    parameter integer SIM_FAST_TICK = 0,
+    parameter integer CPU_CLK_MHZ   = 25
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
     input  wire        pix_clk,
+    output wire        pix_clk_sel_ext,
     input  wire        usb_dcm_locked,
 
     // lpddr_ctrl Memory Interface (clk_25 domain)
@@ -135,6 +137,7 @@ module panomac_soc #(
     wire [31:0] pmmu_cnt;
 
     assign lpddr_rd_tap    = reg_rd_tap;
+    assign pix_clk_sel_ext = (reg_mon_sense == 3'b010);
     assign dbg_sys_scratch = reg_sys_scratch;
     assign dbg_pmmu_cnt    = pmmu_cnt;
 
@@ -313,40 +316,45 @@ module panomac_soc #(
     wire [15:0] boot_rom_rdata = boot_rom_half ? boot_rom_word[15:0] : boot_rom_word[31:16];
 
     // -------------------------------------------------------------------------
-    // 2 KB Internal Boot Scratchpad SRAM ($F000_1000 - $F000_17FF) - 1x RAMB16
+    // 2 KB Internal Boot Scratchpad SRAM ($F000_1000 - $F000_17FF) - 2x RAMB16
+    // Split into separate high/low byte arrays (1024x8 each) so XST 14.7 infers
+    // clean single-port Block RAMs without part-select byte-write corruption.
     // -------------------------------------------------------------------------
-    (* ram_style = "block" *) reg [31:0] boot_sram [0:511];
-    reg [31:0] boot_sram_word    = 32'd0;
-    reg        boot_sram_half    = 1'b0;
-    reg        boot_sram_pending = 1'b0;
+    (* ram_style = "block" *) reg [7:0] boot_sram_hi [0:1023];
+    (* ram_style = "block" *) reg [7:0] boot_sram_lo [0:1023];
+    reg [7:0] boot_sram_rdata_hi = 8'd0;
+    reg [7:0] boot_sram_rdata_lo = 8'd0;
+    reg       boot_sram_pending  = 1'b0;
 
     wire boot_sram_go = bus_active && sel_boot_sram && !boot_sram_pending;
 
     always @(posedge clk_25) begin
-        if (boot_sram_go && is_write) begin
-            if (cpu_wstrb[0]) boot_sram[cpu_addr[10:2]][7:0]   <= cpu_wdata[7:0];
-            if (cpu_wstrb[1]) boot_sram[cpu_addr[10:2]][15:8]  <= cpu_wdata[15:8];
-            if (cpu_wstrb[2]) boot_sram[cpu_addr[10:2]][23:16] <= cpu_wdata[7:0];
-            if (cpu_wstrb[3]) boot_sram[cpu_addr[10:2]][31:24] <= cpu_wdata[15:8];
+        if (boot_sram_go) begin
+            if (we_hi)
+                boot_sram_hi[cpu_addr[10:1]] <= cpu_wdata[15:8];
+            boot_sram_rdata_hi <= boot_sram_hi[cpu_addr[10:1]];
         end
-        if (boot_sram_go)
-            boot_sram_word <= boot_sram[cpu_addr[10:2]];
+    end
+
+    always @(posedge clk_25) begin
+        if (boot_sram_go) begin
+            if (we_lo)
+                boot_sram_lo[cpu_addr[10:1]] <= cpu_wdata[7:0];
+            boot_sram_rdata_lo <= boot_sram_lo[cpu_addr[10:1]];
+        end
     end
 
     always @(posedge clk_25 or negedge rst_n) begin
-        if (!rst_n) begin
+        if (!rst_n)
             boot_sram_pending <= 1'b0;
-            boot_sram_half    <= 1'b0;
-        end else if (boot_sram_pending) begin
+        else if (boot_sram_pending)
             boot_sram_pending <= 1'b0;
-        end else if (boot_sram_go) begin
+        else if (boot_sram_go)
             boot_sram_pending <= 1'b1;
-            boot_sram_half    <= cpu_addr[1];
-        end
     end
 
     wire        boot_sram_ack   = boot_sram_pending;
-    wire [15:0] boot_sram_rdata = boot_sram_half ? boot_sram_word[15:0] : boot_sram_word[31:16];
+    wire [15:0] boot_sram_rdata = {boot_sram_rdata_hi, boot_sram_rdata_lo};
 
     // -------------------------------------------------------------------------
     // System Control Registers ($F001_0000 & $50FF_0000) & Mac I/O / BERR Ack
@@ -378,6 +386,7 @@ module panomac_soc #(
     wire       rbv_vid_blank;
     wire       vid_vblank_25;
 
+    localparam [4:0] US_DIV_MAX = CPU_CLK_MHZ - 1;
     reg [4:0]  us_div      = 5'd0;
     reg [31:0] reg_time_us = 32'd0;
 
@@ -434,7 +443,7 @@ module panomac_soc #(
             pram_mmio_we     <= 1'b0;
             pram_clear_dirty <= 1'b0;
 
-            if (us_div == 5'd24) begin
+            if (us_div == US_DIV_MAX) begin
                 us_div      <= 5'd0;
                 reg_time_us <= reg_time_us + 32'd1;
             end else begin
@@ -838,7 +847,7 @@ module panomac_soc #(
     );
 
     gpio_ctrl #(
-        .CLK_MHZ        (25),
+        .CLK_MHZ        (CPU_CLK_MHZ),
         .BTN_ACTIVE_LOW (0),
         .LED_ACTIVE_LOW (1)
     ) u_gpio (
@@ -885,7 +894,7 @@ module panomac_soc #(
     );
 
     idt_i2c_ctrl #(
-        .CLK_MHZ          (25),
+        .CLK_MHZ          (CPU_CLK_MHZ),
         .INTERNAL_MCLK_SEL(0)
     ) u_idt_i2c (
         .clk               (clk_25),

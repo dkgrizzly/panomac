@@ -65,8 +65,12 @@ drvr_prime:
     addq.l  #8, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
+    btst    #1, 6(%a0)              /* noQueueBit (ioTrap bit 9 = 0x0200) */
+    bne.s   1f
     movea.l 0x08FC, %a0             /* JIODone */
     jmp     (%a0)
+1:
+    rts
 
 drvr_ctl:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
@@ -76,8 +80,12 @@ drvr_ctl:
     addq.l  #8, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
+    btst    #1, 6(%a0)              /* noQueueBit (ioTrap bit 9 = 0x0200) */
+    bne.s   1f
     movea.l 0x08FC, %a0             /* JIODone */
     jmp     (%a0)
+1:
+    rts
 
 drvr_status:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
@@ -87,8 +95,12 @@ drvr_status:
     addq.l  #8, %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
+    btst    #1, 6(%a0)              /* noQueueBit (ioTrap bit 9 = 0x0200) */
+    bne.s   1f
     movea.l 0x08FC, %a0             /* JIODone */
     jmp     (%a0)
+1:
+    rts
 
 drvr_close:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
