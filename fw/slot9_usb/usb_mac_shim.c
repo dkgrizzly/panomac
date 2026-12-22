@@ -20,6 +20,8 @@
 
 #define SD_POWER_OFF       1u
 #define SD_RESTART         2u
+#define SD_INSTALL         3u
+#define SD_REMOVE          4u
 
 #define SYS_PRAM_ADDR      (*(volatile uint32_t *)(usb9_sys_base() + 0x0010u))
 #define SYS_PRAM_DATA      (*(volatile uint32_t *)(usb9_sys_base() + 0x0014u))
@@ -57,6 +59,7 @@
 #define MAC_CRSR_COUPLE    (*(volatile uint8_t  *)0x08CFu)
 #define MAC_JCRSR_TASK     (*(volatile uint32_t *)0x08EEu)
 #define MAC_JGNE_FILTER    (*(volatile uint32_t *)0x029Au)
+#define MAC_SD_QHDR        (*(volatile uint32_t *)0x0BBCu)
 
 #define EVT_MOUSE_DOWN     1u
 #define EVT_MOUSE_UP       2u
@@ -854,10 +857,10 @@ static inline void mac_sd_install(void *proc_ptr, uint16_t flags)
     __asm__ volatile (
         "move.l %0, -(%%sp)\n\t"
         "move.w %1, -(%%sp)\n\t"
-        "move.w #1, -(%%sp)\n\t"
+        "move.w %2, -(%%sp)\n\t"
         ".short 0xA895\n\t" /* _ShutDown(SDInstall) */
         :
-        : "r"(proc_ptr), "r"(flags)
+        : "r"(proc_ptr), "r"(flags), "i"(SD_INSTALL)
         : "d0", "d1", "d2", "a0", "a1", "cc", "memory"
     );
 }
@@ -866,10 +869,10 @@ static inline void mac_sd_remove(void *proc_ptr)
 {
     __asm__ volatile (
         "move.l %0, -(%%sp)\n\t"
-        "move.w #2, -(%%sp)\n\t"
+        "move.w %1, -(%%sp)\n\t"
         ".short 0xA895\n\t" /* _ShutDown(SDRemove) */
         :
-        : "r"(proc_ptr)
+        : "r"(proc_ptr), "i"(SD_REMOVE)
         : "d0", "d1", "d2", "a0", "a1", "cc", "memory"
     );
 }
@@ -1024,9 +1027,11 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
 
     usb9_fpu_ensure_vector(&st->fpu);
 
-    if (!st->sd_installed && st->sd_stub[0] != 0u && MAC_VCB_QHDR_HEAD != 0u) {
+    if (!st->sd_installed && st->sd_stub[0] != 0u &&
+        MAC_VCB_QHDR_HEAD != 0u &&
+        MAC_SD_QHDR != 0u && MAC_SD_QHDR != 0xFFFFFFFFu) {
         st->sd_installed = 1u;
-        mac_sd_install(&st->sd_stub[0], 0x0007u);
+        mac_sd_install(&st->sd_stub[0], 0x0003u);
     }
 
     if (st->pwr_btn_pending) {
@@ -1464,7 +1469,8 @@ int16_t usb9_driver_close(void *dce_ptr)
                 mac_vremove(&st->vbl);
             if (st->sd_installed) {
                 flush_all_fcache(st);
-                mac_sd_remove(&st->sd_stub[0]);
+                if (MAC_SD_QHDR != 0u && MAC_SD_QHDR != 0xFFFFFFFFu)
+                    mac_sd_remove(&st->sd_stub[0]);
                 st->sd_installed = 0u;
             }
             if (st->orig_gne != 0u) {
