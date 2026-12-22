@@ -26,7 +26,6 @@ typedef struct {
     uint8_t   general_mode;
     uint8_t   link_up;
     uint8_t   vbl_installed;
-    uint8_t   rx_log_cnt;
     uint8_t   mac[6];
     uint8_t   rha[14u + 64u];
     uint32_t  rx_ok;

@@ -5,6 +5,7 @@
 #define USB9_STATE_H
 
 #include <stdint.h>
+#include "../common/panomac_dbg.h"
 #include "fpu_emu.h"
 #include "usb_floppy_cache.h"
 
@@ -182,7 +183,6 @@ typedef struct usb_msc_drive {
     uint8_t       write_prot;
     uint8_t       media_present;
     uint8_t       ejected;
-    uint8_t       dbg_io_logs;
     uint8_t       scsi_id;
     uint8_t       part_index;
     uint8_t       parent_addr;
@@ -339,9 +339,15 @@ int  usb_int_in_xfer_once(usb9_state_t *st, usb_device_t *dev, uint8_t ep, uint1
                           uint32_t timeout_ms);
 void usb_int_in_clear_slots(usb9_state_t *st);
 void usb_delay_ms(uint32_t ms);
-void usb_uart_puts(const char *s);
-void usb_uart_hex(uint32_t v, uint8_t digits);
+#if PANOMAC_UART_DEBUG
+void             usb_uart_puts(const char *s);
+void             usb_uart_hex(uint32_t v, uint8_t digits);
 void             usb_uart_dec(uint32_t v);
+#else
+#define usb_uart_puts(s)   ((void)0)
+#define usb_uart_hex(v, d) ((void)0)
+#define usb_uart_dec(v)    ((void)0)
+#endif
 int              usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
 void             usb9_poll_mouse_now(usb9_state_t *st);
 uint8_t          usb9_spi_xfer8(uint8_t v);

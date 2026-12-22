@@ -51,7 +51,8 @@ def build_ditl(x_offset: int = 0) -> bytes:
         ((150, 172 + x_offset, 169, 238 + x_offset), 0x04, b"Erase"),
         ((150, 246 + x_offset, 169, 312 + x_offset), 0x04, b"Reload"),
         ((173, 98 + x_offset, 189, 312 + x_offset), 0x88, b"Changes apply on Restart."),
-        ((114, 98 + x_offset, 130, 312 + x_offset), 0x05, b"QuickDraw Acceleration"),
+        ((114, 98 + x_offset, 130, 214 + x_offset), 0x05, b"QD Acceleration"),
+        ((114, 218 + x_offset, 130, 312 + x_offset), 0x05, b"UART Debug"),
     ]
     out = bytearray(struct.pack(">H", len(items) - 1))
     for rect, kind, text in items:

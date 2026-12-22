@@ -8,6 +8,10 @@
 
 #include <stdint.h>
 
+#ifndef PANOMAC_UART_DEBUG
+#define PANOMAC_UART_DEBUG 1
+#endif
+
 extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
                                 uint8_t *dst, uint32_t max_dst_len);
 
@@ -81,6 +85,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define IDT_WORD_640X480  0x325CACU
 #define IDT_WORD_1024X768 0x331C8AU
 
+#if PANOMAC_UART_DEBUG
 static void uart_putc(char c)
 {
     while (UART_STAT & 1U) {
@@ -93,6 +98,10 @@ static void uart_puts(const char *s)
     while (*s)
         uart_putc(*s++);
 }
+#else
+#define uart_putc(c) ((void)0)
+#define uart_puts(s) ((void)0)
+#endif
 
 static void cache_flush_sync(void)
 {
@@ -278,6 +287,7 @@ static void vram_fill_rows(uint32_t y0, uint32_t y1, uint32_t even_pat, uint32_t
 
 static void fail_halt(const char *msg)
 {
+    (void)msg;
     uart_puts(msg);
     vram_fill_rows(224U, 272U, 0xFFFFFFFFU, 0xFFFFFFFFU);
     GPIO_OUT = 0x71U; /* Red LED on, keep resets released */
@@ -290,6 +300,7 @@ static void load_decl_rom(uint32_t flash_off, uint32_t raw_len, uint32_t lz4_len
                           uint32_t expect_sum, uint32_t slot_top, uint32_t en_bit,
                           const char *ok_msg)
 {
+    (void)ok_msg;
     uint32_t sum = 0U;
     uint32_t i;
     uint8_t *dst;
@@ -335,6 +346,7 @@ void boot_main(void)
     }
 
     tap = calibrate_lpddr();
+    (void)tap;
     uart_puts("CAL TAP ");
     uart_putc((char)('0' + (int)tap));
     uart_puts("\r\n");

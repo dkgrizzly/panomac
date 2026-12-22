@@ -18,6 +18,7 @@ M68K_OBJCOPY := $(M68K_PREFIX)objcopy
 M68K_SIZE    := $(M68K_PREFIX)size
 BUILD_DIR    := build
 MAC_ROM      ?= $(BUILD_DIR)/mac_iici.rom
+UART_DEBUG   ?= 1
 
 TG68K_VHDL_SRCS := \
 	rtl/third_party/tg68k/TG68K_Pack.vhd \
@@ -153,7 +154,7 @@ tg68k-verilog: $(BUILD_DIR)/tg68k_kernel.v
 
 $(BUILD_DIR)/boot.elf: $(BUILD_DIR) boot/rom/boot.ld boot/rom/start.S boot/rom/lz4_dec.c boot/rom/boot_main.c
 	$(M68K_CC) -m68020 -Os -ffreestanding -nostdlib -fno-builtin -fno-pic -fomit-frame-pointer \
-		-Wall -Wextra -Werror -Wl,-T,boot/rom/boot.ld \
+		-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror -Wl,-T,boot/rom/boot.ld \
 		boot/rom/start.S boot/rom/lz4_dec.c boot/rom/boot_main.c -o $@
 	$(M68K_SIZE) $@
 
@@ -292,12 +293,12 @@ SLOT9_DRVR_OBJS := \
 
 SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
 	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer --param=min-pagesize=0 \
-	-Wall -Wextra -Werror
+	-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror
 
 $(BUILD_DIR)/slot9_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
+$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/common/panomac_dbg.h fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slot9_fpu_emu.o: fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
@@ -436,10 +437,10 @@ SLOTA_DRVR_SRCS := \
 	fw/slotA_enet/slotA_drvr.S \
 	fw/slotA_enet/enet_mac.c
 
-$(BUILD_DIR)/slotA_drvr.elf: $(BUILD_DIR) $(SLOTA_DRVR_SRCS) fw/slotA_enet/enet_state.h fw/slotA_enet/slotA_drvr.ld
+$(BUILD_DIR)/slotA_drvr.elf: $(BUILD_DIR) $(SLOTA_DRVR_SRCS) fw/common/panomac_dbg.h fw/slotA_enet/enet_state.h fw/slotA_enet/slotA_drvr.ld
 	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
 		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
-		-Wall -Wextra -Werror \
+		-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror \
 		-Wl,-T,fw/slotA_enet/slotA_drvr.ld $(SLOTA_DRVR_SRCS) -lgcc -o $@
 	$(M68K_SIZE) $@
 

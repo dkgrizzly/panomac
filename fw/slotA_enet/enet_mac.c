@@ -2,6 +2,7 @@
 /* PanoMac Slot $A .ENET Driver (KSZ8721BL 10/100 MII MAC, PIC zero-.data/.bss) */
 
 #include "enet_state.h"
+#include "../common/panomac_dbg.h"
 
 #define ETH_REG_CTRL      0x000u
 #define ETH_REG_STATUS    0x004u
@@ -128,6 +129,7 @@ static inline uint32_t sys_time_us(void)
     return *(volatile uint32_t *)(uintptr_t)(enet_sys_base() + 0x1Cu);
 }
 
+#if PANOMAC_UART_DEBUG
 static void enet_uart_putc(char c)
 {
     uint32_t base = enet_gpio_base();
@@ -138,6 +140,8 @@ static void enet_uart_putc(char c)
 
 static void enet_uart_puts(const char *s)
 {
+    if (!pm_dbg_enabled(enet_sys_base()))
+        return;
     while (*s)
         enet_uart_putc(*s++);
 }
@@ -145,9 +149,16 @@ static void enet_uart_puts(const char *s)
 static void enet_uart_hex(uint32_t v, uint8_t digits)
 {
     static const char hex[] = "0123456789ABCDEF";
+    if (!pm_dbg_enabled(enet_sys_base()))
+        return;
     for (int i = (int)digits - 1; i >= 0; i--)
         enet_uart_putc(hex[(v >> ((uint8_t)i * 4u)) & 0x0Fu]);
 }
+#else
+#define enet_uart_putc(c)   ((void)0)
+#define enet_uart_puts(s)   ((void)0)
+#define enet_uart_hex(v, d) ((void)0)
+#endif
 
 static uint16_t eth_mdio_read(uint32_t eth_base, uint8_t phy, uint8_t reg)
 {
@@ -353,7 +364,6 @@ void enet_vbl_poll(enet_state_t *st)
                                ? (uint16_t)(14u + etype)
                                : flen;
         uint16_t match_type = (etype <= 1500u) ? 0u : etype;
-        uint8_t dispatched = 0u;
 
         for (uint32_t i = 0u; i < ENET_MAX_PHS; i++) {
             if (st->phs[i].active && st->phs[i].prot_type == match_type && st->phs[i].handler) {
@@ -362,23 +372,10 @@ void enet_vbl_poll(enet_state_t *st)
                 st->rx_len = payload_end;
                 st->rx_off = 14u;
                 uint16_t rem = (payload_end > 14u) ? (uint16_t)(payload_end - 14u) : 0u;
-                dispatched = 1u;
                 enet_call_ph(st->phs[i].handler, etype, rem,
                              st->rha + 14u, st->rha + 14u, st);
                 break;
             }
-        }
-        if (st->rx_log_cnt < 16u) {
-            st->rx_log_cnt++;
-            enet_uart_puts("ENET: rx fl=");
-            enet_uart_hex(flen, 4u);
-            enet_uart_puts(" pl=");
-            enet_uart_hex(payload_end, 4u);
-            enet_uart_puts(" et=");
-            enet_uart_hex(etype, 4u);
-            enet_uart_puts(" ph=");
-            enet_uart_hex(dispatched, 1u);
-            enet_uart_puts("\r\n");
         }
     }
 }
@@ -638,12 +635,8 @@ int16_t enet_driver_ctl(uint8_t *pb, uint8_t *dce)
 
 int16_t enet_driver_status(uint8_t *pb, uint8_t *dce)
 {
-    pb = (uint8_t *)enet_clean_ptr(pb);
+    (void)pb;
     (void)dce;
-    uint16_t cs = pb ? *(uint16_t *)(pb + 26u) : 0u;
-    enet_uart_puts("ENET: status cs=");
-    enet_uart_hex(cs, 4u);
-    enet_uart_puts("\r\n");
     return ERR_STATUS;
 }
 

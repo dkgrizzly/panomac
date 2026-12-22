@@ -18,6 +18,7 @@
 #define PANOMAC_CS_GET_CFG   0x5001u
 #define PANOMAC_CS_SET_SENSE 0x5002u
 #define PANOMAC_CS_SAVE_PRAM 0x5003u
+#define PANOMAC_CS_SET_DBG   0x5004u
 
 #define SD_POWER_OFF       1u
 #define SD_RESTART         2u
@@ -437,26 +438,6 @@ static void get_screen_bounds(int16_t *min_x, int16_t *min_y, int16_t *max_x, in
     }
 }
 
-static void log_hid_attach(const usb_device_t *dev, const usb_hid_ep_t *ep,
-                           int rlen, uint8_t is_boot, int8_t slot,
-                           const hid_device_caps_t *caps)
-{
-    (void)rlen;
-    (void)is_boot;
-    usb_uart_puts((slot >= 0) ? "HID " : "HIDx ");
-    if (slot >= 0)
-        usb_uart_dec((uint32_t)(uint8_t)slot);
-    usb_uart_puts(" d=");
-    usb_uart_dec(dev->addr);
-    usb_uart_puts(" if=");
-    usb_uart_dec(ep->iface);
-    usb_uart_puts(" ep=");
-    usb_uart_hex(ep->ep_in, 2u);
-    usb_uart_puts(" cap=");
-    usb_uart_hex((slot >= 0 && caps) ? caps->cap_flags : 0u, 2u);
-    usb_uart_puts("\r\n");
-}
-
 static void attach_hid_endpoints(usb9_state_t *st)
 {
     st->hid_ctx_count = 0u;
@@ -479,7 +460,6 @@ static void attach_hid_endpoints(usb9_state_t *st)
             usb_hid_ep_t *ep = &dev->hid_eps[e];
             hid_device_caps_t caps;
             uint8_t have_caps = 0u;
-            uint8_t used_boot = 0u;
 
             if (ep->subclass == 1u)
                 (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 1u, ep->iface, 0, 0u);
@@ -501,18 +481,14 @@ static void attach_hid_endpoints(usb9_state_t *st)
                     (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 0u, ep->iface, 0, 0u);
                     hid_init_boot_keyboard(&caps);
                     have_caps = 1u;
-                    used_boot = 1u;
                 } else if (ep->proto == 2u) {
                     (void)usb_ctrl_xfer(st, dev, 0x21u, 0x0Bu, 0u, ep->iface, 0, 0u);
                     hid_init_boot_mouse(&caps);
                     have_caps = 1u;
-                    used_boot = 1u;
                 }
             }
-            if (!have_caps) {
-                log_hid_attach(dev, ep, rlen, 0u, -1, 0);
+            if (!have_caps)
                 continue;
-            }
 
             uint8_t slot = st->hid_ctx_count;
             usb9_hid_ctx_t *ctx = &st->hid_ctxs[slot];
@@ -522,13 +498,10 @@ static void attach_hid_endpoints(usb9_state_t *st)
             ctx->slot    = slot;
             hid_input_state_init(&ctx->hid, &caps, sw, sh);
 
-            if (usb_int_in_arm_slot(st, dev, e, slot) == 0) {
-                log_hid_attach(dev, ep, rlen, used_boot, (int8_t)slot, &caps);
+            if (usb_int_in_arm_slot(st, dev, e, slot) == 0)
                 st->hid_ctx_count++;
-            } else {
+            else
                 ctx->active = 0u;
-                log_hid_attach(dev, ep, rlen, used_boot, -1, &caps);
-            }
         }
     }
 }
@@ -571,6 +544,7 @@ uint8_t usb9_drive_is_mounted(int16_t drv_num)
     return drive_is_mounted(drv_num) ? 1u : 0u;
 }
 
+#if PANOMAC_UART_DEBUG
 static void uart_put_s16(int16_t v)
 {
     if (v < 0) {
@@ -580,6 +554,9 @@ static void uart_put_s16(int16_t v)
         usb_uart_dec((uint32_t)v);
     }
 }
+#else
+#define uart_put_s16(v) ((void)0)
+#endif
 
 static int16_t alloc_free_drive_num(const usb9_state_t *st, uint8_t is_ufi)
 {
@@ -637,9 +614,6 @@ static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx,
         else
             drv->scsi_id = (*next_scsi_id)++;
         st->drive_count++;
-        usb_uart_puts("DDM id=");
-        usb_uart_dec((uint32_t)drv->scsi_id);
-        usb_uart_puts("\r\n");
         return;
     }
 
@@ -656,17 +630,7 @@ static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx,
             child->part_index  = k;
             child->part_lba    = parts[k].start_lba;
             child->part_blocks = parts[k].block_count;
-            child->dbg_io_logs = 0u;
             install_drive_dqe(st, child, 0);
-            usb_uart_puts("part ");
-            usb_uart_dec((uint32_t)k);
-            usb_uart_puts(" d=");
-            uart_put_s16(child->drv_num);
-            usb_uart_puts(" l=");
-            usb_uart_dec(child->part_lba);
-            usb_uart_puts(" b=");
-            usb_uart_dec(child->part_blocks);
-            usb_uart_puts("\r\n");
         }
     }
 }
@@ -1173,9 +1137,6 @@ void usb9_vbl_poll(usb9_state_t *st)
                         continue;
                     if (drive_is_mounted(drv->drv_num))
                         continue;
-                    usb_uart_puts("mnt=");
-                    uart_put_s16(drv->drv_num);
-                    usb_uart_puts("\r\n");
                     mac_post_event(EVT_DISK_INSERT, (uint32_t)(uint16_t)drv->drv_num);
                     st->boot_mount_div = 10u;
                     break;
@@ -1391,20 +1352,8 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
             err = is_write ? -20 : -19; /* writErr / readErr */
     }
 
-    if (err != 0) {
-        if (!drv || drv->dbg_io_logs < 16u) {
-            if (drv)
-                drv->dbg_io_logs++;
-            usb_uart_puts("PE ");
-            uart_put_s16(vref);
-            usb_uart_puts(" ");
-            uart_put_s16(err);
-            usb_uart_puts(" ");
-            usb_uart_dec(lba);
-            usb_uart_puts("\r\n");
-        }
+    if (err != 0)
         return err;
-    }
 
     *(uint32_t *)(pb + 40u)  = req;
     *(uint32_t *)(dce + 16u) = pos + req;
@@ -1445,6 +1394,15 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
 
     if (cs == PANOMAC_CS_SAVE_PRAM)
         return (spi_cfg_save_pram(st) == 0) ? 0 : -20;
+
+    if (cs == PANOMAC_CS_SET_DBG) {
+#if PANOMAC_UART_DEBUG
+        pm_dbg_set(usb9_sys_base(), pb[28] ? 1u : 0u);
+        return 0;
+#else
+        return -17;
+#endif
+    }
 
     if (cs >= PANOMAC_CS_RD_INFO && cs <= PANOMAC_CS_RD_RELOAD)
         return usb9_ramdisk_ctl_cs(st, cs, pb);
@@ -1522,7 +1480,7 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
         pb[35] = flash_ok;
         *(uint32_t *)(pb + 36u) = (1u << 6) | (1u << 2);
         pb[40] = has_cfg;
-        pb[41] = 0u;
+        pb[41] = PANOMAC_UART_DEBUG ? pm_dbg_enabled(usb9_sys_base()) : 0xFFu;
         return 0;
     }
 

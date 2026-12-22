@@ -81,6 +81,7 @@ static int scsi_decode_rw(const uint8_t *cdb, uint8_t cdb_len,
     return 0;
 }
 
+#if PANOMAC_UART_DEBUG
 static void scsi_log_err(uint8_t op, int rc)
 {
     usb_uart_puts("SC op=");
@@ -89,6 +90,13 @@ static void scsi_log_err(uint8_t op, int rc)
     usb_uart_dec((uint32_t)(-rc));
     usb_uart_puts("\r\n");
 }
+#else
+static inline void scsi_log_err(uint8_t op, int rc)
+{
+    (void)op;
+    (void)rc;
+}
+#endif
 
 static inline uint32_t mac_get_tool_trap(uint16_t trap_num)
 {
@@ -742,7 +750,6 @@ void usb9_scsi_ensure_trap(usb9_state_t *st)
         if (cur != st->scsi.orig_dispatch)
             st->scsi.patched_dispatch = cur;
         mac_set_tool_trap(stub_addr, SCSI_TRAP_NUM);
-        usb_uart_puts("SC rehook\r\n");
     }
 }
 
@@ -930,20 +937,6 @@ int32_t usb9_scsi_dispatch_c(usb9_state_t *st, uint8_t *frame)
             return -1;
         }
         goto passthrough;
-    }
-
-    if (st->scsi.dbg_unk_logs < 32u &&
-        ((selector == SC_COMPLETE && st->scsi.last_stat != 0) ||
-         (err != SC_NO_ERR && selector != SC_SELECT && selector != SC_SEL_ATN &&
-          selector != SC_STAT && selector != SC_GET))) {
-        st->scsi.dbg_unk_logs++;
-        usb_uart_puts("SC ");
-        usb_uart_hex(((uint32_t)(selector & 0xFFu) << 24) |
-                     ((uint32_t)st->scsi.cdb[0] << 16) |
-                     (uint16_t)err, 8u);
-        usb_uart_puts(" ");
-        usb_uart_hex((uint16_t)st->scsi.last_stat, 4u);
-        usb_uart_puts("\r\n");
     }
 
     *(int16_t *)(frame + 6u + arg_bytes)  = err;

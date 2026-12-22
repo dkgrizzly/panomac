@@ -446,9 +446,12 @@ int usb_msc_scsi_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
     return csw_rc;
 }
 
+#if PANOMAC_UART_DEBUG
 static void log_msc_dev(const usb_device_t *dev, const usb_msc_drive_t *drv,
                         uint8_t has_mdb, uint16_t mdb_sig)
 {
+    if (!pm_dbg_enabled(usb9_sys_base()))
+        return;
     usb_uart_puts("USB: MSC dev ");
     usb_uart_dec(dev->addr);
     usb_uart_puts(" prt=");
@@ -479,6 +482,16 @@ static void log_msc_dev(const usb_device_t *dev, const usb_msc_drive_t *drv,
     usb_uart_puts(drv->product);
     usb_uart_puts("]\r\n");
 }
+#else
+static inline void log_msc_dev(const usb_device_t *dev, const usb_msc_drive_t *drv,
+                               uint8_t has_mdb, uint16_t mdb_sig)
+{
+    (void)dev;
+    (void)drv;
+    (void)has_mdb;
+    (void)mdb_sig;
+}
+#endif
 
 static int ufi_query_capacity(usb9_state_t *st, usb_msc_drive_t *drv,
                               uint32_t *out_blocks, uint32_t *out_bsz)

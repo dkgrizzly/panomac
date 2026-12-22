@@ -378,7 +378,8 @@ static void refresh_ramdisk_ui(pcd_state_t *st)
 }
 
 static int query_driver_cfg(int16_t ref_num, uint8_t *active, uint8_t *saved,
-                            uint8_t *dirty, uint8_t *flash_ok)
+                            uint8_t *dirty, uint8_t *flash_ok,
+                            uint8_t *dbg_avail, uint8_t *dbg_enabled)
 {
     uint8_t p[22];
     for (uint32_t i = 0u; i < 22u; i++)
@@ -391,6 +392,10 @@ static int query_driver_cfg(int16_t ref_num, uint8_t *active, uint8_t *saved,
     if (saved)    *saved    = p[5];
     if (dirty)    *dirty    = p[6];
     if (flash_ok) *flash_ok = p[7];
+    if (dbg_avail)
+        *dbg_avail = (p[13] == 0xFFu) ? 0u : 1u;
+    if (dbg_enabled)
+        *dbg_enabled = (p[13] == 0xFFu) ? 0u : (p[13] ? 1u : 0u);
     return 0;
 }
 
@@ -420,6 +425,18 @@ static void refresh_qd_ui(const pcd_state_t *st)
     set_ditem_enabled(st->dlog, item_no, 1u, (st->detected && st->qd_detected) ? 1u : 0u);
 }
 
+static void refresh_dbg_ui(const pcd_state_t *st)
+{
+    int16_t itype = 0;
+    void **ih = 0;
+    mac_rect_t box;
+    int16_t item_no = (int16_t)(st->num_items + ITEM_UART_DBG);
+    mac_get_ditem(st->dlog, item_no, &itype, &ih, &box);
+    if (ih)
+        mac_set_ctl_value(ih, st->dbg_enabled ? 1 : 0);
+    set_ditem_enabled(st->dlog, item_no, 1u, (st->detected && st->dbg_avail) ? 1u : 0u);
+}
+
 void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
 {
     static const uint8_t drv_name[10] = {
@@ -437,6 +454,8 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
     st->detected     = 0u;
     st->qd_detected  = 0u;
     st->qd_enabled   = 0u;
+    st->dbg_avail    = 0u;
+    st->dbg_enabled  = 0u;
     st->active_sense = 6u;
     st->saved_sense  = 6u;
     st->pram_dirty   = 0u;
@@ -446,7 +465,8 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
     int16_t ref = 0;
     if (mac_pb_open(drv_name, &ref) == 0 &&
         query_driver_cfg(ref, &st->active_sense, &st->saved_sense,
-                         &st->pram_dirty, &st->flash_ok) == 0) {
+                         &st->pram_dirty, &st->flash_ok,
+                         &st->dbg_avail, &st->dbg_enabled) == 0) {
         st->ref_num  = ref;
         st->detected = 1u;
         st->sel_row  = (st->saved_sense == 2u) ? 1 : 0;
@@ -502,6 +522,7 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
     update_idle_status(st);
     refresh_ramdisk_ui(st);
     refresh_qd_ui(st);
+    refresh_dbg_ui(st);
     mac_set_port(save_port);
 }
 
@@ -576,6 +597,21 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
             set_hint_cstr(st, want ? "QuickDraw accel ON." : "QuickDraw accel OFF.");
         } else {
             set_hint_cstr(st, "QD accel update failed!");
+        }
+    } else if (local_item == ITEM_UART_DBG && st->dbg_avail) {
+        uint8_t want = st->dbg_enabled ? 0u : 1u;
+        uint8_t p[22];
+        for (uint32_t i = 0u; i < 22u; i++)
+            p[i] = 0u;
+        p[0] = want;
+        if (mac_pb_ctl_status(st->ref_num, PANOMAC_CS_SET_DBG, p, 1u) == 0) {
+            st->dbg_enabled = want;
+            st->pram_dirty  = 1u;
+            refresh_dbg_ui(st);
+            update_idle_status(st);
+            set_hint_cstr(st, want ? "UART debug ON." : "UART debug OFF.");
+        } else {
+            set_hint_cstr(st, "UART debug update failed!");
         }
     } else if (local_item == ITEM_RD_MOUNT) {
         int16_t rc = mac_rd_mount_or_format(st->ref_num, 0u, 0u);

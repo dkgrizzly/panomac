@@ -81,7 +81,8 @@ static void mem_zero(void *dst, uint32_t n)
         p[i] = 0u;
 }
 
-static void usb_uart_putc(char c)
+#if PANOMAC_UART_DEBUG
+static void usb_uart_putc_raw(char c)
 {
     uint32_t base = usb9_gpio_base();
     while ((*(volatile uint32_t *)(base + 0x14u)) & 1u) {
@@ -89,10 +90,17 @@ static void usb_uart_putc(char c)
     *(volatile uint32_t *)(base + 0x10u) = (uint32_t)(uint8_t)c;
 }
 
+static void usb_uart_putc(char c)
+{
+    if (!pm_dbg_enabled(usb9_sys_base()))
+        return;
+    usb_uart_putc_raw(c);
+}
+
 static void usb_uart_puts_local(const char *s)
 {
     while (*s)
-        usb_uart_putc(*s++);
+        usb_uart_putc_raw(*s++);
 }
 
 void usb_delay_ms(uint32_t ms)
@@ -102,12 +110,16 @@ void usb_delay_ms(uint32_t ms)
 
 void usb_uart_puts(const char *s)
 {
+    if (!pm_dbg_enabled(usb9_sys_base()))
+        return;
     usb_uart_puts_local(s);
 }
 
 void usb_uart_hex(uint32_t v, uint8_t digits)
 {
     static const char hex[] = "0123456789abcdef";
+    if (!pm_dbg_enabled(usb9_sys_base()))
+        return;
     for (int8_t i = (int8_t)(digits - 1u); i >= 0; i--)
         usb_uart_putc(hex[(v >> ((uint8_t)i * 4u)) & 0x0Fu]);
 }
@@ -116,6 +128,8 @@ void usb_uart_dec(uint32_t v)
 {
     char buf[10];
     uint8_t n = 0u;
+    if (!pm_dbg_enabled(usb9_sys_base()))
+        return;
     if (v == 0u) {
         usb_uart_putc('0');
         return;
@@ -221,6 +235,33 @@ static void log_usb_dev(const usb_device_t *dev, const char *mfg, const char *pr
     }
     usb_uart_puts("\r\n");
 }
+
+static void log_usb_device(usb9_state_t *st, const usb_device_t *dev,
+                           uint8_t i_mfg, uint8_t i_prod)
+{
+    if (!pm_dbg_enabled(usb9_sys_base()))
+        return;
+    char mfg_str[32], prod_str[32];
+    read_usb_string(st, dev, i_mfg,  mfg_str,  (uint8_t)sizeof(mfg_str));
+    read_usb_string(st, dev, i_prod, prod_str, (uint8_t)sizeof(prod_str));
+    log_usb_dev(dev, mfg_str, prod_str);
+}
+#else
+void usb_delay_ms(uint32_t ms)
+{
+    delay_ms(ms);
+}
+
+static inline void log_usb_device(usb9_state_t *st, const usb_device_t *dev,
+                                  uint8_t i_mfg, uint8_t i_prod)
+{
+    (void)st;
+    (void)dev;
+    (void)i_mfg;
+    (void)i_prod;
+}
+#define usb_uart_putc(c) ((void)0)
+#endif
 
 static void isp_ptd_write(const usb9_state_t *st, uint16_t off, const uint32_t *ptd, uint32_t nwords)
 {
@@ -860,10 +901,7 @@ static int enum_usb_dev(usb9_state_t *st, uint8_t speed,
         }
     }
 
-    char mfg_str[32], prod_str[32];
-    read_usb_string(st, dev, i_mfg,  mfg_str,  (uint8_t)sizeof(mfg_str));
-    read_usb_string(st, dev, i_prod, prod_str, (uint8_t)sizeof(prod_str));
-    log_usb_dev(dev, mfg_str, prod_str);
+    log_usb_device(st, dev, i_mfg, i_prod);
 
     if (dev->is_hub && dev->hub_ports > 0u) {
         uint8_t nports = dev->hub_ports;
