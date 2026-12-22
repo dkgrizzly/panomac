@@ -16,9 +16,10 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
 | **M5** | 68k USB Stack: HID Keyboard & Mouse (ADB / Event Shim) | **Complete** |
 | **M6** | 68k USB Stack: Mass Storage (SCSI Shim), USB Floppy (`.PanoUSB9`) & ROM Disk | **Complete** |
 | **M7** | Apple Sound Chip (`ASC`) -> `WM8750BL` I2S Audio | **Complete** |
-| **M8** | NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) | **Remaining** |
+| **M8** | NuBus Slot `$A` Ethernet (`KSZ8721BL` + `.ENET` Decl ROM) | **Complete** |
 | **M9** | 4 MB SPI Flash Packaging, Timing Closure & G1 Hardware Bring-Up | **In Progress (Core G1 Bring-Up Complete)** |
-| **M10** | *(Optional)* FAT32 Disk Image Mounting from USB Sticks | **Remaining** |
+| **M10** | On-Demand ROM Disk (`'R'` Key Boot & `'?'` Screen Prompt) | **Remaining** |
+| **M11** | *(Optional)* FAT32 Disk Image Mounting from USB Sticks | **Remaining** |
 
 ---
 
@@ -101,6 +102,14 @@ Each milestone is verified in simulation, Xilinx ISE 14.7 synthesis/timing, and/
 - **Remaining:**
   - Final on-hardware G1 verification of M7 audio and M8 Ethernet on a physical network (`M9` sign-off).
 
-## M10 (Optional) — FAT32 Disk Image Mounting from USB Sticks — Remaining
+## M10 — On-Demand ROM Disk (`'R'` Key Boot & `'?'` Screen Prompt) — Remaining
+- **Scope:**
+  - **Normal boot (no `'R'` held):** `attach_storage_drives()` skips mounting the `PMRD` ROM disk so it stays hidden/unmounted when booting from USB drives or floppies (and pressing `'R'` once booted does nothing while `MAC_VCB_QHDR_HEAD != 0`).
+  - **Holding `'R'` during startup (`usb9_driver_open`):** Poll attached HID keyboard endpoints via HID `GET_REPORT` Input + brief interrupt-IN polling after `attach_hid_endpoints()`; if `'R'` is held and `SYS_RD_BLOCKS > 0`, register the ROM disk first in `DrvQHdr` ahead of USB drives (temporarily deferring non-Slot-`$9` SCSI boot selection until `MAC_VCB_QHDR_HEAD != 0` if PRAM `DefaultStartup` was changed).
+  - **`'?'` Floppy screen prompt (`usb9_vbl_poll`):** While `SYS_RD_BLOCKS > 0` and `MAC_VCB_QHDR_HEAD == 0`, detect the centered `32×32` floppy icon bitmap header (`0x7FFFFFF0` / `0x81000108`) in `ScrnBase` (`0x0824`) across `1/2/4/8 bpp` (`SYS_VIDEO_REG[5:4]`) and `640×480` / `512×384` (`SYS_VIDEO_REG[2:0]`). Render `"Press R for ROM Disk"` inside a centered `176×24` white box with a 1px black border `16 px` below the icon, erase the box back to 50% gray desktop stipple on `'R'` press or when the `'?'` icon disappears, and dynamically add the ROM disk to `DrvQHdr` (with boot-eligible bit set in `0x0B0E`) so the ROM boots it immediately without rebooting. Hot-plugging a USB keyboard while waiting at `'?'` works natively via VBL hotplug polling.
+- **Verification:**
+  - Update `sim/verilator/tb_panomac_romdisk.cpp` to verify `'?'` prompt rendering when booted without `'R'` and `'R'`-triggered `PM9R` boot, and update `sim/verilator/tb_panomac_m8.cpp` to hold `'R'` at startup via a shared `sim/verilator/isp1760_kbd_model.h` with no simulation backdoors in firmware.
+
+## M11 (Optional) — FAT32 Disk Image Mounting from USB Sticks — Remaining
 - **Scope:**
   - Add read/write FAT32 container parsing in the Slot `$9` Decl ROM to mount `.hda`/`.dsk`/`.img` files from standard FAT32 USB flash drives as SCSI disks and floppy drives.
