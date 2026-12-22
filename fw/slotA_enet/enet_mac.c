@@ -196,7 +196,7 @@ uint32_t enet_ph_read(enet_state_t *st, uint32_t req_len, uint8_t *dst, uint32_t
     return (rem_after << 16) | (uint16_t)d3_rem;
 }
 
-uint32_t enet_ph_read_rest(enet_state_t *st, uint32_t req_len, uint8_t *dst)
+uint32_t enet_ph_read_rest(enet_state_t *st, uint32_t req_len, uint8_t *dst, uint32_t *a3_adv_out)
 {
     uint32_t rem_before = (st && st->rx_off < st->rx_len) ? (uint32_t)(st->rx_len - st->rx_off) : 0u;
     uint32_t n = (req_len > rem_before) ? rem_before : req_len;
@@ -207,6 +207,7 @@ uint32_t enet_ph_read_rest(enet_state_t *st, uint32_t req_len, uint8_t *dst)
     }
     if (st)
         st->rx_off = st->rx_len;
+    *a3_adv_out = cdst ? n : 0u;
     int16_t d3_diff = (int16_t)((int32_t)req_len - (int32_t)rem_before);
     return (uint16_t)d3_diff;
 }

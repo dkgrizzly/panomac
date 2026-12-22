@@ -69,13 +69,16 @@ do_read_pkt:
 
 do_read_rest:
     movem.l %d2/%a0-%a1, -(%sp)
+    subq.l  #4, %sp                 /* a3_adv output slot */
+    pea     (%sp)                   /* &a3_adv */
     move.l  %a3, -(%sp)             /* dst */
     moveq   #0, %d0
     move.w  %d3, %d0                /* req_len (unsigned) */
     move.l  %d0, -(%sp)
     move.l  %a4, -(%sp)             /* st */
     bsr.w   enet_ph_read_rest
-    lea     12(%sp), %sp
+    lea     16(%sp), %sp
+    adda.l  (%sp)+, %a3
     move.w  %d0, %d3
     moveq   #0, %d1
     movem.l (%sp)+, %d2/%a0-%a1
