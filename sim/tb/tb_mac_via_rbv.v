@@ -460,8 +460,35 @@ module tb_mac_via_rbv;
         @(posedge clk);
         if (rbv_power_off !== 1'b1) begin $display("FAIL rbv_power_off after bclr=%b", rbv_power_off); $finish; end
 
-        // 4. SCC 0x4744 baud probe (matching 40803178)
+        // 4. SCC 0x4744 baud probe + LocalTalk .MPP / Z8530 behavior
         stub_rd(24'hF0_4000, v);
+        if (v !== 8'h7C) begin $display("FAIL scc rr0_b=%h", v); $finish; end
+        stub_rd(24'hF0_4002, v);
+        if (v !== 8'h7C) begin $display("FAIL scc rr0_a=%h", v); $finish; end
+
+        // WR0 commands (C0, 38, 28, 10) must not advance register pointer past RR0
+        stub_wr(24'hF0_4000, 8'hC0);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h7C) begin $display("FAIL scc wr0 C0 rr0=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h38);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h7C) begin $display("FAIL scc wr0 38 rr0=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h28);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h7C) begin $display("FAIL scc wr0 28 rr0=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h10);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h7C) begin $display("FAIL scc wr0 10 rr0=%h", v); $finish; end
+
+        // RR1 / RR10 checks on Ch B
+        stub_wr(24'hF0_4000, 8'h01);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h01) begin $display("FAIL scc rr1=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h0A);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h00) begin $display("FAIL scc rr10=%h", v); $finish; end
+
+        // Baud probe 0x4744 on Ch B & Ch A
         stub_wr(24'hF0_4000, 8'h0D);
         stub_wr(24'hF0_4000, 8'h47);
         stub_wr(24'hF0_4000, 8'h0C);
@@ -472,6 +499,37 @@ module tb_mac_via_rbv;
         stub_wr(24'hF0_4000, 8'h0C);
         stub_rd(24'hF0_4000, v);
         if (v !== 8'h44) begin $display("FAIL scc rr12=%h", v); $finish; end
+        stub_wr(24'hF0_4002, 8'h0C);
+        stub_wr(24'hF0_4002, 8'hAA);
+
+        // Shared WR2 and masked WR15 readback
+        stub_wr(24'hF0_4000, 8'h02);
+        stub_wr(24'hF0_4000, 8'hA5);
+        stub_wr(24'hF0_4002, 8'h02);
+        stub_rd(24'hF0_4002, v);
+        if (v !== 8'hA5) begin $display("FAIL scc rr2_a=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h02);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'hA5) begin $display("FAIL scc rr2_b=%h", v); $finish; end
+
+        stub_wr(24'hF0_4000, 8'h0F);
+        stub_wr(24'hF0_4000, 8'hFF);
+        stub_wr(24'hF0_4000, 8'h0F);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'hFA) begin $display("FAIL scc rr15=%h", v); $finish; end
+
+        // WR9 = 0x40 resets Ch B without disturbing Ch A
+        stub_wr(24'hF0_4000, 8'h09);
+        stub_wr(24'hF0_4000, 8'h40);
+        stub_wr(24'hF0_4000, 8'h0C);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h00) begin $display("FAIL scc chB reset rr12=%h", v); $finish; end
+        stub_wr(24'hF0_4000, 8'h0D);
+        stub_rd(24'hF0_4000, v);
+        if (v !== 8'h00) begin $display("FAIL scc chB reset rr13=%h", v); $finish; end
+        stub_wr(24'hF0_4002, 8'h0C);
+        stub_rd(24'hF0_4002, v);
+        if (v !== 8'hAA) begin $display("FAIL scc chA disturbed=%h", v); $finish; end
 
         // 5. SWIM/IWM Q7H/Q7L mode register latch ($50F1_7E00 -> $50F1_7C00)
         stub_wr(24'hF1_7E00, 8'h17);

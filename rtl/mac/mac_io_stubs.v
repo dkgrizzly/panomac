@@ -22,9 +22,11 @@ module mac_io_stubs (
     // Z8530 SCC Channel A & Channel B minimal state
     reg [3:0] scc_ptr_a = 4'd0;
     reg [3:0] scc_ptr_b = 4'd0;
+    reg [7:0] scc_wr2   = 8'd0;
     reg [7:0] scc_wr12_a = 8'd0, scc_wr13_a = 8'd0;
     reg [7:0] scc_wr12_b = 8'd0, scc_wr13_b = 8'd0;
     reg [7:0] scc_wr14_a = 8'd0, scc_wr14_b = 8'd0;
+    reg [7:0] scc_wr15_a = 8'hF8, scc_wr15_b = 8'hF8;
 
     // SWIM/IWM mode register stub
     reg [4:0] iwm_mode = 5'd0;
@@ -46,20 +48,30 @@ module mac_io_stubs (
                     read_byte = 8'h00;
                 end else if (ch_a) begin
                     case (scc_ptr_a)
-                        4'd0:    read_byte = 8'h2C; // Tx empty, DCD, CTS
+                        // RR0: TxUnderrun/EOM=1, CTS=1, Sync/Hunt=1 (idle), DCD=1, TxBufEmpty=1
+                        4'd0:    read_byte = 8'h7C;
                         4'd1:    read_byte = 8'h01; // All sent
+                        4'd2:    read_byte = scc_wr2;
+                        4'd3:    read_byte = 8'h00; // No pending interrupts
+                        4'd10:   read_byte = 8'h00; // No clocks missing / carrier clear
                         4'd12:   read_byte = scc_wr12_a;
                         4'd13:   read_byte = scc_wr13_a;
                         4'd14:   read_byte = scc_wr14_a;
+                        4'd15:   read_byte = scc_wr15_a;
                         default: read_byte = 8'h00;
                     endcase
                 end else begin
                     case (scc_ptr_b)
-                        4'd0:    read_byte = 8'h2C;
-                        4'd1:    read_byte = 8'h01;
+                        // RR0: TxUnderrun/EOM=1, CTS=1, Sync/Hunt=1 (idle), DCD=1, TxBufEmpty=1
+                        4'd0:    read_byte = 8'h7C;
+                        4'd1:    read_byte = 8'h01; // All sent
+                        4'd2:    read_byte = scc_wr2;
+                        4'd3:    read_byte = 8'h00; // No pending interrupts
+                        4'd10:   read_byte = 8'h00; // No clocks missing / carrier clear
                         4'd12:   read_byte = scc_wr12_b;
                         4'd13:   read_byte = scc_wr13_b;
                         4'd14:   read_byte = scc_wr14_b;
+                        4'd15:   read_byte = scc_wr15_b;
                         default: read_byte = 8'h00;
                     endcase
                 end
@@ -79,35 +91,55 @@ module mac_io_stubs (
         input [7:0]  val;
         reg          ch_a;
         reg          is_data;
+        reg [3:0]    cur_ptr;
         begin
             if (is_scc) begin
                 ch_a    = lo[1];
                 is_data = lo[2];
                 if (!is_data) begin
-                    if (ch_a) begin
-                        if (scc_ptr_a == 4'd0) begin
-                            scc_ptr_a <= val[3:0];
-                        end else begin
-                            case (scc_ptr_a)
-                                4'd12: scc_wr12_a <= val;
-                                4'd13: scc_wr13_a <= val;
-                                4'd14: scc_wr14_a <= val;
-                                default: ;
-                            endcase
-                            scc_ptr_a <= 4'd0;
-                        end
+                    cur_ptr = ch_a ? scc_ptr_a : scc_ptr_b;
+                    if (cur_ptr == 4'd0) begin
+                        // Z8530 Point High: WR0 bits[5:3]==3'b001 selects RR/WR 8..15
+                        if (ch_a) scc_ptr_a <= {(val[5:3] == 3'b001), val[2:0]};
+                        else      scc_ptr_b <= {(val[5:3] == 3'b001), val[2:0]};
                     end else begin
-                        if (scc_ptr_b == 4'd0) begin
-                            scc_ptr_b <= val[3:0];
-                        end else begin
-                            case (scc_ptr_b)
-                                4'd12: scc_wr12_b <= val;
-                                4'd13: scc_wr13_b <= val;
-                                4'd14: scc_wr14_b <= val;
-                                default: ;
-                            endcase
-                            scc_ptr_b <= 4'd0;
-                        end
+                        if (ch_a) scc_ptr_a <= 4'd0;
+                        else      scc_ptr_b <= 4'd0;
+                        case (cur_ptr)
+                            4'd2: scc_wr2 <= val;
+                            4'd9: begin
+                                if (val[7:6] == 2'b11) begin
+                                    scc_ptr_a  <= 4'd0;
+                                    scc_ptr_b  <= 4'd0;
+                                    scc_wr2    <= 8'd0;
+                                    scc_wr12_a <= 8'd0;
+                                    scc_wr13_a <= 8'd0;
+                                    scc_wr14_a <= 8'd0;
+                                    scc_wr15_a <= 8'hF8;
+                                    scc_wr12_b <= 8'd0;
+                                    scc_wr13_b <= 8'd0;
+                                    scc_wr14_b <= 8'd0;
+                                    scc_wr15_b <= 8'hF8;
+                                end else if (val[7:6] == 2'b10) begin
+                                    scc_ptr_a  <= 4'd0;
+                                    scc_wr12_a <= 8'd0;
+                                    scc_wr13_a <= 8'd0;
+                                    scc_wr14_a <= 8'd0;
+                                    scc_wr15_a <= 8'hF8;
+                                end else if (val[7:6] == 2'b01) begin
+                                    scc_ptr_b  <= 4'd0;
+                                    scc_wr12_b <= 8'd0;
+                                    scc_wr13_b <= 8'd0;
+                                    scc_wr14_b <= 8'd0;
+                                    scc_wr15_b <= 8'hF8;
+                                end
+                            end
+                            4'd12: if (ch_a) scc_wr12_a <= val; else scc_wr12_b <= val;
+                            4'd13: if (ch_a) scc_wr13_a <= val; else scc_wr13_b <= val;
+                            4'd14: if (ch_a) scc_wr14_a <= val; else scc_wr14_b <= val;
+                            4'd15: if (ch_a) scc_wr15_a <= val & 8'hFA; else scc_wr15_b <= val & 8'hFA;
+                            default: ;
+                        endcase
                     end
                 end
             end else if (is_swim) begin
@@ -124,12 +156,15 @@ module mac_io_stubs (
         if (!rst_n) begin
             scc_ptr_a     <= 4'd0;
             scc_ptr_b     <= 4'd0;
+            scc_wr2       <= 8'd0;
             scc_wr12_a    <= 8'd0;
             scc_wr13_a    <= 8'd0;
             scc_wr12_b    <= 8'd0;
             scc_wr13_b    <= 8'd0;
             scc_wr14_a    <= 8'd0;
             scc_wr14_b    <= 8'd0;
+            scc_wr15_a    <= 8'hF8;
+            scc_wr15_b    <= 8'hF8;
             iwm_mode      <= 5'd0;
             req_ack       <= 1'b0;
             rdata         <= 16'd0;
