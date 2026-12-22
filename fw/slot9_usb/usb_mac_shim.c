@@ -988,15 +988,6 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
     if (fpu_fn)
         usb9_fpu_install(&st->fpu, clean_mac_ptr(fpu_fn));
 
-    /* Disable AppleTalk on stubbed SCC (SPConfig = 0x22: async serial on A & B)
-     * so AppleShare / .MPP cleanly return portNotCf (-98) instead of hanging.
-     */
-    if ((*(volatile uint8_t *)0x01FBu & 0x0Fu) <= 1u) {
-        *(volatile uint8_t *)0x01FBu = 0x22u;
-        *(volatile uint32_t *)(usb9_sys_base() + 0x0010u) = 0x13u;
-        *(volatile uint32_t *)(usb9_sys_base() + 0x0014u) = 0x22u;
-    }
-
     if (usb_hw_ok) {
         int rc = usb_isp1760_init(st);
         if (rc >= 0) {
