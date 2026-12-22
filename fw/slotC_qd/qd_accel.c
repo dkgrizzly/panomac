@@ -552,6 +552,8 @@ static int qd_exec_rect_fill(qd_state_t *st, const qd_rect_t *r_in, const uint8_
     qd_rect_t clip;
     if (!r_in || !qd_port_ok(port, &is_cport, &clip))
         return 0;
+    if (*(const int16_t *)(port + 66u) < 0) /* pnVis < 0: HidePen active */
+        return 1;
 
     qd_rect_t dr = *r_in;
     if (dr.top < clip.top) dr.top = clip.top;
@@ -719,11 +721,12 @@ static int qd_decode_pat_mode(int16_t mode, uint8_t *rop_out, uint8_t *inv_out, 
 }
 
 static int qd_port_pattern(const uint8_t *port, uint8_t is_cport, uint16_t pixpat_off,
-                           const uint8_t **pat_out)
+                           uint8_t pat_out[8])
 {
     if (!is_cport) {
-        uint16_t pat_off = (pixpat_off == 32u) ? 32u : 58u;
-        *pat_out = port + pat_off;
+        const uint8_t *src = port + ((pixpat_off == 32u) ? 32u : 58u);
+        for (uint32_t i = 0u; i < 8u; i++)
+            pat_out[i] = src[i];
         return 1;
     }
     void **pp_h = *(void ***)(port + pixpat_off);
@@ -733,7 +736,16 @@ static int qd_port_pattern(const uint8_t *port, uint8_t is_cport, uint16_t pixpa
     const qd_pixpat_t *pp = (const qd_pixpat_t *)qd_clean_ptr(*pp_h);
     if (!pp || pp->patType != 0)
         return 0;
-    *pat_out = pp->pat1Data;
+    /* For patType == 0 (old-style 1-bit pattern), BackPat/PenPat/OpenCPort write
+     * the 8-byte pattern into *(pp->patData); pp->pat1Data holds ROM's 0xAA55 stub. */
+    void **pd_h = (void **)qd_clean_ptr(pp->patData);
+    if (!pd_h)
+        return 0;
+    const uint8_t *pd = (const uint8_t *)qd_clean_ptr(*pd_h);
+    if (!pd)
+        return 0;
+    for (uint32_t i = 0u; i < 8u; i++)
+        pat_out[i] = pd[i];
     return 1;
 }
 
@@ -748,12 +760,10 @@ uint32_t qd_handle_erase_rect(qd_state_t *st, const uint8_t *args)
     if (!port) return 0u;
 
     uint8_t is_cport = ((*(const uint16_t *)(port + 6u) & 0xC000u) == 0xC000u) ? 1u : 0u;
-    const uint8_t *pat = 0;
-    if (!qd_port_pattern(port, is_cport, 32u, &pat))
+    uint8_t pat[8];
+    if (!qd_port_pattern(port, is_cport, 32u, pat))
         return 0u;
 
-    /* EraseRect draws bkPat with invert (bkPat=0 => white bg; bkPat=1 => fg? wait:
-     * Actually QuickDraw EraseRect draws bkPat with srcCopy! 0->bkColor, 1->fgColor! */
     if (!qd_exec_rect_fill(st, r, pat, BLT_ROP_COPY, 0u, 0u, 0u, QD_MIN_PIXELS)) {
         st->ops_fallback++;
         return 0u;
@@ -780,8 +790,8 @@ uint32_t qd_handle_paint_rect(qd_state_t *st, const uint8_t *args)
     if (!qd_decode_pat_mode(pn_mode, &rop, &inv, &trans))
         return 0u;
 
-    const uint8_t *pat = 0;
-    if (!qd_port_pattern(port, is_cport, 58u, &pat))
+    uint8_t pat[8];
+    if (!qd_port_pattern(port, is_cport, 58u, pat))
         return 0u;
 
     if (!qd_exec_rect_fill(st, r, pat, rop, inv, trans, 0u, QD_MIN_PIXELS)) {
@@ -954,7 +964,7 @@ uint32_t qd_handle_scroll_rect(qd_state_t *st, const uint8_t *args)
 
     upd_rgn = (void **)qd_clean_ptr(upd_rgn);
     r_in    = (const qd_rect_t *)qd_clean_ptr((void *)r_in);
-    if (!r_in)
+    if (!r_in || !upd_rgn)
         return 0u;
 
     /* Pure horizontal or pure vertical scrolls only */
@@ -968,6 +978,11 @@ uint32_t qd_handle_scroll_rect(qd_state_t *st, const uint8_t *args)
     qd_rect_t clip;
     if (!qd_port_ok(port, &is_cport, &clip))
         return 0u;
+    if (*(const int16_t *)(port + 66u) < 0) { /* pnVis < 0: HidePen active */
+        qd_rect_t empty = { 0, 0, 0, 0 };
+        mac_rect_rgn(upd_rgn, &empty);
+        return 1u;
+    }
 
     qd_rect_t cr = *r_in;
     if (cr.top < clip.top) cr.top = clip.top;
@@ -1005,8 +1020,12 @@ uint32_t qd_handle_scroll_rect(qd_state_t *st, const uint8_t *args)
     if (cr.bottom <= cr.top || cr.right <= cr.left)
         return 0u;
 
-    const uint8_t *bk_pat = 0;
-    if (!qd_port_pattern(port, is_cport, 32u, &bk_pat))
+    uint8_t bk_pat[8];
+    if (!qd_port_pattern(port, is_cport, 32u, bk_pat))
+        return 0u;
+
+    uint32_t fg_chk = 0u, bg_chk = 0u;
+    if (!qd_resolve_port_colors(port, is_cport, dlog2, base, ct_seed, &fg_chk, &bg_chk))
         return 0u;
 
     /* Compute overlapping kept region (src -> dst) and exposed strip */
