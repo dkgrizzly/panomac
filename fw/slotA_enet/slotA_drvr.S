@@ -45,7 +45,7 @@ vbl_trampoline:
 /* Apple LAP / .ENET ReadPacket (+0) and ReadRest (+2) handlers reached via st->ph_tramp (in A4).
  * Input: D3.w = bytes requested, A3 = dest buffer (0 = discard), A4 = st.
  * ReadPacket: D3.w = req - actual (Z=1 iff 0), D1.w = remaining bytes, A3 += actual.
- * ReadRest:   D3.w = req - rem_before (signed), D1.w = 0, CCR set from tst.w D3.
+ * ReadRest:   D3.w = req - rem_before (signed), D1.w = 0, Z=1 (CRC OK).
  */
 do_read_pkt:
     movem.l %d2/%a0-%a1, -(%sp)
@@ -80,7 +80,6 @@ do_read_rest:
     moveq   #0, %d1
     movem.l (%sp)+, %d2/%a0-%a1
     moveq   #0, %d0
-    tst.w   %d3
     rts
 
     .global enet_call_ph

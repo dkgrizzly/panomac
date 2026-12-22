@@ -346,20 +346,38 @@ void enet_vbl_poll(enet_state_t *st)
         if (!rx_filter_accept(st, st->rx_pkt))
             continue;
 
-        /* eth_mac already strips the 4-byte Ethernet FCS */
-        uint16_t payload_end = flen;
+        /* eth_mac already strips the 4-byte Ethernet FCS; trim 802.3 padding */
         uint16_t etype = ((uint16_t)st->rx_pkt[12] << 8) | st->rx_pkt[13];
+        uint16_t payload_end = (etype <= 1500u && (uint16_t)(14u + etype) <= flen)
+                               ? (uint16_t)(14u + etype)
+                               : flen;
         uint16_t match_type = (etype <= 1500u) ? 0u : etype;
+        uint8_t dispatched = 0u;
 
         for (uint32_t i = 0u; i < ENET_MAX_PHS; i++) {
             if (st->phs[i].active && st->phs[i].prot_type == match_type && st->phs[i].handler) {
+                for (uint32_t k = 0u; k < 14u; k++)
+                    st->rha[k] = st->rx_pkt[k];
                 st->rx_len = payload_end;
                 st->rx_off = 14u;
                 uint16_t rem = (payload_end > 14u) ? (uint16_t)(payload_end - 14u) : 0u;
+                dispatched = 1u;
                 enet_call_ph(st->phs[i].handler, etype, rem,
-                             st->rx_pkt + 14u, st->rx_pkt + 14u, st);
+                             st->rha + 14u, st->rha + 14u, st);
                 break;
             }
+        }
+        if (st->rx_log_cnt < 16u) {
+            st->rx_log_cnt++;
+            enet_uart_puts("ENET: rx fl=");
+            enet_uart_hex(flen, 4u);
+            enet_uart_puts(" pl=");
+            enet_uart_hex(payload_end, 4u);
+            enet_uart_puts(" et=");
+            enet_uart_hex(etype, 4u);
+            enet_uart_puts(" ph=");
+            enet_uart_hex(dispatched, 1u);
+            enet_uart_puts("\r\n");
         }
     }
 }
