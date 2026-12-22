@@ -83,14 +83,14 @@ m8_entry:
     bne.w   fail_open
     move.w  24(%a0), %d6            /* %d6 = .ENET ioRefNum */
 
-    /* 4. EGetInfo (csCode=242) -> verify MAC 02:50:4D:00:00:01 */
+    /* 4. EGetInfo (csCode=252) -> verify MAC 02:50:4D:00:00:01 */
     lea     280(%a6), %a0
     bsr.w   clr_56
     move.w  %d6, 24(%a0)            /* ioRefNum */
-    move.w  #242, 26(%a0)           /* csCode = CS_EGETINFO */
+    move.w  #252, 26(%a0)           /* csCode = CS_EGETINFO */
     lea     336(%a6), %a1
-    move.l  %a1, 28(%a0)            /* csParam+0 = buf */
-    move.w  #18, 32(%a0)            /* csParam+4 = size */
+    move.l  %a1, 30(%a0)            /* ePointer (+30) = buf */
+    move.w  #18, 34(%a0)            /* eBuffSize (+34) = size */
     .short  0xA004                  /* _Control */
     tst.w   %d0
     bne.w   fail_egetinfo
@@ -130,31 +130,31 @@ m8_entry:
     move.l  %a1, 8(%a2)
     clr.w   12(%a2)                 /* end of WDS */
 
-    /* EWrite (csCode=244) */
+    /* EWrite (csCode=249) */
     lea     280(%a6), %a0
     bsr.w   clr_56
     move.w  %d6, 24(%a0)
-    move.w  #244, 26(%a0)           /* csCode = CS_EWRITE */
-    move.l  %a2, 28(%a0)            /* csParam+0 = WDS ptr */
+    move.w  #249, 26(%a0)           /* csCode = CS_EWRITE */
+    move.l  %a2, 30(%a0)            /* ePointer (+30) = WDS ptr */
     .short  0xA004
     tst.w   %d0
     bne.w   fail_ewrite
 
-    /* 6. Poll ERead (csCode=243) until loopback frame arrives */
+    /* 6. Poll ERead (csCode=250) until loopback frame arrives */
     move.w  #2000, %d7
 poll_rx:
     lea     280(%a6), %a0
     bsr.w   clr_56
     move.w  %d6, 24(%a0)
-    move.w  #243, 26(%a0)           /* csCode = CS_EREAD */
+    move.w  #250, 26(%a0)           /* csCode = CS_EREAD */
     lea     356(%a6), %a1
-    move.l  %a1, 28(%a0)            /* rx_buf */
-    move.w  #64, 32(%a0)            /* buf_size */
+    move.l  %a1, 30(%a0)            /* ePointer (+30) = rx_buf */
+    move.w  #64, 34(%a0)            /* eBuffSize (+34) = buf_size */
     .short  0xA004
     tst.w   %d0
     bne.w   fail_eread
     lea     280(%a6), %a0
-    cmp.w   #60, 34(%a0)
+    cmp.w   #60, 36(%a0)
     bge.s   got_rx
     dbf     %d7, poll_rx
     bra.w   fail_rx_timeout

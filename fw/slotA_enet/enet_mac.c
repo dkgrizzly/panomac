@@ -20,15 +20,15 @@
 #define ETH_STAT_TX_READY (1u << 1)
 #define ETH_STAT_PHY_LINK (1u << 3)
 
-#define CS_EGETINFO       242u
-#define CS_EREAD          243u
-#define CS_EWRITE         244u
-#define CS_EATTACHPH      245u
-#define CS_EDETACHPH      246u
-#define CS_EADDMULTI      247u
-#define CS_EDELMULTI      248u
-#define CS_ERDCANCEL      249u
-#define CS_ESETGENERAL    250u
+#define CS_EDELMULTI      245u
+#define CS_EADDMULTI      246u
+#define CS_EATTACHPH      247u
+#define CS_EDETACHPH      248u
+#define CS_EWRITE         249u
+#define CS_EREAD          250u
+#define CS_ERDCANCEL      251u
+#define CS_EGETINFO       252u
+#define CS_ESETGENERAL    253u
 
 #define ERR_NO_ERR        0
 #define ERR_CONTROL       (-17)
@@ -489,8 +489,8 @@ static int16_t enet_ctl_inner(uint8_t *pb, enet_state_t *st, uint16_t cs)
         return ERR_NO_ERR;
 
     if (cs == CS_EGETINFO) {
-        uint8_t *buf = (uint8_t *)enet_clean_ptr(*(uint8_t **)(pb + 28u));
-        uint16_t bsz = *(uint16_t *)(pb + 32u);
+        uint8_t *buf = (uint8_t *)enet_clean_ptr(*(uint8_t **)(pb + 30u));
+        uint16_t bsz = *(uint16_t *)(pb + 34u);
         if (!buf || bsz < 6u)
             return ERR_EBUF_SIZE;
         uint8_t info[18];
@@ -502,20 +502,20 @@ static int16_t enet_ctl_inner(uint8_t *pb, enet_state_t *st, uint16_t cs)
         uint16_t n = (bsz < 18u) ? bsz : 18u;
         for (uint16_t i = 0u; i < n; i++)
             buf[i] = info[i];
-        *(uint16_t *)(pb + 34u) = n;
+        *(uint16_t *)(pb + 36u) = n;
         return ERR_NO_ERR;
     }
 
     if (cs == CS_EWRITE) {
-        const uint8_t *wds = (const uint8_t *)enet_clean_ptr(*(const uint8_t * const *)(pb + 28u));
+        const uint8_t *wds = (const uint8_t *)enet_clean_ptr(*(const uint8_t * const *)(pb + 30u));
         if (!wds)
             return ERR_CONTROL;
         return (int16_t)eth_send_wds(st, wds);
     }
 
     if (cs == CS_EREAD) {
-        uint8_t *buf = (uint8_t *)enet_clean_ptr(*(uint8_t **)(pb + 28u));
-        uint16_t bsz = *(uint16_t *)(pb + 32u);
+        uint8_t *buf = (uint8_t *)enet_clean_ptr(*(uint8_t **)(pb + 30u));
+        uint16_t bsz = *(uint16_t *)(pb + 34u);
         if (!buf || bsz < 14u)
             return ERR_EBUF_SIZE;
         uint16_t flen = eth_pop_rx(st);
@@ -524,7 +524,7 @@ static int16_t enet_ctl_inner(uint8_t *pb, enet_state_t *st, uint16_t cs)
         uint16_t copy_n = (flen > bsz) ? bsz : flen;
         for (uint16_t i = 0u; i < copy_n; i++)
             buf[i] = st->rx_pkt[i];
-        *(uint16_t *)(pb + 34u) = copy_n;
+        *(uint16_t *)(pb + 36u) = copy_n;
         return (flen > bsz) ? ERR_EBUF_SIZE : ERR_NO_ERR;
     }
 
