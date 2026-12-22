@@ -536,7 +536,7 @@ static int scsi_exec_rw(usb9_state_t *st, usb_msc_drive_t *drv,
             scsi_log_err(is_wr ? 0x2Au : 0x28u, rc);
     }
     if (st)
-        st->scsi_led_ticks = 3u;
+        st->scsi_led_ticks = USB9_SCSI_LED_HOLD_TICKS;
     return rc;
 }
 
@@ -604,7 +604,7 @@ static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
     }
     if (rc == 0 && is_wr && !drv->is_romdisk && lba <= 64u)
         usb_msc_refresh_apm(st, drv);
-    st->scsi_led_ticks = 3u;
+    st->scsi_led_ticks = USB9_SCSI_LED_HOLD_TICKS;
     st->in_poll = 0u;
     if (rc < 0 && rc > -100)
         scsi_log_err(is_wr ? 0x2Au : 0x28u, rc);

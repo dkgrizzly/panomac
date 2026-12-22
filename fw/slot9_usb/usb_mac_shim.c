@@ -1144,6 +1144,15 @@ static void poll_hid_reports(usb9_state_t *st, uint8_t mouse_only)
     mac_call_jcrsr_task();
 }
 
+void usb9_led_scsi_io(usb9_state_t *st, uint8_t is_write)
+{
+    volatile uint32_t *gpio_out = (volatile uint32_t *)(uintptr_t)(usb9_gpio_base() + 0x0000u);
+    uint32_t resets = *gpio_out & 0x70u; /* preserve usb_rst_n / uhub_rst_n / eth_rst_n */
+    *gpio_out = resets | (is_write ? 0x01u : 0x04u); /* Red on write, Blue on read, Green OFF */
+    if (st)
+        st->scsi_led_ticks = USB9_SCSI_LED_HOLD_TICKS;
+}
+
 void usb9_poll_mouse_now(usb9_state_t *st)
 {
     if (!st || !st->usb_ready)
@@ -1369,8 +1378,12 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
             xrc = usb9_romdisk_rw(lba, blocks, buf, is_write);
         } else {
             st->in_poll = 1u;
+            if (!drv->is_ufi)
+                usb9_led_scsi_io(st, is_write);
             xrc = drv->is_ufi ? usb9_fcache_rw(st, drv, lba, blocks, buf, is_write)
                               : usb_msc_rw_blocks(st, drv, lba, blocks, buf, is_write ? 0u : 1u);
+            if (!drv->is_ufi)
+                st->scsi_led_ticks = USB9_SCSI_LED_HOLD_TICKS;
             st->in_poll = 0u;
             if (xrc != 0 && drv->dbg_io_logs < 8u) {
                 drv->dbg_io_logs++;

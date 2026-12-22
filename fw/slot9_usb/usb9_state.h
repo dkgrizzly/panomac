@@ -315,19 +315,9 @@ static inline uint8_t usb9_vol_mounted(void)
 #endif
 }
 
-static inline void usb9_led_scsi_io(usb9_state_t *st, uint8_t is_write)
-{
-#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
-    volatile uint32_t *gpio_out = (volatile uint32_t *)(uintptr_t)(usb9_gpio_base() + 0x0000U);
-    uint32_t resets = *gpio_out & 0x70U; /* preserve usb_rst_n / uhub_rst_n / eth_rst_n */
-    *gpio_out = resets | (is_write ? 0x01U : 0x04U); /* Red on write, Blue on read */
-    if (st)
-        st->scsi_led_ticks = 3U;
-#else
-    (void)st;
-    (void)is_write;
-#endif
-}
+#define USB9_SCSI_LED_HOLD_TICKS 15U /* >= 0.25 s at 60.15 Hz VBL */
+
+void usb9_led_scsi_io(usb9_state_t *st, uint8_t is_write);
 
 /* Host Controller API */
 int  usb_isp1760_init(usb9_state_t *st);
