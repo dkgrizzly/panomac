@@ -14,10 +14,10 @@
 
 #define USB_MAX_DEVS      8u
 #define USB_MAX_HID_EPS   6u
-#define USB9_MAX_HID_CTXS 7u
-#define USB9_MAX_DRIVES   16u
+#define USB9_MAX_HID_CTXS 6u
+#define USB9_MAX_DRIVES   12u
 
-#define HID_MAX_REPORTS     12u
+#define HID_MAX_REPORTS     5u
 #define HID_MAX_BUTTONS     8u
 #define HID_MAX_KEY_ARRAY   16u
 #define HID_MAX_ACTIVE_KEYS 16u
@@ -223,6 +223,7 @@ typedef struct {
     int16_t  last_stat;
     int16_t  last_msg;
     uint32_t orig_dispatch;
+    uint32_t patched_dispatch;
     uint16_t stub[6];
     uint8_t  resp_buf[160];
 } usb9_scsi_ctx_t;

@@ -338,12 +338,15 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
 
         while ((isp_rd32(st, ISP_ATL_DONE) & 1u) == 0u) {
             delay_us((polls < 8u) ? 4u : 20u);
-            if ((++polls & 3u) == 0u) {
+            uint32_t elapsed = (uint32_t)(time_us() - t0);
+            if (elapsed > 250000u && (++polls & 0xFFu) == 0u) {
                 isp_ptd_read(st, ISP_ATL_PTD0_OFF, ptd_rb, 4u);
-                if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
+                if ((ptd_rb[0] & 1u) == 0u && (ptd_rb[3] & 0x80000000u) == 0u)
                     break;
+            } else {
+                polls++;
             }
-            if ((uint32_t)(time_us() - t0) > 3000000u) {
+            if (elapsed > 3000000u) {
                 timed_out = 1;
                 break;
             }
@@ -380,7 +383,11 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
         done = (uint16_t)(done + xferred);
         rem  = (uint16_t)(rem - xferred);
 
-        if ((dw3 & (1u << 31)) == 0u || (len > 0u && rem == 0u))
+        uint8_t short_in = (token == TOK_IN && xferred > 0u && mps > 0u && (xferred % mps) != 0u);
+        uint8_t nak_exhausted = (rl > 0u && !short_in &&
+                                 ((dw3 >> 19) & 0x0Fu) == 0u &&
+                                 (dw3 & 0x78000000u) == 0u && rem > 0u);
+        if (!nak_exhausted && ((dw3 & (1u << 31)) == 0u || (len > 0u && rem == 0u)))
             break;
         if ((uint32_t)(time_us() - t_start) > 8000000u) {
             if (dt_io) *dt_io = dt;

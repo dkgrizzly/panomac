@@ -205,8 +205,13 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
                 }
                 uint8_t *dst = (uint8_t *)(uintptr_t)addr;
                 if (op == 8u) {
-                    if (is_write && buf)
+                    if (is_write == 1u && buf)
                         buf[offset] = *dst;
+                    else if (buf && *dst != buf[offset])
+                        return -101;
+                } else if (is_write == 2u) {
+                    if (buf && *dst != buf[offset])
+                        return -101;
                 } else {
                     if (is_write) {
                         if (buf)
@@ -416,7 +421,7 @@ int usb_msc_scsi_cmd(usb9_state_t *st, usb_msc_drive_t *drv,
         rc = usb_bulk_xfer(st, dev, ep, dir_in, mps, dt, data, data_len);
         if (rc == -2) {
             clear_halt(st, dev, ep, dt);
-        } else if (rc < 0 || (!dir_in && rc < (int)data_len)) {
+        } else if (rc < 0 || ((!dir_in || cdb[0] == 0x28u) && rc < (int)data_len)) {
             bot_reset_recovery(st, dev);
             return -1;
         }
