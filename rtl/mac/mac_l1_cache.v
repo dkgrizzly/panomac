@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac 16 KB Direct-Mapped Write-Through L1 Cache (9x RAMB16)
+// PanoMac 16 KB Direct-Mapped Write-Through L1 Cache + 16-Byte Posted Write-Combining Buffer
 // 1024 lines x 16 bytes (4x 32-bit words matched to lpddr_ctrl BL=4 burst).
 
 `timescale 1ns / 1ps
@@ -29,7 +29,13 @@ module mac_l1_cache (
     output reg         mem_burst,
     output reg  [24:2] mem_addr,
     output reg  [31:0] mem_wdata,
+    output reg  [31:0] mem_wdata1,
+    output reg  [31:0] mem_wdata2,
+    output reg  [31:0] mem_wdata3,
     output reg  [3:0]  mem_wstrb,
+    output reg  [3:0]  mem_wstrb1,
+    output reg  [3:0]  mem_wstrb2,
+    output reg  [3:0]  mem_wstrb3,
     input  wire [31:0] mem_rdata,
     input  wire        mem_rvalid,
     input  wire        mem_ready
@@ -46,11 +52,36 @@ module mac_l1_cache (
         ST_WR_WAIT     = 4'd7,
         ST_BYPASS_REQ  = 4'd8,
         ST_BYPASS_WAIT = 4'd9,
-        ST_ACK         = 4'd10;
+        ST_ACK         = 4'd10,
+        ST_FLUSH_DRAIN = 4'd11,
+        ST_WB_WAIT     = 4'd12,
+        ST_MISS_DRAIN  = 4'd13,
+        ST_BYPASS_DRAIN= 4'd14;
+
+    localparam [1:0]
+        WR_IDLE = 2'd0,
+        WR_REQ  = 2'd1,
+        WR_HOLD = 2'd2,
+        WR_WAIT = 2'd3;
 
     reg [3:0]  state         = ST_FLUSH;
     reg [9:0]  flush_idx     = 10'd0;
     reg        flush_pending = 1'b0;
+
+    // 16-Byte Posted Write-Combining Buffer (WCB) & Background Drain FSM
+    reg [1:0]  wr_st        = WR_IDLE;
+    reg        wb_valid     = 1'b0;
+    reg [20:0] wb_line_addr = 21'd0;
+    reg [31:0] wb_data0     = 32'd0;
+    reg [31:0] wb_data1     = 32'd0;
+    reg [31:0] wb_data2     = 32'd0;
+    reg [31:0] wb_data3     = 32'd0;
+    reg [3:0]  wb_strb0     = 4'd0;
+    reg [3:0]  wb_strb1     = 4'd0;
+    reg [3:0]  wb_strb2     = 4'd0;
+    reg [3:0]  wb_strb3     = 4'd0;
+    reg [3:0]  wb_idle_cnt  = 4'd0;
+    wire       wb_full      = (&wb_strb0) && (&wb_strb1) && (&wb_strb2) && (&wb_strb3);
 
     // 8x RAMB16 data arrays (4096 x 8-bit each, single-port synchronous BRAM)
     (* ram_style = "block" *) reg [7:0]  data_b0 [0:4095];
@@ -74,9 +105,10 @@ module mac_l1_cache (
     reg [1:0]  lat_widx  = 2'd0;
     reg [3:0]  lat_wstrb = 4'd0;
     reg [31:0] lat_wdata = 32'd0;
+    reg        lat_bypass_wr = 1'b0;
     reg [1:0]  fill_cnt  = 2'd0;
 
-    assign flushing = (state == ST_FLUSH) || flush_pending;
+    assign flushing = (state == ST_FLUSH) || (state == ST_FLUSH_DRAIN) || flush_pending;
 
     // Single-port BRAM address & write-enable decoding
     wire [10:0] req_tag_w   = req_addr[24:14];
@@ -124,6 +156,104 @@ module mac_l1_cache (
         tag_q <= tag_ram[tag_addr];
     end
 
+    function [31:0] merge_word_bytes;
+        input [31:0] cur_d;
+        input [31:0] new_d;
+        input [3:0]  strb;
+        begin
+            merge_word_bytes = {
+                strb[3] ? new_d[31:24] : cur_d[31:24],
+                strb[2] ? new_d[23:16] : cur_d[23:16],
+                strb[1] ? new_d[15:8]  : cur_d[15:8],
+                strb[0] ? new_d[7:0]   : cur_d[7:0]
+            };
+        end
+    endfunction
+
+    task launch_wb_to_mem;
+        begin
+            mem_req     <= 1'b1;
+            mem_we      <= 1'b1;
+            mem_burst   <= 1'b1;
+            mem_addr    <= {wb_line_addr, 2'b00};
+            mem_wdata   <= wb_data0;
+            mem_wdata1  <= wb_data1;
+            mem_wdata2  <= wb_data2;
+            mem_wdata3  <= wb_data3;
+            mem_wstrb   <= wb_strb0;
+            mem_wstrb1  <= wb_strb1;
+            mem_wstrb2  <= wb_strb2;
+            mem_wstrb3  <= wb_strb3;
+            wb_idle_cnt <= 4'd0;
+            wr_st       <= WR_REQ;
+        end
+    endtask
+
+    task load_wb_fresh;
+        input [20:0] line;
+        input [1:0]  widx;
+        input [31:0] wdata;
+        input [3:0]  wstrb;
+        begin
+            wb_valid     <= 1'b1;
+            wb_line_addr <= line;
+            wb_idle_cnt  <= 4'd0;
+            wb_data0     <= (widx == 2'd0) ? wdata : 32'd0;
+            wb_data1     <= (widx == 2'd1) ? wdata : 32'd0;
+            wb_data2     <= (widx == 2'd2) ? wdata : 32'd0;
+            wb_data3     <= (widx == 2'd3) ? wdata : 32'd0;
+            wb_strb0     <= (widx == 2'd0) ? wstrb : 4'd0;
+            wb_strb1     <= (widx == 2'd1) ? wstrb : 4'd0;
+            wb_strb2     <= (widx == 2'd2) ? wstrb : 4'd0;
+            wb_strb3     <= (widx == 2'd3) ? wstrb : 4'd0;
+        end
+    endtask
+
+    task merge_wb_word;
+        input [1:0]  widx;
+        input [31:0] wdata;
+        input [3:0]  wstrb;
+        begin
+            wb_idle_cnt <= 4'd0;
+            case (widx)
+                2'd0: begin
+                    wb_data0 <= merge_word_bytes(wb_data0, wdata, wstrb);
+                    wb_strb0 <= wb_strb0 | wstrb;
+                end
+                2'd1: begin
+                    wb_data1 <= merge_word_bytes(wb_data1, wdata, wstrb);
+                    wb_strb1 <= wb_strb1 | wstrb;
+                end
+                2'd2: begin
+                    wb_data2 <= merge_word_bytes(wb_data2, wdata, wstrb);
+                    wb_strb2 <= wb_strb2 | wstrb;
+                end
+                default: begin
+                    wb_data3 <= merge_word_bytes(wb_data3, wdata, wstrb);
+                    wb_strb3 <= wb_strb3 | wstrb;
+                end
+            endcase
+        end
+    endtask
+
+    task start_bypass_op;
+        begin
+            mem_req    <= 1'b1;
+            mem_we     <= lat_bypass_wr;
+            mem_burst  <= 1'b0;
+            mem_addr   <= {lat_tag, lat_index, lat_widx};
+            mem_wdata  <= lat_wdata;
+            mem_wdata1 <= 32'd0;
+            mem_wdata2 <= 32'd0;
+            mem_wdata3 <= 32'd0;
+            mem_wstrb  <= lat_bypass_wr ? lat_wstrb : 4'd0;
+            mem_wstrb1 <= 4'd0;
+            mem_wstrb2 <= 4'd0;
+            mem_wstrb3 <= 4'd0;
+            state      <= lat_bypass_wr ? ST_WR_SEND : ST_BYPASS_REQ;
+        end
+    endtask
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state         <= ST_FLUSH;
@@ -136,7 +266,13 @@ module mac_l1_cache (
             mem_burst     <= 1'b0;
             mem_addr      <= 23'd0;
             mem_wdata     <= 32'd0;
+            mem_wdata1    <= 32'd0;
+            mem_wdata2    <= 32'd0;
+            mem_wdata3    <= 32'd0;
             mem_wstrb     <= 4'd0;
+            mem_wstrb1    <= 4'd0;
+            mem_wstrb2    <= 4'd0;
+            mem_wstrb3    <= 4'd0;
             lat_write     <= 1'b0;
             lat_half      <= 1'b0;
             lat_tag       <= 11'd0;
@@ -144,14 +280,56 @@ module mac_l1_cache (
             lat_widx      <= 2'd0;
             lat_wstrb     <= 4'd0;
             lat_wdata     <= 32'd0;
+            lat_bypass_wr <= 1'b0;
             fill_cnt      <= 2'd0;
+            wr_st         <= WR_IDLE;
+            wb_valid      <= 1'b0;
+            wb_line_addr  <= 21'd0;
+            wb_data0      <= 32'd0;
+            wb_data1      <= 32'd0;
+            wb_data2      <= 32'd0;
+            wb_data3      <= 32'd0;
+            wb_strb0      <= 4'd0;
+            wb_strb1      <= 4'd0;
+            wb_strb2      <= 4'd0;
+            wb_strb3      <= 4'd0;
+            wb_idle_cnt   <= 4'd0;
         end else begin
             req_ack <= 1'b0;
 
-            if (flush_req && (state != ST_FLUSH))
+            if (flush_req && (state != ST_FLUSH) && (state != ST_FLUSH_DRAIN))
                 flush_pending <= 1'b1;
 
+            if (wb_valid && (wb_idle_cnt != 4'd7))
+                wb_idle_cnt <= wb_idle_cnt + 4'd1;
+
+            // Independent Posted Write Backend FSM
+            case (wr_st)
+                WR_REQ: begin
+                    if (mem_ready) begin
+                        mem_req <= 1'b0;
+                        wr_st   <= WR_HOLD;
+                    end
+                end
+                WR_HOLD: wr_st <= WR_WAIT;
+                WR_WAIT: begin
+                    if (mem_ready)
+                        wr_st <= WR_IDLE;
+                end
+                default: ;
+            endcase
+
             case (state)
+                ST_FLUSH_DRAIN: begin
+                    if (wb_valid && (wr_st == WR_IDLE)) begin
+                        launch_wb_to_mem();
+                        wb_valid <= 1'b0;
+                    end else if (!wb_valid && (wr_st == WR_IDLE)) begin
+                        flush_idx <= 10'd0;
+                        state     <= ST_FLUSH;
+                    end
+                end
+
                 ST_FLUSH: begin
                     flush_pending <= 1'b0;
                     if (flush_idx == 10'd1023) begin
@@ -165,16 +343,21 @@ module mac_l1_cache (
                 ST_IDLE: begin
                     if (flush_pending || flush_req) begin
                         flush_pending <= 1'b0;
-                        flush_idx     <= 10'd0;
-                        state         <= ST_FLUSH;
+                        if (wb_valid || (wr_st != WR_IDLE)) begin
+                            state <= ST_FLUSH_DRAIN;
+                        end else begin
+                            flush_idx <= 10'd0;
+                            state     <= ST_FLUSH;
+                        end
                     end else if (req_valid) begin
-                        lat_write <= req_write;
-                        lat_half  <= req_half_w;
-                        lat_tag   <= req_tag_w;
-                        lat_index <= req_index_w;
-                        lat_widx  <= req_widx_w;
-                        lat_wstrb <= req_wstrb;
-                        lat_wdata <= {req_wdata, req_wdata};
+                        lat_write     <= req_write;
+                        lat_half      <= req_half_w;
+                        lat_tag       <= req_tag_w;
+                        lat_index     <= req_index_w;
+                        lat_widx      <= req_widx_w;
+                        lat_wstrb     <= req_wstrb;
+                        lat_wdata     <= {req_wdata, req_wdata};
+                        lat_bypass_wr <= req_write;
 
                         if (req_write && req_is_wp) begin
                             // ROM write protection: drop write silently and acknowledge
@@ -182,47 +365,101 @@ module mac_l1_cache (
                             state   <= ST_ACK;
                         end else if (cache_en) begin
                             state <= ST_LOOKUP;
-                        end else if (req_write) begin
-                            mem_req   <= 1'b1;
-                            mem_we    <= 1'b1;
-                            mem_burst <= 1'b0;
-                            mem_addr  <= req_addr[24:2];
-                            mem_wdata <= {req_wdata, req_wdata};
-                            mem_wstrb <= req_wstrb;
-                            state     <= ST_WR_SEND;
+                        end else if (wb_valid || (wr_st != WR_IDLE)) begin
+                            state <= ST_BYPASS_DRAIN;
                         end else begin
-                            mem_req   <= 1'b1;
-                            mem_we    <= 1'b0;
-                            mem_burst <= 1'b0;
-                            mem_addr  <= req_addr[24:2];
-                            mem_wstrb <= 4'd0;
-                            state     <= ST_BYPASS_REQ;
+                            mem_req    <= 1'b1;
+                            mem_we     <= req_write;
+                            mem_burst  <= 1'b0;
+                            mem_addr   <= req_addr[24:2];
+                            mem_wdata  <= {req_wdata, req_wdata};
+                            mem_wdata1 <= 32'd0;
+                            mem_wdata2 <= 32'd0;
+                            mem_wdata3 <= 32'd0;
+                            mem_wstrb  <= req_write ? req_wstrb : 4'd0;
+                            mem_wstrb1 <= 4'd0;
+                            mem_wstrb2 <= 4'd0;
+                            mem_wstrb3 <= 4'd0;
+                            state      <= req_write ? ST_WR_SEND : ST_BYPASS_REQ;
                         end
+                    end else if (wb_valid && (wr_st == WR_IDLE) && (wb_full || (wb_idle_cnt == 4'd7))) begin
+                        launch_wb_to_mem();
+                        wb_valid <= 1'b0;
                     end
                 end
 
                 ST_LOOKUP: begin
                     if (lat_write) begin
-                        // Write-through to LPDDR (data BRAM already updated on hit)
-                        mem_req   <= 1'b1;
-                        mem_we    <= 1'b1;
-                        mem_burst <= 1'b0;
-                        mem_addr  <= {lat_tag, lat_index, lat_widx};
-                        mem_wdata <= lat_wdata;
-                        mem_wstrb <= lat_wstrb;
-                        state     <= ST_WR_SEND;
+                        // Posted Write-Combining Buffer (BRAM already updated on hit)
+                        if (!wb_valid) begin
+                            load_wb_fresh({lat_tag, lat_index}, lat_widx, lat_wdata, lat_wstrb);
+                            req_ack <= 1'b1;
+                            state   <= ST_ACK;
+                        end else if (wb_line_addr == {lat_tag, lat_index}) begin
+                            merge_wb_word(lat_widx, lat_wdata, lat_wstrb);
+                            req_ack <= 1'b1;
+                            state   <= ST_ACK;
+                        end else if (wr_st == WR_IDLE) begin
+                            launch_wb_to_mem();
+                            load_wb_fresh({lat_tag, lat_index}, lat_widx, lat_wdata, lat_wstrb);
+                            req_ack <= 1'b1;
+                            state   <= ST_ACK;
+                        end else begin
+                            state <= ST_WB_WAIT;
+                        end
                     end else if (cache_hit) begin
                         req_rdata <= lat_half ? {b1_q, b0_q} : {b3_q, b2_q};
                         req_ack   <= 1'b1;
                         state     <= ST_ACK;
+                    end else if (wb_valid || (wr_st != WR_IDLE)) begin
+                        state <= ST_MISS_DRAIN;
                     end else begin
-                        fill_cnt  <= 2'd0;
-                        mem_req   <= 1'b1;
-                        mem_we    <= 1'b0;
-                        mem_burst <= 1'b1;
-                        mem_addr  <= {lat_tag, lat_index, 2'b00};
-                        mem_wstrb <= 4'd0;
-                        state     <= ST_MISS_REQ;
+                        fill_cnt   <= 2'd0;
+                        mem_req    <= 1'b1;
+                        mem_we     <= 1'b0;
+                        mem_burst  <= 1'b1;
+                        mem_addr   <= {lat_tag, lat_index, 2'b00};
+                        mem_wstrb  <= 4'd0;
+                        mem_wstrb1 <= 4'd0;
+                        mem_wstrb2 <= 4'd0;
+                        mem_wstrb3 <= 4'd0;
+                        state      <= ST_MISS_REQ;
+                    end
+                end
+
+                ST_WB_WAIT: begin
+                    if (wr_st == WR_IDLE) begin
+                        launch_wb_to_mem();
+                        load_wb_fresh({lat_tag, lat_index}, lat_widx, lat_wdata, lat_wstrb);
+                        req_ack <= 1'b1;
+                        state   <= ST_ACK;
+                    end
+                end
+
+                ST_MISS_DRAIN: begin
+                    if (wb_valid && (wr_st == WR_IDLE)) begin
+                        launch_wb_to_mem();
+                        wb_valid <= 1'b0;
+                    end else if (!wb_valid && (wr_st == WR_IDLE)) begin
+                        fill_cnt   <= 2'd0;
+                        mem_req    <= 1'b1;
+                        mem_we     <= 1'b0;
+                        mem_burst  <= 1'b1;
+                        mem_addr   <= {lat_tag, lat_index, 2'b00};
+                        mem_wstrb  <= 4'd0;
+                        mem_wstrb1 <= 4'd0;
+                        mem_wstrb2 <= 4'd0;
+                        mem_wstrb3 <= 4'd0;
+                        state      <= ST_MISS_REQ;
+                    end
+                end
+
+                ST_BYPASS_DRAIN: begin
+                    if (wb_valid && (wr_st == WR_IDLE)) begin
+                        launch_wb_to_mem();
+                        wb_valid <= 1'b0;
+                    end else if (!wb_valid && (wr_st == WR_IDLE)) begin
+                        start_bypass_op();
                     end
                 end
 
@@ -284,9 +521,17 @@ module mac_l1_cache (
                     // Clear req_ack so TG68K advances cleanly into next bus cycle in ST_IDLE
                     if (flush_pending || flush_req) begin
                         flush_pending <= 1'b0;
-                        flush_idx     <= 10'd0;
-                        state         <= ST_FLUSH;
+                        if (wb_valid || (wr_st != WR_IDLE)) begin
+                            state <= ST_FLUSH_DRAIN;
+                        end else begin
+                            flush_idx <= 10'd0;
+                            state     <= ST_FLUSH;
+                        end
                     end else begin
+                        if (wb_valid && (wr_st == WR_IDLE) && (wb_full || (wb_idle_cnt == 4'd7))) begin
+                            launch_wb_to_mem();
+                            wb_valid <= 1'b0;
+                        end
                         state <= ST_IDLE;
                     end
                 end

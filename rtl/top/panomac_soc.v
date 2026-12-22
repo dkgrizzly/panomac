@@ -27,7 +27,13 @@ module panomac_soc #(
     output wire        mem_burst,
     output wire [24:2] mem_addr,
     output wire [31:0] mem_wdata,
+    output wire [31:0] mem_wdata1,
+    output wire [31:0] mem_wdata2,
+    output wire [31:0] mem_wdata3,
     output wire [3:0]  mem_wstrb,
+    output wire [3:0]  mem_wstrb1,
+    output wire [3:0]  mem_wstrb2,
+    output wire [3:0]  mem_wstrb3,
     input  wire [31:0] mem_rdata,
     input  wire        mem_rvalid,
     input  wire        mem_ready,
@@ -958,7 +964,13 @@ module panomac_soc #(
     wire        cpu_mem_burst;
     wire [24:2] cpu_mem_addr;
     wire [31:0] cpu_mem_wdata;
+    wire [31:0] cpu_mem_wdata1;
+    wire [31:0] cpu_mem_wdata2;
+    wire [31:0] cpu_mem_wdata3;
     wire [3:0]  cpu_mem_wstrb;
+    wire [3:0]  cpu_mem_wstrb1;
+    wire [3:0]  cpu_mem_wstrb2;
+    wire [3:0]  cpu_mem_wstrb3;
     wire        cpu_mem_rvalid;
     wire        cpu_mem_ready;
 
@@ -981,7 +993,13 @@ module panomac_soc #(
         .mem_burst (cpu_mem_burst),
         .mem_addr  (cpu_mem_addr),
         .mem_wdata (cpu_mem_wdata),
+        .mem_wdata1(cpu_mem_wdata1),
+        .mem_wdata2(cpu_mem_wdata2),
+        .mem_wdata3(cpu_mem_wdata3),
         .mem_wstrb (cpu_mem_wstrb),
+        .mem_wstrb1(cpu_mem_wstrb1),
+        .mem_wstrb2(cpu_mem_wstrb2),
+        .mem_wstrb3(cpu_mem_wstrb3),
         .mem_rdata (mem_rdata),
         .mem_rvalid(cpu_mem_rvalid),
         .mem_ready (cpu_mem_ready)
@@ -1003,7 +1021,13 @@ module panomac_soc #(
     assign mem_burst      = arb_grant_vid ? vid_dma_burst : cpu_mem_burst;
     assign mem_addr       = arb_grant_vid ? vid_dma_addr  : cpu_mem_addr;
     assign mem_wdata      = cpu_mem_wdata;
+    assign mem_wdata1     = cpu_mem_wdata1;
+    assign mem_wdata2     = cpu_mem_wdata2;
+    assign mem_wdata3     = cpu_mem_wdata3;
     assign mem_wstrb      = cpu_mem_wstrb;
+    assign mem_wstrb1     = cpu_mem_wstrb1;
+    assign mem_wstrb2     = cpu_mem_wstrb2;
+    assign mem_wstrb3     = cpu_mem_wstrb3;
 
     assign vid_dma_ready  = (arb_state == ARB_IDLE) && mem_ready && vid_dma_req;
     assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req) ||

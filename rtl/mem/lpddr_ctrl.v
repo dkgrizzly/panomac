@@ -22,7 +22,13 @@ module lpddr_ctrl #(
     input  wire        mem_burst,
     input  wire [24:2] mem_addr,
     input  wire [31:0] mem_wdata,
+    input  wire [31:0] mem_wdata1,
+    input  wire [31:0] mem_wdata2,
+    input  wire [31:0] mem_wdata3,
     input  wire [3:0]  mem_wstrb,
+    input  wire [3:0]  mem_wstrb1,
+    input  wire [3:0]  mem_wstrb2,
+    input  wire [3:0]  mem_wstrb3,
     output reg  [31:0] mem_rdata,
     output reg         mem_rvalid,
     output wire        mem_ready,
@@ -91,7 +97,13 @@ module lpddr_ctrl #(
     reg        req_burst_r  = 1'b0;
     reg [24:2] req_addr_r   = 23'd0;
     reg [31:0] req_wdata_r  = 32'd0;
+    reg [31:0] req_wdata1_r = 32'd0;
+    reg [31:0] req_wdata2_r = 32'd0;
+    reg [31:0] req_wdata3_r = 32'd0;
     reg [3:0]  req_wstrb_r  = 4'b0000;
+    reg [3:0]  req_wstrb1_r = 4'b0000;
+    reg [3:0]  req_wstrb2_r = 4'b0000;
+    reg [3:0]  req_wstrb3_r = 4'b0000;
 
     reg [31:0] rbuf0 = 32'd0;
     reg [31:0] rbuf1 = 32'd0;
@@ -112,7 +124,13 @@ module lpddr_ctrl #(
             req_burst_r  <= 1'b0;
             req_addr_r   <= 23'd0;
             req_wdata_r  <= 32'd0;
+            req_wdata1_r <= 32'd0;
+            req_wdata2_r <= 32'd0;
+            req_wdata3_r <= 32'd0;
             req_wstrb_r  <= 4'b0000;
+            req_wstrb1_r <= 4'b0000;
+            req_wstrb2_r <= 4'b0000;
+            req_wstrb3_r <= 4'b0000;
             mem_rvalid   <= 1'b0;
             mem_rdata    <= 32'd0;
         end else begin
@@ -121,13 +139,19 @@ module lpddr_ctrl #(
 
             if (!busy_25) begin
                 if (init_done_25 && mem_req) begin
-                    req_we_r    <= mem_we;
-                    req_burst_r <= mem_burst;
-                    req_addr_r  <= mem_addr;
-                    req_wdata_r <= mem_wdata;
-                    req_wstrb_r <= mem_wstrb;
-                    busy_25     <= 1'b1;
-                    req_tog     <= ~req_tog;
+                    req_we_r     <= mem_we;
+                    req_burst_r  <= mem_burst;
+                    req_addr_r   <= mem_addr;
+                    req_wdata_r  <= mem_wdata;
+                    req_wdata1_r <= mem_wdata1;
+                    req_wdata2_r <= mem_wdata2;
+                    req_wdata3_r <= mem_wdata3;
+                    req_wstrb_r  <= mem_wstrb;
+                    req_wstrb1_r <= mem_burst ? mem_wstrb1 : 4'b0000;
+                    req_wstrb2_r <= mem_burst ? mem_wstrb2 : 4'b0000;
+                    req_wstrb3_r <= mem_burst ? mem_wstrb3 : 4'b0000;
+                    busy_25      <= 1'b1;
+                    req_tog      <= ~req_tog;
                 end
             end else if (rd_streaming) begin
                 mem_rvalid <= 1'b1;
@@ -418,7 +442,7 @@ module lpddr_ctrl #(
                 end
 
                 // -------------------------------------------------------------
-                // Write Burst (BL=4, Beat 0 enabled by ~req_wstrb_r, Beats 1..3 masked)
+                // Write Burst (BL=4, per-beat DQM via ~req_wstrb*_r)
                 // -------------------------------------------------------------
                 ST_WR_CMD: begin
                     cmd_ras_n <= 1'b1;
@@ -437,8 +461,8 @@ module lpddr_ctrl #(
                     wr_dq_oe  <= 1'b1;
                     wr_dq0    <= req_wdata_r;
                     wr_dm0    <= ~req_wstrb_r;
-                    wr_dq1    <= 32'd0;
-                    wr_dm1    <= 4'b1111;
+                    wr_dq1    <= req_wdata1_r;
+                    wr_dm1    <= ~req_wstrb1_r;
                     state     <= ST_WR_B23;
                 end
 
@@ -446,10 +470,10 @@ module lpddr_ctrl #(
                     wr_dqs_oe <= 1'b1;
                     wr_dqs_hi <= 1'b1;
                     wr_dq_oe  <= 1'b1;
-                    wr_dq0    <= 32'd0;
-                    wr_dm0    <= 4'b1111;
-                    wr_dq1    <= 32'd0;
-                    wr_dm1    <= 4'b1111;
+                    wr_dq0    <= req_wdata2_r;
+                    wr_dm0    <= ~req_wstrb2_r;
+                    wr_dq1    <= req_wdata3_r;
+                    wr_dm1    <= ~req_wstrb3_r;
                     state     <= ST_WR_POST;
                 end
 

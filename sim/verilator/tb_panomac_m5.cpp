@@ -484,8 +484,9 @@ int main(int argc, char **argv) {
     std::vector<uint32_t> lpddr(kLpddrWords, 0);
 
     bool mem_busy = false, mem_we = false, mem_burst = false;
-    uint32_t mem_waddr = 0, mem_wdata = 0;
-    uint8_t mem_wstrb = 0;
+    uint32_t mem_waddr = 0;
+    uint32_t mem_wdata[4] = {0, 0, 0, 0};
+    uint8_t mem_wstrb[4] = {0, 0, 0, 0};
     int wait_cycles = 0, burst_idx = 0;
 
     top.clk_25 = 0; top.pix_clk = 0; top.rst_n = 0;
@@ -529,8 +530,14 @@ int main(int argc, char **argv) {
                 mem_we = (top.mem_we != 0);
                 mem_burst = (top.mem_burst != 0);
                 mem_waddr = top.mem_addr;
-                mem_wdata = top.mem_wdata;
-                mem_wstrb = top.mem_wstrb;
+                mem_wdata[0] = top.mem_wdata;
+                mem_wdata[1] = top.mem_wdata1;
+                mem_wdata[2] = top.mem_wdata2;
+                mem_wdata[3] = top.mem_wdata3;
+                mem_wstrb[0] = top.mem_wstrb;
+                mem_wstrb[1] = top.mem_wstrb1;
+                mem_wstrb[2] = top.mem_wstrb2;
+                mem_wstrb[3] = top.mem_wstrb3;
                 wait_cycles = (top.lpddr_rd_tap == 4u) ? 0 : (mem_we ? 1 : 2);
                 burst_idx = 0;
                 next_ready = 0;
@@ -540,13 +547,17 @@ int main(int argc, char **argv) {
             if (wait_cycles > 0) {
                 wait_cycles--;
             } else if (mem_we) {
-                uint32_t cur = lpddr[mem_waddr % kLpddrWords];
-                uint32_t nxt = cur;
-                if (mem_wstrb & 0x1) nxt = (nxt & 0xFFFFFF00u) | (mem_wdata & 0x000000FFu);
-                if (mem_wstrb & 0x2) nxt = (nxt & 0xFFFF00FFu) | (mem_wdata & 0x0000FF00u);
-                if (mem_wstrb & 0x4) nxt = (nxt & 0xFF00FFFFu) | (mem_wdata & 0x00FF0000u);
-                if (mem_wstrb & 0x8) nxt = (nxt & 0x00FFFFFFu) | (mem_wdata & 0xFF000000u);
-                lpddr[mem_waddr % kLpddrWords] = nxt;
+                uint32_t beats = mem_burst ? 4u : 1u;
+                for (uint32_t b = 0; b < beats; b++) {
+                    uint32_t widx = mem_burst ? ((mem_waddr & ~3u) | b) : mem_waddr;
+                    uint32_t cur = lpddr[widx % kLpddrWords];
+                    uint32_t nxt = cur;
+                    if (mem_wstrb[b] & 0x1) nxt = (nxt & 0xFFFFFF00u) | (mem_wdata[b] & 0x000000FFu);
+                    if (mem_wstrb[b] & 0x2) nxt = (nxt & 0xFFFF00FFu) | (mem_wdata[b] & 0x0000FF00u);
+                    if (mem_wstrb[b] & 0x4) nxt = (nxt & 0xFF00FFFFu) | (mem_wdata[b] & 0x00FF0000u);
+                    if (mem_wstrb[b] & 0x8) nxt = (nxt & 0x00FFFFFFu) | (mem_wdata[b] & 0xFF000000u);
+                    lpddr[widx % kLpddrWords] = nxt;
+                }
                 mem_busy = false;
                 next_ready = 1;
             } else {

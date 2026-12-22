@@ -290,7 +290,13 @@ module panomac_g1_top #(
     wire        mem_burst;
     wire [24:2] mem_addr;
     wire [31:0] mem_wdata;
+    wire [31:0] mem_wdata1;
+    wire [31:0] mem_wdata2;
+    wire [31:0] mem_wdata3;
     wire [3:0]  mem_wstrb;
+    wire [3:0]  mem_wstrb1;
+    wire [3:0]  mem_wstrb2;
+    wire [3:0]  mem_wstrb3;
     wire [31:0] mem_rdata;
     wire        mem_rvalid;
     wire        mem_ready;
@@ -309,7 +315,13 @@ module panomac_g1_top #(
         .mem_burst    (mem_burst),
         .mem_addr     (mem_addr),
         .mem_wdata    (mem_wdata),
+        .mem_wdata1   (mem_wdata1),
+        .mem_wdata2   (mem_wdata2),
+        .mem_wdata3   (mem_wdata3),
         .mem_wstrb    (mem_wstrb),
+        .mem_wstrb1   (mem_wstrb1),
+        .mem_wstrb2   (mem_wstrb2),
+        .mem_wstrb3   (mem_wstrb3),
         .mem_rdata    (mem_rdata),
         .mem_rvalid   (mem_rvalid),
         .mem_ready    (mem_ready),
@@ -367,7 +379,13 @@ module panomac_g1_top #(
         .mem_burst      (mem_burst),
         .mem_addr       (mem_addr),
         .mem_wdata      (mem_wdata),
+        .mem_wdata1     (mem_wdata1),
+        .mem_wdata2     (mem_wdata2),
+        .mem_wdata3     (mem_wdata3),
         .mem_wstrb      (mem_wstrb),
+        .mem_wstrb1     (mem_wstrb1),
+        .mem_wstrb2     (mem_wstrb2),
+        .mem_wstrb3     (mem_wstrb3),
         .mem_rdata      (mem_rdata),
         .mem_rvalid     (mem_rvalid),
         .mem_ready      (mem_ready),

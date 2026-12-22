@@ -26,7 +26,13 @@ module tb_mac_l1_cache;
     wire        mem_burst;
     wire [24:2] mem_addr;
     wire [31:0] mem_wdata;
+    wire [31:0] mem_wdata1;
+    wire [31:0] mem_wdata2;
+    wire [31:0] mem_wdata3;
     wire [3:0]  mem_wstrb;
+    wire [3:0]  mem_wstrb1;
+    wire [3:0]  mem_wstrb2;
+    wire [3:0]  mem_wstrb3;
     reg  [31:0] mem_rdata = 32'd0;
     reg         mem_rvalid = 1'b0;
     reg         mem_ready = 1'b1;
@@ -50,7 +56,13 @@ module tb_mac_l1_cache;
         .mem_burst (mem_burst),
         .mem_addr  (mem_addr),
         .mem_wdata (mem_wdata),
+        .mem_wdata1(mem_wdata1),
+        .mem_wdata2(mem_wdata2),
+        .mem_wdata3(mem_wdata3),
         .mem_wstrb (mem_wstrb),
+        .mem_wstrb1(mem_wstrb1),
+        .mem_wstrb2(mem_wstrb2),
+        .mem_wstrb3(mem_wstrb3),
         .mem_rdata (mem_rdata),
         .mem_rvalid(mem_rvalid),
         .mem_ready (mem_ready)
@@ -66,24 +78,48 @@ module tb_mac_l1_cache;
     reg        m_we = 1'b0;
     reg        m_burst = 1'b0;
     reg [24:2] m_addr = 23'd0;
-    reg [31:0] m_wdata = 32'd0;
-    reg [3:0]  m_wstrb = 4'd0;
+    reg [31:0] m_wdata0 = 32'd0;
+    reg [31:0] m_wdata1 = 32'd0;
+    reg [31:0] m_wdata2 = 32'd0;
+    reg [31:0] m_wdata3 = 32'd0;
+    reg [3:0]  m_wstrb0 = 4'd0;
+    reg [3:0]  m_wstrb1 = 4'd0;
+    reg [3:0]  m_wstrb2 = 4'd0;
+    reg [3:0]  m_wstrb3 = 4'd0;
     reg [3:0]  m_cnt = 4'd0;
     reg [1:0]  m_bidx = 2'd0;
+
+    task apply_word_wr;
+        input [13:0] waddr;
+        input [31:0] wdat;
+        input [3:0]  wstr;
+        begin
+            if (wstr[0]) backing[waddr][7:0]   <= wdat[7:0];
+            if (wstr[1]) backing[waddr][15:8]  <= wdat[15:8];
+            if (wstr[2]) backing[waddr][23:16] <= wdat[23:16];
+            if (wstr[3]) backing[waddr][31:24] <= wdat[31:24];
+        end
+    endtask
 
     always @(posedge clk) begin
         mem_rvalid <= 1'b0;
         if (!m_busy) begin
             mem_ready <= 1'b1;
             if (mem_req && mem_ready) begin
-                m_busy  <= 1'b1;
-                m_we    <= mem_we;
-                m_burst <= mem_burst;
-                m_addr  <= mem_addr;
-                m_wdata <= mem_wdata;
-                m_wstrb <= mem_wstrb;
-                m_cnt   <= 4'd3;
-                m_bidx  <= 2'd0;
+                m_busy   <= 1'b1;
+                m_we     <= mem_we;
+                m_burst  <= mem_burst;
+                m_addr   <= mem_addr;
+                m_wdata0 <= mem_wdata;
+                m_wdata1 <= mem_wdata1;
+                m_wdata2 <= mem_wdata2;
+                m_wdata3 <= mem_wdata3;
+                m_wstrb0 <= mem_wstrb;
+                m_wstrb1 <= mem_wstrb1;
+                m_wstrb2 <= mem_wstrb2;
+                m_wstrb3 <= mem_wstrb3;
+                m_cnt    <= 4'd3;
+                m_bidx   <= 2'd0;
                 mem_ready <= 1'b0;
                 if (mem_we) mem_writes <= mem_writes + 1;
                 else        mem_reads  <= mem_reads + 1;
@@ -91,10 +127,14 @@ module tb_mac_l1_cache;
         end else if (m_cnt != 4'd0) begin
             m_cnt <= m_cnt - 4'd1;
         end else if (m_we) begin
-            if (m_wstrb[0]) backing[m_addr[15:2]][7:0]   <= m_wdata[7:0];
-            if (m_wstrb[1]) backing[m_addr[15:2]][15:8]  <= m_wdata[15:8];
-            if (m_wstrb[2]) backing[m_addr[15:2]][23:16] <= m_wdata[23:16];
-            if (m_wstrb[3]) backing[m_addr[15:2]][31:24] <= m_wdata[31:24];
+            if (m_burst) begin
+                apply_word_wr({m_addr[15:4], 2'd0}, m_wdata0, m_wstrb0);
+                apply_word_wr({m_addr[15:4], 2'd1}, m_wdata1, m_wstrb1);
+                apply_word_wr({m_addr[15:4], 2'd2}, m_wdata2, m_wstrb2);
+                apply_word_wr({m_addr[15:4], 2'd3}, m_wdata3, m_wstrb3);
+            end else begin
+                apply_word_wr(m_addr[15:2], m_wdata0, m_wstrb0);
+            end
             m_busy    <= 1'b0;
             mem_ready <= 1'b1;
         end else begin
@@ -182,23 +222,22 @@ module tb_mac_l1_cache;
         do_read(25'h0001002, rval);
         if (rval !== 16'h0400) begin $display("FAIL refill: %h", rval); $finish; end
 
-        // 4. Write hit (byte write-through) + bypass verification
+        // 4. Write hit (posted WCB) + bypass read drains WCB before reading LPDDR
         mw_before = mem_writes;
         do_write(25'h0001000, 4'b1000, 16'h5A00, 1'b0);
-        if (mem_writes !== mw_before + 1) begin $display("FAIL write-through count"); $finish; end
         do_read(25'h0001000, rval);
         if (rval !== 16'h5A00) begin $display("FAIL cached byte write: %h", rval); $finish; end
 
-        // Bypass read should see write-through value directly from LPDDR
+        // Bypass read must drain WCB and see written byte directly from LPDDR
         @(negedge clk); cache_en = 1'b0;
         mr_before = mem_reads;
         do_read(25'h0001000, rval);
-        if (rval !== 16'h5A00 || mem_reads !== mr_before + 1) begin
-            $display("FAIL bypass read: %h", rval); $finish;
+        if (rval !== 16'h5A00 || mem_reads !== mr_before + 1 || mem_writes !== mw_before + 1) begin
+            $display("FAIL bypass read: %h mr=%0d mw=%0d", rval, mem_reads - mr_before, mem_writes - mw_before); $finish;
         end
         @(negedge clk); cache_en = 1'b1;
 
-        // 5. Write miss (no-write-allocate)
+        // 5. Write miss (no-write-allocate) -> immediate read miss returns new data (RAW ordering)
         do_write(25'h0002002, 4'b0011, 16'hBEEF, 1'b0);
         do_read(25'h0002002, rval);
         if (rval !== 16'hBEEF) begin $display("FAIL write miss readback: %h", rval); $finish; end
@@ -210,18 +249,53 @@ module tb_mac_l1_cache;
         do_read(25'h0001002, rval);
         if (rval !== 16'h0400) begin $display("FAIL wp modified cache: %h", rval); $finish; end
 
-        // 7. Cache flush invalidates lines and forces reload
+        // 7. Cache flush drains WCB, invalidates lines, and forces reload
+        do_write(25'h0001004, 4'b1100, 16'hCAFE, 1'b0);
         @(negedge clk); flush_req = 1'b1;
         @(posedge clk);
         @(negedge clk); flush_req = 1'b0;
         while (flushing) @(posedge clk);
+        if (backing[14'h0401][31:16] !== 16'hCAFE) begin
+            $display("FAIL flush drain: %h", backing[14'h0401]); $finish;
+        end
         mr_before = mem_reads;
         do_read(25'h0001002, rval);
         if (mem_reads !== mr_before + 1 || rval !== 16'h0400) begin
             $display("FAIL flush reload"); $finish;
         end
 
-        $display("PASS: tb_mac_l1_cache");
+        // 8. 8x16-bit write combining into single BL=4 LPDDR burst + overlapped read hit
+        mw_before = mem_writes;
+        mr_before = mem_reads;
+        for (i = 0; i < 8; i = i + 1) begin
+            do_write(25'h0003000 + (i << 1), ((i & 1) != 0) ? 4'b0011 : 4'b1100, 16'hC000 | i[15:0], 1'b0);
+        end
+        // Immediately write Line B to roll over Line A into LPDDR, while doing L1 cache read hits on 0x1002
+        do_write(25'h0003100, 4'b1100, 16'h1234, 1'b0);
+        do_read(25'h0001002, rval);
+        if (rval !== 16'h0400 || mem_reads !== mr_before) begin
+            $display("FAIL overlapped read hit during WCB rollover: %h", rval); $finish;
+        end
+        repeat (25) @(posedge clk); // Allow idle auto-flush of Line B as well
+        if (mem_writes !== mw_before + 2) begin
+            $display("FAIL coalesced write count=%0d (expected 2)", mem_writes - mw_before); $finish;
+        end
+        if (backing[14'h0C00] !== 32'hC000_C001 || backing[14'h0C03] !== 32'hC006_C007 ||
+            backing[14'h0C40][31:16] !== 16'h1234) begin
+            $display("FAIL coalesced data: w0=%h w3=%h b=%h",
+                     backing[14'h0C00], backing[14'h0C03], backing[14'h0C40]);
+            $finish;
+        end
+
+        // 9. Partial byte-enable masking preserves untouched bytes in same word/line
+        do_write(25'h0003200, 4'b1000, 16'h7700, 1'b0);
+        do_write(25'h000320E, 4'b0001, 16'h0088, 1'b0);
+        repeat (25) @(posedge clk); // Wait for idle auto-flush
+        if (backing[14'h0C80] !== 32'h7700_0C80 || backing[14'h0C83] !== 32'hA000_0C88) begin
+            $display("FAIL partial wstrb: w0=%h w3=%h", backing[14'h0C80], backing[14'h0C83]); $finish;
+        end
+
+        $display("PASS: tb_mac_l1_cache (BL=4 burst writes, 8x16b WCB coalescing, RAW, bypass, idle auto-flush)");
         $finish;
     end
 endmodule
