@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Shared State & Register Definitions for Slot $C .PanoQD Driver */
+
+#ifndef QD_STATE_H
+#define QD_STATE_H
+
+#include <stdint.h>
+
+#define PMQD_MAGIC         0x504D5144u /* 'PMQD' */
+#define PANOMAC_CS_QD_GET  0x5010u
+#define PANOMAC_CS_QD_SET  0x5011u
+
+/* Blitter MMIO Offsets (relative to slot base) */
+#define BLT_ID             0x00u
+#define BLT_STATUS         0x04u
+#define BLT_CMD            0x08u
+#define BLT_DST_ADDR       0x0Cu
+#define BLT_SRC_ADDR       0x10u
+#define BLT_STRIDE         0x14u
+#define BLT_SIZE           0x18u
+#define BLT_SRC_INFO       0x1Cu
+#define BLT_FIRST_MASK     0x20u
+#define BLT_LAST_MASK      0x24u
+#define BLT_FG_COLOR       0x28u
+#define BLT_BG_COLOR       0x2Cu
+#define BLT_PAT_LO         0x30u
+#define BLT_PAT_HI         0x34u
+
+#define BLT_OP_FILL        0u
+#define BLT_OP_BLIT        1u
+#define BLT_OP_EXPAND      2u
+
+#define BLT_ROP_COPY       0u
+#define BLT_ROP_OR         1u
+#define BLT_ROP_XOR        2u
+#define BLT_ROP_BIC        3u
+
+#define QD_TRAP_ERASE_RECT  0u
+#define QD_TRAP_PAINT_RECT  1u
+#define QD_TRAP_INVERT_RECT 2u
+#define QD_TRAP_FILL_RECT   3u
+#define QD_TRAP_SCROLL_RECT 4u
+#define QD_TRAP_COPY_BITS   5u
+#define QD_TRAP_COUNT       6u
+
+typedef struct {
+    uint32_t magic;                  /* +0:   0x504D5144 'PMQD' */
+    uint32_t mmio_base;              /* +4:   Dynamic slot MMIO base */
+    uint8_t  enabled;                /* +8:   0=disabled, 1=enabled */
+    uint8_t  in_blit;                /* +9:   Re-entrancy guard (cursor shield) */
+    uint8_t  slot;                   /* +10:  Dynamic NuBus slot ($9..$E) */
+    uint8_t  traps_installed;        /* +11 */
+    uint8_t  vbl_installed;          /* +12 */
+    uint8_t  reserved[3];            /* +13..15 */
+    uint32_t orig_trap[QD_TRAP_COUNT]; /* +16..39 */
+    uint16_t stub_code[QD_TRAP_COUNT][6]; /* +40..111 */
+    uint8_t  vbl_task[18];           /* +112..129: Mac OS VBLTask (14B) + st (4B) */
+    uint16_t pad130;                 /* +130..131 */
+    uint32_t ops_fill;               /* +132 */
+    uint32_t ops_blit;               /* +136 */
+    uint32_t ops_expand;             /* +140 */
+    uint32_t ops_fallback;           /* +144 */
+} qd_state_t;
+
+#endif

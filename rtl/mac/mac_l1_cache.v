@@ -8,10 +8,15 @@ module mac_l1_cache (
     input  wire        clk,
     input  wire        rst_n,
 
-    // Control
+    // Control & Blitter Coherence Hooks
     input  wire        cache_en,
     input  wire        flush_req,
     output wire        flushing,
+    input  wire        wcb_drain_req,
+    output wire        wcb_busy,
+    input  wire        snoop_inv_valid,
+    input  wire [9:0]  snoop_inv_index,
+    output wire        snoop_inv_busy,
 
     // CPU Side (big-endian 16-bit halfword transactions mapped to 25-bit LPDDR addr)
     input  wire        req_valid,
@@ -67,6 +72,8 @@ module mac_l1_cache (
     reg [3:0]  state         = ST_FLUSH;
     reg [9:0]  flush_idx     = 10'd0;
     reg        flush_pending = 1'b0;
+    reg        inv_pend      = 1'b0;
+    reg [9:0]  inv_idx       = 10'd0;
 
     // 16-Byte Posted Write-Combining Buffer (WCB) & Background Drain FSM
     reg [1:0]  wr_st        = WR_IDLE;
@@ -108,7 +115,9 @@ module mac_l1_cache (
     reg        lat_bypass_wr = 1'b0;
     reg [1:0]  fill_cnt  = 2'd0;
 
-    assign flushing = (state == ST_FLUSH) || (state == ST_FLUSH_DRAIN) || flush_pending;
+    assign flushing       = (state == ST_FLUSH) || (state == ST_FLUSH_DRAIN) || flush_pending;
+    assign wcb_busy       = wb_valid || (wr_st != WR_IDLE);
+    assign snoop_inv_busy = inv_pend;
 
     // Single-port BRAM address & write-enable decoding
     wire [10:0] req_tag_w   = req_addr[24:14];
@@ -133,13 +142,17 @@ module mac_l1_cache (
 
     wire [31:0] data_din = data_wr_fill ? mem_rdata : lat_wdata;
 
+    wire        do_snoop_inv = (state == ST_IDLE) && !flush_pending && !flush_req && inv_pend;
+
     wire [9:0]  tag_addr = (state == ST_FLUSH) ? flush_idx :
+                           do_snoop_inv        ? inv_idx   :
                            (state == ST_IDLE)  ? req_index_w :
                                                  lat_index;
 
     wire        tag_we  = (state == ST_FLUSH) ||
+                          do_snoop_inv ||
                           ((state == ST_MISS_FILL) && mem_rvalid && (fill_cnt == 2'd3));
-    wire [11:0] tag_din = (state == ST_FLUSH) ? 12'd0 : {1'b1, lat_tag};
+    wire [11:0] tag_din = ((state == ST_FLUSH) || do_snoop_inv) ? 12'd0 : {1'b1, lat_tag};
 
     // Single-port synchronous BRAM inference (XST / Verilator / Icarus clean)
     always @(posedge clk) begin
@@ -259,6 +272,8 @@ module mac_l1_cache (
             state         <= ST_FLUSH;
             flush_idx     <= 10'd0;
             flush_pending <= 1'b0;
+            inv_pend      <= 1'b0;
+            inv_idx       <= 10'd0;
             req_ack       <= 1'b0;
             req_rdata     <= 16'd0;
             mem_req       <= 1'b0;
@@ -300,6 +315,11 @@ module mac_l1_cache (
             if (flush_req && (state != ST_FLUSH) && (state != ST_FLUSH_DRAIN))
                 flush_pending <= 1'b1;
 
+            if (snoop_inv_valid && (state != ST_FLUSH)) begin
+                inv_pend <= 1'b1;
+                inv_idx  <= snoop_inv_index;
+            end
+
             if (wb_valid && (wb_idle_cnt != 4'd7))
                 wb_idle_cnt <= wb_idle_cnt + 4'd1;
 
@@ -332,6 +352,7 @@ module mac_l1_cache (
 
                 ST_FLUSH: begin
                     flush_pending <= 1'b0;
+                    inv_pend      <= 1'b0;
                     if (flush_idx == 10'd1023) begin
                         flush_idx <= 10'd0;
                         state     <= ST_IDLE;
@@ -349,6 +370,11 @@ module mac_l1_cache (
                             flush_idx <= 10'd0;
                             state     <= ST_FLUSH;
                         end
+                    end else if (inv_pend) begin
+                        inv_pend <= 1'b0;
+                    end else if (wcb_drain_req && wb_valid && (wr_st == WR_IDLE)) begin
+                        launch_wb_to_mem();
+                        wb_valid <= 1'b0;
                     end else if (req_valid) begin
                         lat_write     <= req_write;
                         lat_half      <= req_half_w;

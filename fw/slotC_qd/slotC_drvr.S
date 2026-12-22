@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* PanoMac Slot $C Macintosh Device Manager Header & QuickDraw Trap Trampolines */
+
+    .section .text.drvr_hdr, "ax", @progbits
+    .global _drvr_start
+_drvr_start:
+    .short  0x4F00                  /* drvrFlags: dRead|dWrit|dCtl|dStat|dNeedLock */
+    .short  0x0000                  /* drvrDelay */
+    .short  0x0000                  /* drvrEMask */
+    .short  0x0000                  /* drvrMenu */
+    .short  drvr_open   - _drvr_start
+    .short  drvr_prime  - _drvr_start
+    .short  drvr_ctl    - _drvr_start
+    .short  drvr_status - _drvr_start
+    .short  drvr_close  - _drvr_start
+    .byte   7
+    .ascii  ".PanoQD"
+    .balign 2
+
+drvr_open:
+    movem.l %d1-%d7/%a0-%a6, -(%sp)
+    lea     qd_trap_copy_bits(%pc), %a2
+    move.l  %a2, -(%sp)
+    lea     qd_trap_scroll_rect(%pc), %a2
+    move.l  %a2, -(%sp)
+    lea     qd_trap_fill_rect(%pc), %a2
+    move.l  %a2, -(%sp)
+    lea     qd_trap_invert_rect(%pc), %a2
+    move.l  %a2, -(%sp)
+    lea     qd_trap_paint_rect(%pc), %a2
+    move.l  %a2, -(%sp)
+    lea     qd_trap_erase_rect(%pc), %a2
+    move.l  %a2, -(%sp)
+    lea     vbl_trampoline(%pc), %a2
+    move.l  %a2, -(%sp)             /* vbl_fn */
+    move.l  %a1, -(%sp)             /* dce_ptr */
+    move.l  %a0, -(%sp)             /* pb_ptr */
+    bsr.w   qd_driver_open
+    lea     36(%sp), %sp
+    ext.l   %d0
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    rts
+
+vbl_trampoline:
+    movem.l %d0-%d7/%a0-%a6, -(%sp)
+    move.w  #60, 10(%a0)            /* vblCount = 60 (1 Hz PTCH check) */
+    move.l  14(%a0), -(%sp)         /* qd_state_t *st */
+    bsr.w   qd_vbl_poll
+    addq.l  #4, %sp
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    rts
+
+/* Trap entry via per-trap System Heap stub:
+ *   0(%sp) = st (4 B)
+ *   4(%sp) = ret_pc (4 B)
+ *   8(%sp) = Pascal arguments (arg_bytes B)
+ */
+.macro QD_TRAMP name, idx, arg_bytes, c_fn
+\name:
+    move.l  %a0, -(%sp)
+    movea.l 4(%sp), %a0             /* st */
+    tst.b   8(%a0)                  /* st->enabled */
+    beq.s   1f
+    tst.b   9(%a0)                  /* st->in_blit */
+    bne.s   1f
+    tst.b   0x08CD                  /* CrsrBusy */
+    bne.s   1f
+    movea.l (%sp)+, %a0
+    movem.l %d0-%d7/%a0-%a6, -(%sp) /* 60 B saved regs */
+    pea     68(%sp)                 /* args_ptr */
+    move.l  64(%sp), -(%sp)         /* st */
+    bsr.w   \c_fn
+    addq.l  #8, %sp
+    tst.l   %d0
+    beq.s   2f
+    /* Handled in hardware: copy ret_pc over top of Pascal arg block and return cleanly */
+    move.l  64(%sp), (64 + \arg_bytes)(%sp)
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    lea     (4 + \arg_bytes)(%sp), %sp
+    rts
+2:
+    /* Fallback: overwrite st slot at 60(sp) with st->orig_trap[idx], restore regs, jump via rts */
+    movea.l 60(%sp), %a0
+    move.l  (16 + \idx * 4)(%a0), 60(%sp)
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    rts
+1:
+    move.l  (16 + \idx * 4)(%a0), 4(%sp)
+    movea.l (%sp)+, %a0
+    rts
+.endm
+
+    QD_TRAMP qd_trap_erase_rect,  0,  4, qd_handle_erase_rect
+    QD_TRAMP qd_trap_paint_rect,  1,  4, qd_handle_paint_rect
+    QD_TRAMP qd_trap_invert_rect, 2,  4, qd_handle_invert_rect
+    QD_TRAMP qd_trap_fill_rect,   3,  8, qd_handle_fill_rect
+    QD_TRAMP qd_trap_scroll_rect, 4, 12, qd_handle_scroll_rect
+    QD_TRAMP qd_trap_copy_bits,   5, 22, qd_handle_copy_bits
+
+drvr_prime:
+    moveq   #-17, %d0
+    btst    #1, 6(%a0)
+    bne.s   1f
+    movea.l 0x08FC, %a0
+    jmp     (%a0)
+1:
+    rts
+
+drvr_ctl:
+    movem.l %d1-%d7/%a0-%a6, -(%sp)
+    move.l  %a1, -(%sp)
+    move.l  %a0, -(%sp)
+    bsr.w   qd_driver_ctl
+    addq.l  #8, %sp
+    ext.l   %d0
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    btst    #1, 6(%a0)
+    bne.s   1f
+    movea.l 0x08FC, %a0
+    jmp     (%a0)
+1:
+    rts
+
+drvr_status:
+    movem.l %d1-%d7/%a0-%a6, -(%sp)
+    move.l  %a1, -(%sp)
+    move.l  %a0, -(%sp)
+    bsr.w   qd_driver_status
+    addq.l  #8, %sp
+    ext.l   %d0
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    btst    #1, 6(%a0)
+    bne.s   1f
+    movea.l 0x08FC, %a0
+    jmp     (%a0)
+1:
+    rts
+
+drvr_close:
+    movem.l %d1-%d7/%a0-%a6, -(%sp)
+    move.l  %a1, -(%sp)
+    move.l  %a0, -(%sp)
+    bsr.w   qd_driver_close
+    addq.l  #8, %sp
+    ext.l   %d0
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    rts

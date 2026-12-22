@@ -16,11 +16,15 @@
 #define ITEM_RD_ERASE    9
 #define ITEM_RD_RELOAD   10
 #define ITEM_HINT        11
+#define ITEM_QD_ACCEL    12
 
 #define PMCF_MAGIC           0x504D4346u
+#define PMQD_MAGIC           0x504D5144u
 #define PANOMAC_CS_GET_CFG   0x5001u
 #define PANOMAC_CS_SET_SENSE 0x5002u
 #define PANOMAC_CS_SAVE_PRAM 0x5003u
+#define PANOMAC_CS_QD_GET    0x5010u
+#define PANOMAC_CS_QD_SET    0x5011u
 #define SD_RESTART           2u
 
 typedef struct __attribute__((packed)) {
@@ -37,10 +41,13 @@ typedef struct __attribute__((packed)) {
 
 typedef struct {
     int16_t       ref_num;
+    int16_t       qd_ref_num;
     int16_t       num_items;
     void         *dlog;
     void        **list_h;
     uint8_t       detected;
+    uint8_t       qd_detected;
+    uint8_t       qd_enabled;
     uint8_t       active_sense;
     uint8_t       saved_sense;
     uint8_t       pram_dirty;

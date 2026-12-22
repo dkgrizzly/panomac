@@ -149,6 +149,7 @@ module panomac_soc #(
     reg        reg_cache_en     = 1'b1;
     reg        reg_slot9_en     = 1'b0;
     reg        reg_slotA_en     = 1'b0;
+    reg        reg_slotC_en     = 1'b0;
     reg        reg_mmu_active   = 1'b0;
     reg [3:0]  reg_fp24_hi      = 4'd0;
     reg        reg_fp24_lo15    = 1'b0;
@@ -318,6 +319,7 @@ module panomac_soc #(
     wire        sel_ariel;
     wire        sel_slot9_usb;
     wire        sel_slotA_eth;
+    wire        sel_slotC_qd;
     wire        sel_io_stubs;
     wire        sel_mac_io;
     wire        sel_berr;
@@ -336,6 +338,7 @@ module panomac_soc #(
         .vram_32k     (vram_32k),
         .slot9_en     (reg_slot9_en),
         .slotA_en     (reg_slotA_en),
+        .slotC_en     (reg_slotC_en),
         .rd_page      (reg_rd_page),
         .slot9_cache_page(slot9_cache_page),
         .sel_boot_rom (sel_boot_rom),
@@ -350,6 +353,7 @@ module panomac_soc #(
         .sel_ariel    (sel_ariel),
         .sel_slot9_usb(sel_slot9_usb),
         .sel_slotA_eth(sel_slotA_eth),
+        .sel_slotC_qd (sel_slotC_qd),
         .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
         .sel_berr     (sel_berr),
@@ -453,7 +457,8 @@ module panomac_soc #(
         13'd0,
         cache_flushing,
         lpddr_init_done,
-        4'd0,
+        3'd0,
+        reg_slotC_en,
         reg_slotA_en,
         reg_rd_tap,
         reg_mmu_active,
@@ -641,6 +646,7 @@ module panomac_soc #(
             reg_cache_en       <= 1'b1;
             reg_slot9_en       <= 1'b0;
             reg_slotA_en       <= 1'b0;
+            reg_slotC_en       <= 1'b0;
             reg_mmu_active     <= 1'b0;
             reg_fp24_hi        <= 4'd0;
             reg_fp24_lo15      <= 1'b0;
@@ -735,6 +741,7 @@ module panomac_soc #(
                             if (cpu_wstrb[1]) begin
                                 reg_rd_tap   <= cpu_wdata[10:8];
                                 reg_slotA_en <= cpu_wdata[11];
+                                reg_slotC_en <= cpu_wdata[12];
                             end
                             if (cpu_wstrb[3])
                                 reg_pmmu_stub_en <= cpu_wdata[15];
@@ -959,6 +966,11 @@ module panomac_soc #(
     // -------------------------------------------------------------------------
     wire        cache_ack;
     wire [15:0] cache_rdata;
+    wire        wcb_drain_req;
+    wire        wcb_busy;
+    wire        blt_inv_valid;
+    wire [9:0]  blt_inv_index;
+    wire        snoop_inv_busy;
     wire        cpu_mem_req;
     wire        cpu_mem_we;
     wire        cpu_mem_burst;
@@ -974,35 +986,55 @@ module panomac_soc #(
     wire        cpu_mem_rvalid;
     wire        cpu_mem_ready;
 
+    wire        blt_dma_req;
+    wire        blt_dma_we;
+    wire        blt_dma_burst;
+    wire [24:2] blt_dma_addr;
+    wire [31:0] blt_dma_wdata0;
+    wire [31:0] blt_dma_wdata1;
+    wire [31:0] blt_dma_wdata2;
+    wire [31:0] blt_dma_wdata3;
+    wire [3:0]  blt_dma_wstrb0;
+    wire [3:0]  blt_dma_wstrb1;
+    wire [3:0]  blt_dma_wstrb2;
+    wire [3:0]  blt_dma_wstrb3;
+    wire        blt_dma_rvalid;
+    wire        blt_dma_ready;
+
     mac_l1_cache u_l1_cache (
-        .clk       (clk_25),
-        .rst_n     (soc_rst_n),
-        .cache_en  (reg_cache_en),
-        .flush_req (cache_flush_req),
-        .flushing  (cache_flushing),
-        .req_valid (bus_active && sel_lpddr),
-        .req_write (is_write),
-        .req_addr  (lpddr_addr),
-        .req_wstrb (cpu_wstrb),
-        .req_wdata (cpu_wdata),
-        .req_is_wp (is_wp),
-        .req_ack   (cache_ack),
-        .req_rdata (cache_rdata),
-        .mem_req   (cpu_mem_req),
-        .mem_we    (cpu_mem_we),
-        .mem_burst (cpu_mem_burst),
-        .mem_addr  (cpu_mem_addr),
-        .mem_wdata (cpu_mem_wdata),
-        .mem_wdata1(cpu_mem_wdata1),
-        .mem_wdata2(cpu_mem_wdata2),
-        .mem_wdata3(cpu_mem_wdata3),
-        .mem_wstrb (cpu_mem_wstrb),
-        .mem_wstrb1(cpu_mem_wstrb1),
-        .mem_wstrb2(cpu_mem_wstrb2),
-        .mem_wstrb3(cpu_mem_wstrb3),
-        .mem_rdata (mem_rdata),
-        .mem_rvalid(cpu_mem_rvalid),
-        .mem_ready (cpu_mem_ready)
+        .clk            (clk_25),
+        .rst_n          (soc_rst_n),
+        .cache_en       (reg_cache_en),
+        .flush_req      (cache_flush_req),
+        .flushing       (cache_flushing),
+        .wcb_drain_req  (wcb_drain_req),
+        .wcb_busy       (wcb_busy),
+        .snoop_inv_valid(blt_inv_valid),
+        .snoop_inv_index(blt_inv_index),
+        .snoop_inv_busy (snoop_inv_busy),
+        .req_valid      (bus_active && sel_lpddr),
+        .req_write      (is_write),
+        .req_addr       (lpddr_addr),
+        .req_wstrb      (cpu_wstrb),
+        .req_wdata      (cpu_wdata),
+        .req_is_wp      (is_wp),
+        .req_ack        (cache_ack),
+        .req_rdata      (cache_rdata),
+        .mem_req        (cpu_mem_req),
+        .mem_we         (cpu_mem_we),
+        .mem_burst      (cpu_mem_burst),
+        .mem_addr       (cpu_mem_addr),
+        .mem_wdata      (cpu_mem_wdata),
+        .mem_wdata1     (cpu_mem_wdata1),
+        .mem_wdata2     (cpu_mem_wdata2),
+        .mem_wdata3     (cpu_mem_wdata3),
+        .mem_wstrb      (cpu_mem_wstrb),
+        .mem_wstrb1     (cpu_mem_wstrb1),
+        .mem_wstrb2     (cpu_mem_wstrb2),
+        .mem_wstrb3     (cpu_mem_wstrb3),
+        .mem_rdata      (mem_rdata),
+        .mem_rvalid     (cpu_mem_rvalid),
+        .mem_ready      (cpu_mem_ready)
     );
 
     localparam [1:0]
@@ -1010,40 +1042,52 @@ module panomac_soc #(
         ARB_HOLD = 2'd1,
         ARB_WAIT = 2'd2;
 
+    localparam [1:0]
+        OWN_CPU = 2'd0,
+        OWN_BLT = 2'd1,
+        OWN_VID = 2'd2;
+
     reg [1:0] arb_state = ARB_IDLE;
-    reg       arb_owner = 1'b0;
+    reg [1:0] arb_owner = OWN_CPU;
 
     wire arb_grant_vid = (arb_state == ARB_IDLE) && vid_dma_req;
-    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && cpu_mem_req;
+    wire arb_grant_blt = (arb_state == ARB_IDLE) && !vid_dma_req && blt_dma_req;
+    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && !blt_dma_req && cpu_mem_req;
 
-    assign mem_req        = arb_grant_vid || arb_grant_cpu;
-    assign mem_we         = arb_grant_vid ? vid_dma_we    : cpu_mem_we;
-    assign mem_burst      = arb_grant_vid ? vid_dma_burst : cpu_mem_burst;
-    assign mem_addr       = arb_grant_vid ? vid_dma_addr  : cpu_mem_addr;
-    assign mem_wdata      = cpu_mem_wdata;
-    assign mem_wdata1     = cpu_mem_wdata1;
-    assign mem_wdata2     = cpu_mem_wdata2;
-    assign mem_wdata3     = cpu_mem_wdata3;
-    assign mem_wstrb      = cpu_mem_wstrb;
-    assign mem_wstrb1     = cpu_mem_wstrb1;
-    assign mem_wstrb2     = cpu_mem_wstrb2;
-    assign mem_wstrb3     = cpu_mem_wstrb3;
+    assign mem_req        = arb_grant_vid || arb_grant_blt || arb_grant_cpu;
+    assign mem_we         = arb_grant_vid ? vid_dma_we    :
+                            arb_grant_blt ? blt_dma_we    : cpu_mem_we;
+    assign mem_burst      = arb_grant_vid ? vid_dma_burst :
+                            arb_grant_blt ? blt_dma_burst : cpu_mem_burst;
+    assign mem_addr       = arb_grant_vid ? vid_dma_addr  :
+                            arb_grant_blt ? blt_dma_addr  : cpu_mem_addr;
+    assign mem_wdata      = arb_grant_blt ? blt_dma_wdata0 : cpu_mem_wdata;
+    assign mem_wdata1     = arb_grant_blt ? blt_dma_wdata1 : cpu_mem_wdata1;
+    assign mem_wdata2     = arb_grant_blt ? blt_dma_wdata2 : cpu_mem_wdata2;
+    assign mem_wdata3     = arb_grant_blt ? blt_dma_wdata3 : cpu_mem_wdata3;
+    assign mem_wstrb      = arb_grant_blt ? blt_dma_wstrb0 : cpu_mem_wstrb;
+    assign mem_wstrb1     = arb_grant_blt ? blt_dma_wstrb1 : cpu_mem_wstrb1;
+    assign mem_wstrb2     = arb_grant_blt ? blt_dma_wstrb2 : cpu_mem_wstrb2;
+    assign mem_wstrb3     = arb_grant_blt ? blt_dma_wstrb3 : cpu_mem_wstrb3;
 
     assign vid_dma_ready  = (arb_state == ARB_IDLE) && mem_ready && vid_dma_req;
-    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req) ||
-                            ((arb_state == ARB_WAIT) && !arb_owner && mem_ready);
-    assign vid_dma_rvalid = (arb_state != ARB_IDLE) && arb_owner && mem_rvalid;
-    assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && !arb_owner && mem_rvalid;
+    assign blt_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req) ||
+                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_BLT) && mem_ready);
+    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !blt_dma_req) ||
+                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_CPU) && mem_ready);
+    assign vid_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_VID) && mem_rvalid;
+    assign blt_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_BLT) && mem_rvalid;
+    assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_CPU) && mem_rvalid;
 
     always @(posedge clk_25 or negedge soc_rst_n) begin
         if (!soc_rst_n) begin
             arb_state <= ARB_IDLE;
-            arb_owner <= 1'b0;
+            arb_owner <= OWN_CPU;
         end else begin
             case (arb_state)
                 ARB_IDLE: begin
-                    if (mem_ready && (vid_dma_req || cpu_mem_req)) begin
-                        arb_owner <= vid_dma_req;
+                    if (mem_ready && (vid_dma_req || blt_dma_req || cpu_mem_req)) begin
+                        arb_owner <= vid_dma_req ? OWN_VID : (blt_dma_req ? OWN_BLT : OWN_CPU);
                         arb_state <= ARB_HOLD;
                     end
                 end
@@ -1060,9 +1104,9 @@ module panomac_soc #(
     end
 
     // -------------------------------------------------------------------------
-    // 16-bit 68k -> 32-bit AHB-Lite Bridge + Peripherals ($F001_1xxx-3xxx, Slot $9/$A)
+    // 16-bit 68k -> 32-bit AHB-Lite Bridge + Peripherals ($F001_1xxx-3xxx, Slot $9/$A/$C)
     // -------------------------------------------------------------------------
-    wire        ahb_sel_bus = bus_active && (sel_gpio || sel_spi || sel_idt || sel_slot9_usb || sel_slotA_eth);
+    wire        ahb_sel_bus = bus_active && (sel_gpio || sel_spi || sel_idt || sel_slot9_usb || sel_slotA_eth || sel_slotC_qd);
     wire        ahb_ack;
     wire [15:0] ahb_rdata;
 
@@ -1075,30 +1119,33 @@ module panomac_soc #(
     reg  [31:0] m_hrdata;
     wire        m_hready_in;
 
-    wire        m_is_pano = (m_haddr[31:16] == 16'hF001) || (m_haddr[23:14] == 10'h3FC);
-    wire        m_is_eth  = reg_mmu_32bit ? (m_haddr[27:24] == 4'hA) : (m_haddr[23:20] == 4'hA);
-    wire        gpio_hsel = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd1);
-    wire        spi_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd2);
-    wire        idt_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd3);
-    wire        usb_hsel  = m_hsel && !m_is_pano && !m_is_eth;
-    wire        eth_hsel  = m_hsel && !m_is_pano &&  m_is_eth;
+    wire        m_is_pano  = (m_haddr[31:16] == 16'hF001) || (m_haddr[23:14] == 10'h3FC);
+    wire [3:0]  m_slot_nib = reg_mmu_32bit ? m_haddr[27:24] : m_haddr[23:20];
+    wire        gpio_hsel  = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd1);
+    wire        spi_hsel   = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd2);
+    wire        idt_hsel   = m_hsel && m_is_pano && (m_haddr[13:12] == 2'd3);
+    wire        usb_hsel   = m_hsel && !m_is_pano && (m_slot_nib == 4'h9);
+    wire        eth_hsel   = m_hsel && !m_is_pano && (m_slot_nib == 4'hA);
+    wire        qd_hsel    = m_hsel && !m_is_pano && (m_slot_nib == 4'hC);
 
     reg         dph_gpio = 1'b0;
     reg         dph_spi  = 1'b0;
     reg         dph_idt  = 1'b0;
     reg         dph_usb  = 1'b0;
     reg         dph_eth  = 1'b0;
+    reg         dph_qd   = 1'b0;
 
-    wire [31:0] gpio_hrdata, spi_hrdata, idt_hrdata, usb_hrdata, eth_hrdata;
-    wire        gpio_hreadyout, spi_hreadyout, idt_hreadyout, usb_hreadyout, eth_hreadyout;
-    wire        gpio_hresp, spi_hresp, idt_hresp, usb_hresp, eth_hresp;
+    wire [31:0] gpio_hrdata, spi_hrdata, idt_hrdata, usb_hrdata, eth_hrdata, qd_hrdata;
+    wire        gpio_hreadyout, spi_hreadyout, idt_hreadyout, usb_hreadyout, eth_hreadyout, qd_hreadyout;
+    wire        gpio_hresp, spi_hresp, idt_hresp, usb_hresp, eth_hresp, qd_hresp;
     wire        gpio_btn_irq, uart_rx_irq, idt_mclk_sel_44k1;
 
     assign m_hready_in = (dph_gpio ? gpio_hreadyout : 1'b1) &&
                          (dph_spi  ? spi_hreadyout  : 1'b1) &&
                          (dph_idt  ? idt_hreadyout  : 1'b1) &&
                          (dph_usb  ? usb_hreadyout  : 1'b1) &&
-                         (dph_eth  ? eth_hreadyout  : 1'b1);
+                         (dph_eth  ? eth_hreadyout  : 1'b1) &&
+                         (dph_qd   ? qd_hreadyout   : 1'b1);
 
     always @(*) begin
         if (dph_gpio)      m_hrdata = gpio_hrdata;
@@ -1106,6 +1153,7 @@ module panomac_soc #(
         else if (dph_idt)  m_hrdata = idt_hrdata;
         else if (dph_usb)  m_hrdata = usb_hrdata;
         else if (dph_eth)  m_hrdata = eth_hrdata;
+        else if (dph_qd)   m_hrdata = qd_hrdata;
         else               m_hrdata = 32'd0;
     end
 
@@ -1116,12 +1164,14 @@ module panomac_soc #(
             dph_idt  <= 1'b0;
             dph_usb  <= 1'b0;
             dph_eth  <= 1'b0;
+            dph_qd   <= 1'b0;
         end else if (m_hready_in) begin
             dph_gpio <= gpio_hsel && m_htrans[1];
             dph_spi  <= spi_hsel  && m_htrans[1];
             dph_idt  <= idt_hsel  && m_htrans[1];
             dph_usb  <= usb_hsel  && m_htrans[1];
             dph_eth  <= eth_hsel  && m_htrans[1];
+            dph_qd   <= qd_hsel   && m_htrans[1];
         end
     end
 
@@ -1313,6 +1363,44 @@ module panomac_soc #(
 `endif
     );
 
+    mac_blitter u_blitter (
+        .clk          (clk_25),
+        .rst_n        (soc_rst_n),
+        .hsel         (qd_hsel),
+        .htrans       (m_htrans),
+        .hwrite       (m_hwrite),
+        .haddr        (m_haddr),
+        .hwdata       (m_hwdata),
+        .hready_in    (m_hready),
+        .hrdata       (qd_hrdata),
+        .hreadyout    (qd_hreadyout),
+        .hresp        (qd_hresp),
+        .vram_32k     (vram_32k),
+        .mmu_active   (reg_mmu_active),
+        .mmu_32bit    (reg_mmu_32bit),
+        .rbv_depth    (rbv_depth),
+        .wcb_drain_req(wcb_drain_req),
+        .wcb_busy     (wcb_busy),
+        .inv_valid    (blt_inv_valid),
+        .inv_index    (blt_inv_index),
+        .inv_busy     (snoop_inv_busy),
+        .dma_req      (blt_dma_req),
+        .dma_we       (blt_dma_we),
+        .dma_burst    (blt_dma_burst),
+        .dma_addr     (blt_dma_addr),
+        .dma_wdata0   (blt_dma_wdata0),
+        .dma_wdata1   (blt_dma_wdata1),
+        .dma_wdata2   (blt_dma_wdata2),
+        .dma_wdata3   (blt_dma_wdata3),
+        .dma_wstrb0   (blt_dma_wstrb0),
+        .dma_wstrb1   (blt_dma_wstrb1),
+        .dma_wstrb2   (blt_dma_wstrb2),
+        .dma_wstrb3   (blt_dma_wstrb3),
+        .dma_rdata    (mem_rdata),
+        .dma_rvalid   (blt_dma_rvalid),
+        .dma_ready    (blt_dma_ready)
+    );
+
     // -------------------------------------------------------------------------
     // CPU Ack & Data Return Mux
     // -------------------------------------------------------------------------
@@ -1328,7 +1416,7 @@ module panomac_soc #(
                         (sel_mac_io    && mac_io_pending) ||
                         (sel_berr      && berr_pending) ||
                         (sel_lpddr     && cache_ack) ||
-                        ((sel_gpio || sel_spi || sel_idt || sel_slot9_usb || sel_slotA_eth) && ahb_ack);
+                        ((sel_gpio || sel_spi || sel_idt || sel_slot9_usb || sel_slotA_eth || sel_slotC_qd) && ahb_ack);
 
     assign cpu_rdata_raw =
         sel_boot_rom  ? boot_rom_rdata :
@@ -1340,7 +1428,7 @@ module panomac_soc #(
         sel_ariel     ? ariel_rdata :
         sel_io_stubs  ? io_stubs_rdata :
         sel_lpddr     ? cache_rdata :
-        (sel_gpio || sel_spi || sel_idt || sel_slot9_usb || sel_slotA_eth) ? ahb_rdata :
+        (sel_gpio || sel_spi || sel_idt || sel_slot9_usb || sel_slotA_eth || sel_slotC_qd) ? ahb_rdata :
         16'h0000;
 
 endmodule

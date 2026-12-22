@@ -94,6 +94,18 @@ static void mac_hilite_control(void **ctrl_h, int16_t state)
     );
 }
 
+static void mac_set_ctl_value(void **ctrl_h, int16_t val)
+{
+    __asm__ volatile (
+        "move.l %0, -(%%sp)\n\t"
+        "move.w %1, -(%%sp)\n\t"
+        ".short 0xA963\n\t" /* _SetCtlValue */
+        :
+        : "r"(ctrl_h), "r"(val)
+        : "d0", "d1", "d2", "a0", "a1", "memory"
+    );
+}
+
 static void mac_set_itext(void **item_h, const uint8_t *pstr)
 {
     __asm__ volatile (
@@ -382,17 +394,49 @@ static int query_driver_cfg(int16_t ref_num, uint8_t *active, uint8_t *saved,
     return 0;
 }
 
+static int query_qd_cfg(int16_t qd_ref, uint8_t *qd_enabled)
+{
+    uint8_t p[22];
+    for (uint32_t i = 0u; i < 22u; i++)
+        p[i] = 0u;
+    if (mac_pb_ctl_status(qd_ref, PANOMAC_CS_QD_GET, p, 0u) != 0)
+        return -1;
+    if (*(uint32_t *)p != PMQD_MAGIC)
+        return -1;
+    if (qd_enabled)
+        *qd_enabled = p[4] ? 1u : 0u;
+    return 0;
+}
+
+static void refresh_qd_ui(const pcd_state_t *st)
+{
+    int16_t itype = 0;
+    void **ih = 0;
+    mac_rect_t box;
+    int16_t item_no = (int16_t)(st->num_items + ITEM_QD_ACCEL);
+    mac_get_ditem(st->dlog, item_no, &itype, &ih, &box);
+    if (ih)
+        mac_set_ctl_value(ih, st->qd_enabled ? 1 : 0);
+    set_ditem_enabled(st->dlog, item_no, 1u, (st->detected && st->qd_detected) ? 1u : 0u);
+}
+
 void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
 {
     static const uint8_t drv_name[10] = {
         9, '.', 'P', 'a', 'n', 'o', 'U', 'S', 'B', '9'
     };
+    static const uint8_t qd_name[8] = {
+        7, '.', 'P', 'a', 'n', 'o', 'Q', 'D'
+    };
 
     st->ref_num      = 0;
+    st->qd_ref_num   = 0;
     st->num_items    = num_items;
     st->dlog         = dlog;
     st->list_h       = 0;
     st->detected     = 0u;
+    st->qd_detected  = 0u;
+    st->qd_enabled   = 0u;
     st->active_sense = 6u;
     st->saved_sense  = 6u;
     st->pram_dirty   = 0u;
@@ -406,6 +450,13 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
         st->ref_num  = ref;
         st->detected = 1u;
         st->sel_row  = (st->saved_sense == 2u) ? 1 : 0;
+    }
+
+    int16_t qd_ref = 0;
+    if (st->detected && mac_pb_open(qd_name, &qd_ref) == 0 &&
+        query_qd_cfg(qd_ref, &st->qd_enabled) == 0) {
+        st->qd_ref_num  = qd_ref;
+        st->qd_detected = 1u;
     }
 
     int16_t itype = 0;
@@ -450,6 +501,7 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
 
     update_idle_status(st);
     refresh_ramdisk_ui(st);
+    refresh_qd_ui(st);
     mac_set_port(save_port);
 }
 
@@ -510,6 +562,21 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
         mac_set_port(save_port);
         mac_shutdown(SD_RESTART);
         return;
+    } else if (local_item == ITEM_QD_ACCEL && st->qd_detected) {
+        uint8_t want = st->qd_enabled ? 0u : 1u;
+        uint8_t p[22];
+        for (uint32_t i = 0u; i < 22u; i++)
+            p[i] = 0u;
+        p[0] = want;
+        if (mac_pb_ctl_status(st->qd_ref_num, PANOMAC_CS_QD_SET, p, 1u) == 0) {
+            st->qd_enabled = want;
+            st->pram_dirty = 1u;
+            refresh_qd_ui(st);
+            update_idle_status(st);
+            set_hint_cstr(st, want ? "QuickDraw accel ON." : "QuickDraw accel OFF.");
+        } else {
+            set_hint_cstr(st, "QD accel update failed!");
+        }
     } else if (local_item == ITEM_RD_MOUNT) {
         int16_t rc = mac_rd_mount_or_format(st->ref_num, 0u, 0u);
         set_hint_cstr(st, (rc == 0) ? "RAM Disk mounted." : "Mount failed!");

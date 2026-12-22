@@ -11,6 +11,11 @@ module tb_mac_l1_cache;
     reg         cache_en = 1'b1;
     reg         flush_req = 1'b0;
     wire        flushing;
+    reg         wcb_drain_req = 1'b0;
+    wire        wcb_busy;
+    reg         snoop_inv_valid = 1'b0;
+    reg  [9:0]  snoop_inv_index = 10'd0;
+    wire        snoop_inv_busy;
 
     reg         req_valid = 1'b0;
     reg         req_write = 1'b0;
@@ -38,11 +43,16 @@ module tb_mac_l1_cache;
     reg         mem_ready = 1'b1;
 
     mac_l1_cache dut (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .cache_en  (cache_en),
-        .flush_req (flush_req),
-        .flushing  (flushing),
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .cache_en       (cache_en),
+        .flush_req      (flush_req),
+        .flushing       (flushing),
+        .wcb_drain_req  (wcb_drain_req),
+        .wcb_busy       (wcb_busy),
+        .snoop_inv_valid(snoop_inv_valid),
+        .snoop_inv_index(snoop_inv_index),
+        .snoop_inv_busy (snoop_inv_busy),
         .req_valid (req_valid),
         .req_write (req_write),
         .req_addr  (req_addr),
@@ -295,7 +305,43 @@ module tb_mac_l1_cache;
             $display("FAIL partial wstrb: w0=%h w3=%h", backing[14'h0C80], backing[14'h0C83]); $finish;
         end
 
-        $display("PASS: tb_mac_l1_cache (BL=4 burst writes, 8x16b WCB coalescing, RAW, bypass, idle auto-flush)");
+        // 10. Blitter WCB drain hook flushes WCB to LPDDR while preserving L1 tag hits
+        do_read(25'h0001100, rval);
+        do_write(25'h0001100, 4'b1100, 16'h4B5A, 1'b0);
+        if (!wcb_busy) begin $display("FAIL wcb_busy expected after write"); $finish; end
+        @(negedge clk); wcb_drain_req = 1'b1;
+        while (wcb_busy) @(posedge clk);
+        @(negedge clk); wcb_drain_req = 1'b0;
+        if (backing[14'h0440][31:16] !== 16'h4B5A) begin
+            $display("FAIL wcb_drain backing: %h", backing[14'h0440]); $finish;
+        end
+        mr_before = mem_reads;
+        do_read(25'h0001100, rval);
+        if (rval !== 16'h4B5A || mem_reads !== mr_before) begin
+            $display("FAIL wcb_drain should preserve L1 hit: %h mr=%0d", rval, mem_reads - mr_before); $finish;
+        end
+
+        // 11. Snoop invalidate hook invalidates only targeted line without touching neighbors
+        do_read(25'h0001110, rval); // Neighbor line (index 0x111)
+        backing[14'h0440] = 32'h1357_2468; // Simulate external DMA write to index 0x110
+        @(negedge clk);
+        snoop_inv_index = 10'h110;
+        snoop_inv_valid = 1'b1;
+        @(posedge clk);
+        @(negedge clk);
+        snoop_inv_valid = 1'b0;
+        while (snoop_inv_busy) @(posedge clk);
+        mr_before = mem_reads;
+        do_read(25'h0001110, rval);
+        if (mem_reads !== mr_before) begin
+            $display("FAIL snoop_inv invalidated neighbor line"); $finish;
+        end
+        do_read(25'h0001100, rval);
+        if (rval !== 16'h1357 || mem_reads !== mr_before + 1) begin
+            $display("FAIL snoop_inv did not reload target line: %h", rval); $finish;
+        end
+
+        $display("PASS: tb_mac_l1_cache (BL=4 burst writes, 8x16b WCB coalescing, RAW, bypass, WCB drain, snoop inv)");
         $finish;
     end
 endmodule

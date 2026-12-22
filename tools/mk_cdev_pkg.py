@@ -38,19 +38,20 @@ def pstr(b: bytes) -> bytes:
 
 
 def build_ditl(x_offset: int = 0) -> bytes:
-    """Build Classic Mac DITL for PanoMac UI items 1..11 (Display, PRAM, and RAM Disk)."""
+    """Build Classic Mac DITL for PanoMac UI items 1..12 (Display, PRAM, RAM Disk, and QD Accel)."""
     items = [
-        ((6, 98 + x_offset, 20, 312 + x_offset), 0x88, b"PanoMac Display & PRAM"),
-        ((22, 98 + x_offset, 35, 240 + x_offset), 0x88, b"Monitor Resolution:"),
-        ((38, 98 + x_offset, 84, 312 + x_offset), 0x00, b""),
-        ((88, 98 + x_offset, 102, 312 + x_offset), 0x88, b"Status"),
-        ((106, 98 + x_offset, 126, 198 + x_offset), 0x04, b"Save PRAM"),
-        ((106, 210 + x_offset, 126, 312 + x_offset), 0x04, b"Restart Now"),
-        ((132, 98 + x_offset, 146, 312 + x_offset), 0x88, b"RAM Disk:"),
-        ((150, 98 + x_offset, 170, 164 + x_offset), 0x04, b"Mount"),
-        ((150, 172 + x_offset, 170, 238 + x_offset), 0x04, b"Erase"),
-        ((150, 246 + x_offset, 170, 312 + x_offset), 0x04, b"Reload"),
-        ((176, 98 + x_offset, 192, 312 + x_offset), 0x88, b"Changes apply on Restart."),
+        ((4, 98 + x_offset, 18, 312 + x_offset), 0x88, b"PanoMac Display & PRAM"),
+        ((20, 98 + x_offset, 33, 240 + x_offset), 0x88, b"Monitor Resolution:"),
+        ((35, 98 + x_offset, 72, 312 + x_offset), 0x00, b""),
+        ((75, 98 + x_offset, 89, 312 + x_offset), 0x88, b"Status"),
+        ((92, 98 + x_offset, 111, 198 + x_offset), 0x04, b"Save PRAM"),
+        ((92, 210 + x_offset, 111, 312 + x_offset), 0x04, b"Restart Now"),
+        ((133, 98 + x_offset, 147, 312 + x_offset), 0x88, b"RAM Disk:"),
+        ((150, 98 + x_offset, 169, 164 + x_offset), 0x04, b"Mount"),
+        ((150, 172 + x_offset, 169, 238 + x_offset), 0x04, b"Erase"),
+        ((150, 246 + x_offset, 169, 312 + x_offset), 0x04, b"Reload"),
+        ((173, 98 + x_offset, 189, 312 + x_offset), 0x88, b"Changes apply on Restart."),
+        ((114, 98 + x_offset, 130, 312 + x_offset), 0x05, b"QuickDraw Acceleration"),
     ]
     out = bytearray(struct.pack(">H", len(items) - 1))
     for rect, kind, text in items:

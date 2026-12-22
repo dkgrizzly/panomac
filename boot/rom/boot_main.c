@@ -49,6 +49,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_TAP_SHIFT 8U
 #define SYS_TAP_MASK  (7U << 8)
 #define SYS_SLOTA_EN  (1U << 11)
+#define SYS_SLOTC_EN  (1U << 12)
 #define SYS_LPDDR_RDY (1U << 16)
 #define SYS_FLUSHING  (1U << 17)
 #define SYS_PMMU_EN   (1U << 31)
@@ -62,6 +63,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define PMRM_MAGIC     0x504D524DU
 #define PMDR_MAGIC     0x504D4452U
+#define PMDR_EXT_SLOTC 0x504D4331U
 #define PMRD_MAGIC     0x504D5244U
 #define PRAM_MAGIC     0x5052414DU
 #define PTCF_MAGIC     0x50544346U
@@ -356,7 +358,7 @@ void boot_main(void)
     if (hdr[0] != PMRM_MAGIC)
         fail_halt("ERR HDR\r\n");
 
-    decl_off = rom_off + 0x0005C000U;
+    decl_off = rom_off + 0x00058000U;
     ptcf_off = rom_off + 0x0006A000U;
     pram_off = rom_off + 0x0006B000U;
     rd_off   = rom_off + 0x00070000U;
@@ -401,7 +403,7 @@ void boot_main(void)
     if (sum != expect_sum)
         fail_halt("ERR SUM\r\n");
 
-    /* Unpack NuBus Slot $9 / $A Decl ROMs if PMDR container exists */
+    /* Unpack NuBus Slot $9 / $A / $C Decl ROMs if PMDR container exists */
     {
         uint32_t pmdr[8];
         spi_read_flash(decl_off, pmdr, 32U);
@@ -410,6 +412,13 @@ void boot_main(void)
             uint32_t sa_off = s9_off + ((pmdr[2] + 3U) & ~3U);
             load_decl_rom(s9_off, pmdr[1], pmdr[2], pmdr[3], 0xFA000000U, SYS_SLOT9_EN, "SLOT9 OK\r\n");
             load_decl_rom(sa_off, pmdr[4], pmdr[5], pmdr[6], 0xFB000000U, SYS_SLOTA_EN, "SLOTA OK\r\n");
+            if (pmdr[7] == PMDR_EXT_SLOTC) {
+                uint32_t sc_hdr[3];
+                uint32_t sc_off = sa_off + ((pmdr[5] + 3U) & ~3U);
+                spi_read_flash(sc_off, sc_hdr, 12U);
+                load_decl_rom(sc_off + 12U, sc_hdr[0], sc_hdr[1], sc_hdr[2],
+                              0xFD000000U, SYS_SLOTC_EN, "SLOTC OK\r\n");
+            }
         }
     }
 
