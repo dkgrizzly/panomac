@@ -278,13 +278,82 @@ module tb_mac_asc;
             $finish;
         end
 
-        // Clear FIFO via bit 7 and confirm return to Off -> zero
+        // Clear FIFO via bit 7 and confirm initial clear-on-read 0x0F -> 0x00
         asc_wr8(12'h803, 8'h80);
         asc_rd8(12'h804, v);
         if (v !== 8'h0F) begin $display("FAIL asc fifo clr stat=%h", v); $finish; end
+        asc_rd8(12'h804, v);
+        if (v !== 8'h00) begin $display("FAIL asc fifo clr 2nd rd=%h", v); $finish; end
+
+        // 4. System 7.1 snth 5 mono playback: poll ($804 & 0x0C) == 0x08 to fill 1024 B,
+        // drain FIFO B even with asc_ctrl[1]==0 (mono), verify 513->512 & 1->0 IRQs,
+        // and verify $804 clears cleanly with zero spurious re-triggers.
+        asc_wr8(12'h803, 8'h00);
+        asc_wr8(12'h802, 8'h00); // Mono mode (asc_ctrl[1] == 0)
+        asc_wr8(12'h806, 8'hE0); // Max volume
+        asc_wr8(12'h801, 8'h01); // FIFO mode
+        asc_wr8(12'h803, 8'h80);
+        asc_wr8(12'h803, 8'h00);
+        asc_rd8(12'h804, v); // Clear initial 0x0F
+        if (v !== 8'h0F) begin $display("FAIL snth5 init stat=%h", v); $finish; end
+
+        i = 0;
+        v = 8'h00;
+        while ((v & 8'h0C) != 8'h08 && i < 1200) begin
+            asc_wr8(12'h000, 8'h90);
+            asc_wr8(12'h400, 8'h70);
+            asc_rd8(12'h804, v);
+            i = i + 1;
+        end
+        if (i < 1000 || i > 1250 || (v & 8'h0C) != 8'h08) begin
+            $display("FAIL snth5 fill loop i=%0d stat=%h", i, v);
+            $finish;
+        end
+        asc_rd8(12'h804, v); // Clear-on-read after full flag
+        if (v !== 8'h00 || asc_irq !== 1'b0) begin
+            $display("FAIL snth5 post-fill clr stat=%h irq=%b", v, asc_irq);
+            $finish;
+        end
+
+        // Drain FIFO in mono mode -> must cross 513->512 on Ch A & B and fire asc_irq
+        while (!asc_irq) @(posedge clk_25);
+        asc_rd8(12'h804, v);
+        if ((v & 8'h05) !== 8'h05 || asc_irq !== 1'b0) begin
+            $display("FAIL snth5 half irq stat=%h irq=%b", v, asc_irq);
+            $finish;
+        end
+        asc_rd8(12'h804, v);
+        if (v !== 8'h00 || asc_irq !== 1'b0) begin
+            $display("FAIL snth5 half clr stat=%h irq=%b", v, asc_irq);
+            $finish;
+        end
+
+        // Drain below 512 (so short refill stays <= 512), refill 64 bytes -> $804 stays 0x00,
+        // then drain all the way to 0 -> 0x0F + asc_irq
+        repeat (100) @(posedge dbg_sample_tick);
+        for (i = 0; i < 64; i = i + 1) begin
+            asc_wr8(12'h000, 8'h80);
+            asc_wr8(12'h400, 8'h80);
+        end
+        asc_rd8(12'h804, v);
+        if (v !== 8'h00 || asc_irq !== 1'b0) begin
+            $display("FAIL snth5 short refill stat=%h irq=%b", v, asc_irq);
+            $finish;
+        end
+        while (!asc_irq) @(posedge clk_25);
+        asc_rd8(12'h804, v);
+        if (v !== 8'h0F || asc_irq !== 1'b0) begin
+            $display("FAIL snth5 empty irq stat=%h irq=%b", v, asc_irq);
+            $finish;
+        end
+        asc_rd8(12'h804, v);
+        if (v !== 8'h00 || asc_irq !== 1'b0) begin
+            $display("FAIL snth5 empty 2nd rd stat=%h irq=%b", v, asc_irq);
+            $finish;
+        end
         asc_wr8(12'h801, 8'h00);
 
-        $display("PASS: tb_mac_asc (TestASC regs, 4-voice chime min=%0d max=%0d, FIFO stereo+IRQ, I2S frames=%0d)",
+        $display("PASS: tb_mac_asc (TestASC regs, 4-voice chime min=%0d max=%0d, FIFO stereo+snth5+IRQ, I2S frames=%0d)",
                  min_l, max_l, rx_frames);
         $finish;
     end

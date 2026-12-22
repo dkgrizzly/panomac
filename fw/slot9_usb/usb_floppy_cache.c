@@ -66,7 +66,7 @@ static inline int fcache_phys_rw(usb9_state_t *st, usb_msc_drive_t *drv,
 
 static inline void fcache_log_drop(uint16_t dirty)
 {
-    usb_uart_puts("USB: fcache drop dirty=");
+    usb_uart_puts("fc drop ");
     usb_uart_dec((uint32_t)dirty);
     usb_uart_puts("\r\n");
 }

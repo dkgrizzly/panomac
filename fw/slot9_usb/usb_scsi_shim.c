@@ -83,7 +83,7 @@ static int scsi_decode_rw(const uint8_t *cdb, uint8_t cdb_len,
 
 static void scsi_log_err(uint8_t op, int rc)
 {
-    usb_uart_puts("USB: SCSI op=");
+    usb_uart_puts("SC op=");
     usb_uart_hex(op, 2u);
     usb_uart_puts(" rc=-");
     usb_uart_dec((uint32_t)(-rc));
@@ -467,7 +467,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
     if (op == 0x00u || op == 0x01u || op == 0x04u || op == 0x1Bu ||
         op == 0x1Eu || op == 0x2Fu || op == 0x35u) {
         if (op == 0x1Bu && cdb_len >= 5u && (cdb[4] & 0x02u) != 0u) {
-            usb_uart_puts("USB: LoEj id=");
+            usb_uart_puts("LoEj ");
             usb_uart_dec(drv->scsi_id);
             usb_uart_puts("\r\n");
         }
@@ -485,7 +485,7 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
 
     if (st->scsi.dbg_unk_logs < 32u) {
         st->scsi.dbg_unk_logs++;
-        usb_uart_puts("USB: SCSI unk op=");
+        usb_uart_puts("SC? op=");
         usb_uart_hex(op, 2u);
         usb_uart_puts(" id=");
         usb_uart_dec(drv->scsi_id);
@@ -742,7 +742,7 @@ void usb9_scsi_ensure_trap(usb9_state_t *st)
         if (cur != st->scsi.orig_dispatch)
             st->scsi.patched_dispatch = cur;
         mac_set_tool_trap(stub_addr, SCSI_TRAP_NUM);
-        usb_uart_puts("USB: SCSI re-hook\r\n");
+        usb_uart_puts("SC rehook\r\n");
     }
 }
 
@@ -937,7 +937,7 @@ int32_t usb9_scsi_dispatch_c(usb9_state_t *st, uint8_t *frame)
          (err != SC_NO_ERR && selector != SC_SELECT && selector != SC_SEL_ATN &&
           selector != SC_STAT && selector != SC_GET))) {
         st->scsi.dbg_unk_logs++;
-        usb_uart_puts("USB: SC ");
+        usb_uart_puts("SC ");
         usb_uart_hex(((uint32_t)(selector & 0xFFu) << 24) |
                      ((uint32_t)st->scsi.cdb[0] << 16) |
                      (uint16_t)err, 8u);

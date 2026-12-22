@@ -265,6 +265,7 @@ typedef struct usb9_state {
     uint8_t          ufi_poll_div;
     uint32_t         scsi_boot_misses;
     uint32_t         last_scsi_misses;
+    uint32_t         pram_save_tick;
     uint32_t         orig_gne;
     uint16_t         gne_stub[6];
     uint16_t         sd_stub[6];

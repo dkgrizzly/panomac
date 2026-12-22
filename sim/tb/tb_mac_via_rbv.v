@@ -276,27 +276,64 @@ module tb_mac_via_rbv;
         via_wr(13'h0000, 8'hFF);
         if (v !== 8'hA7 || !pram_dirty) begin $display("FAIL xpram read=%h dirty=%b", v, pram_dirty); $finish; end
 
-        // 2b. Classic PRAM write/read via 0x41/0xC1 (pram[0x00]) and 0x21/0xA1 (pram[0x10])
+        // 2b. Classic PRAM write/read via 0x41..0x7D (pram[0x10..0x1F]) and 0x21..0x2D (pram[0x08..0x0B])
+        // plus verification that XPRAM "NuMc" signature (0x0C..0x0F) is NOT overwritten.
+        // Write "NuMc" to XPRAM 0x0C..0x0F (cmd1=0x38, cmd2=0x30..0x3C)
+        rtc_shift_byte_out(8'h38); rtc_shift_byte_out(8'h30); rtc_shift_byte_out(8'h4E); via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h38); rtc_shift_byte_out(8'h34); rtc_shift_byte_out(8'h75); via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h38); rtc_shift_byte_out(8'h38); rtc_shift_byte_out(8'h4D); via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h38); rtc_shift_byte_out(8'h3C); rtc_shift_byte_out(8'h63); via_wr(13'h0000, 8'hFF);
+
         via_wr(13'h0400, 8'hFF); // dirB all output
         via_wr(13'h0000, 8'hFF); // enb_n=1
-        rtc_shift_byte_out(8'h41);
-        rtc_shift_byte_out(8'hA8);
-        via_wr(13'h0000, 8'hFF);
-        rtc_shift_byte_out(8'h21);
-        rtc_shift_byte_out(8'h13);
-        via_wr(13'h0000, 8'hFF);
+        // Write all 16 classic 0x41..0x7D bytes (0xA8 at 0x10, 0x10+idx at 0x11..0x1F)
+        rtc_shift_byte_out(8'h41); rtc_shift_byte_out(8'hA8); via_wr(13'h0000, 8'hFF);
+        for (v = 8'd1; v < 8'd16; v = v + 8'd1) begin
+            rtc_shift_byte_out(8'h41 | (v << 2));
+            rtc_shift_byte_out(8'h10 + v);
+            via_wr(13'h0000, 8'hFF);
+        end
+        // Write all 4 classic 0x21..0x2D bytes (0x13 at 0x08, 0x08+idx at 0x09..0x0B)
+        rtc_shift_byte_out(8'h21); rtc_shift_byte_out(8'h13); via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h25); rtc_shift_byte_out(8'h88); via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h29); rtc_shift_byte_out(8'h00); via_wr(13'h0000, 8'hFF);
+        rtc_shift_byte_out(8'h2D); rtc_shift_byte_out(8'h4C); via_wr(13'h0000, 8'hFF);
+
+        // Read back via classic 0xC1 / 0xA1
         rtc_shift_byte_out(8'hC1);
         via_wr(13'h0400, 8'hFE); // Port B[0] input
         rtc_shift_byte_in(v);
         via_wr(13'h0400, 8'hFF);
         via_wr(13'h0000, 8'hFF);
-        if (v !== 8'hA8) begin $display("FAIL classic pram 0x00=%h", v); $finish; end
+        if (v !== 8'hA8) begin $display("FAIL classic pram 0x10=%h", v); $finish; end
         rtc_shift_byte_out(8'hA1);
         via_wr(13'h0400, 8'hFE); // Port B[0] input
         rtc_shift_byte_in(v);
         via_wr(13'h0400, 8'hFF);
         via_wr(13'h0000, 8'hFF);
-        if (v !== 8'h13) begin $display("FAIL classic pram 0x10=%h", v); $finish; end
+        if (v !== 8'h13) begin $display("FAIL classic pram 0x08=%h", v); $finish; end
+
+        // Verify ReadXPRam on 0x10 (0xB840) -> 0xA8 and 0x08 (0xB820) -> 0x13
+        rtc_shift_byte_out(8'hB8); rtc_shift_byte_out(8'h40);
+        via_wr(13'h0400, 8'hFE); rtc_shift_byte_in(v); via_wr(13'h0400, 8'hFF); via_wr(13'h0000, 8'hFF);
+        if (v !== 8'hA8) begin $display("FAIL xpram 0x10=%h", v); $finish; end
+        rtc_shift_byte_out(8'hB8); rtc_shift_byte_out(8'h20);
+        via_wr(13'h0400, 8'hFE); rtc_shift_byte_in(v); via_wr(13'h0400, 8'hFF); via_wr(13'h0000, 8'hFF);
+        if (v !== 8'h13) begin $display("FAIL xpram 0x08=%h", v); $finish; end
+
+        // Verify XPRAM "NuMc" signature (0x0C..0x0F) stayed intact
+        rtc_shift_byte_out(8'hB8); rtc_shift_byte_out(8'h30);
+        via_wr(13'h0400, 8'hFE); rtc_shift_byte_in(v); via_wr(13'h0400, 8'hFF); via_wr(13'h0000, 8'hFF);
+        if (v !== 8'h4E) begin $display("FAIL NuMc[0]=%h", v); $finish; end
+        rtc_shift_byte_out(8'hB8); rtc_shift_byte_out(8'h34);
+        via_wr(13'h0400, 8'hFE); rtc_shift_byte_in(v); via_wr(13'h0400, 8'hFF); via_wr(13'h0000, 8'hFF);
+        if (v !== 8'h75) begin $display("FAIL NuMc[1]=%h", v); $finish; end
+        rtc_shift_byte_out(8'hB8); rtc_shift_byte_out(8'h38);
+        via_wr(13'h0400, 8'hFE); rtc_shift_byte_in(v); via_wr(13'h0400, 8'hFF); via_wr(13'h0000, 8'hFF);
+        if (v !== 8'h4D) begin $display("FAIL NuMc[2]=%h", v); $finish; end
+        rtc_shift_byte_out(8'hB8); rtc_shift_byte_out(8'h3C);
+        via_wr(13'h0400, 8'hFE); rtc_shift_byte_in(v); via_wr(13'h0400, 8'hFF); via_wr(13'h0000, 8'hFF);
+        if (v !== 8'h63 || !pram_dirty) begin $display("FAIL NuMc[3]=%h dirty=%b", v, pram_dirty); $finish; end
 
         // 2c. VIA1 ADB ST1:ST0 shift-in completion and active-low vFDBInt (Port B[3])
         via_wr(13'h1C00, 8'h7F); // disable all IRQs

@@ -94,16 +94,12 @@ module mac_asc #(
     reg [9:0]  wr_ptr_b = 10'd0;
     reg [9:0]  rd_ptr_b = 10'd0;
     reg [10:0] cnt_b    = 11'd0;
+    reg [3:0]  fifo_stat_lat = 4'b0000; // [3]=B_FE, [2]=B_HALF, [1]=A_FE, [0]=A_HALF
     reg        irq_pend = 1'b0;
-
-    wire a_half = (cnt_a <= 11'd512);
-    wire a_fe   = (cnt_a == 11'd0) || (cnt_a >= 11'd1024);
-    wire b_half = (cnt_b <= 11'd512);
-    wire b_fe   = (cnt_b == 11'd0) || (cnt_b >= 11'd1024);
 
     wire [7:0] fifo_status_byte = (asc_mode == 2'd0)
         ? {4'b0000, fifo_stat_reg}
-        : {4'b0000, b_fe, b_half, a_fe, a_half};
+        : {4'b0000, fifo_stat_lat};
 
     assign asc_irq = irq_pend && (asc_mode == 2'd1);
 
@@ -232,21 +228,31 @@ module mac_asc #(
     reg signed [15:0] cdc_pcm_r = 16'sd0;
     reg               cdc_tgl_25 = 1'b0;
 
-    wire [11:0] even_lo = {addr[11:1], 1'b0};
-    wire [11:0] odd_lo  = {addr[11:1], 1'b1};
-    wire        fifo_clr_wr = req_valid && !req_ack && (cpu_st == CPU_IDLE) &&
-                              req_write && addr[11] &&
+    wire [11:0] even_lo     = {addr[11:1], 1'b0};
+    wire [11:0] odd_lo      = {addr[11:1], 1'b1};
+    wire        cpu_reg_go  = req_valid && !req_ack && (cpu_st == CPU_IDLE) && addr[11];
+    wire        fifo_clr_wr = cpu_reg_go && req_write &&
                               ((we_hi && even_lo[7:0] == 8'h03 && wdata[15]) ||
                                (we_lo && odd_lo[7:0]  == 8'h03 && wdata[7]));
+    wire        stat_rd_clr = cpu_reg_go && !req_write && (addr[11:0] == 12'h804);
+    wire        stat_wr_clr = cpu_reg_go &&  req_write && we_hi && (even_lo[7:0] == 8'h04);
+    wire        mode_wr_hi  = cpu_reg_go &&  req_write && we_hi && (even_lo[7:0] == 8'h01);
+    wire        mode_wr_lo  = cpu_reg_go &&  req_write && we_lo && (odd_lo[7:0]  == 8'h01);
+    wire [1:0]  new_mode    = mode_wr_hi ? wdata[9:8] : wdata[1:0];
+    wire        mode_change = (mode_wr_hi || mode_wr_lo) && (new_mode != asc_mode);
 
     // Port A combinational BRAM control
     wire cpu_mem_start = req_valid && !req_ack && (cpu_st == CPU_IDLE) && !addr[11];
-    wire push_a = (asc_mode == 2'd1) && !addr[10] && (cnt_a < 11'd1024) &&
-                  ((cpu_mem_start && req_write && (we_hi || we_lo)) || (cpu_st == CPU_FIFO_WR2));
-    wire push_b = (asc_mode == 2'd1) &&  addr[10] && (cnt_b < 11'd1024) &&
-                  ((cpu_mem_start && req_write && (we_hi || we_lo)) || (cpu_st == CPU_FIFO_WR2));
+    wire wr_a_attempt = (asc_mode == 2'd1) &&
+                        ((cpu_mem_start && req_write && !addr[10] && (we_hi || we_lo)) ||
+                         ((cpu_st == CPU_FIFO_WR2) && !cpu_lat_addr[10]));
+    wire wr_b_attempt = (asc_mode == 2'd1) &&
+                        ((cpu_mem_start && req_write &&  addr[10] && (we_hi || we_lo)) ||
+                         ((cpu_st == CPU_FIFO_WR2) &&  cpu_lat_addr[10]));
+    wire push_a = wr_a_attempt && (cnt_a < 11'd1024);
+    wire push_b = wr_b_attempt && (cnt_b < 11'd1024);
     wire pop_a  = (pb_st == PB_IDLE) && sample_tick && (asc_mode == 2'd1) && !fifo_clr_wr && (cnt_a != 11'd0);
-    wire pop_b  = (pb_st == PB_FIFO_A) && !fifo_clr_wr && asc_ctrl[1] && (cnt_b != 11'd0);
+    wire pop_b  = (pb_st == PB_FIFO_A) && !fifo_clr_wr && (cnt_b != 11'd0);
 
     always @(*) begin
         bram_addr_a  = {addr[10:1], 1'b0};
@@ -355,13 +361,14 @@ module mac_asc #(
                 wt_incr[vi]  <= 32'd0;
             end
 
-            wr_ptr_a   <= 10'd0;
-            rd_ptr_a   <= 10'd0;
-            cnt_a      <= 11'd0;
-            wr_ptr_b   <= 10'd0;
-            rd_ptr_b   <= 10'd0;
-            cnt_b      <= 11'd0;
-            irq_pend   <= 1'b0;
+            wr_ptr_a      <= 10'd0;
+            rd_ptr_a      <= 10'd0;
+            cnt_a         <= 11'd0;
+            wr_ptr_b      <= 10'd0;
+            rd_ptr_b      <= 10'd0;
+            cnt_b         <= 11'd0;
+            fifo_stat_lat <= 4'b0000;
+            irq_pend      <= 1'b0;
 
             pb_st      <= PB_IDLE;
             pb_had_a   <= 1'b0;
@@ -376,38 +383,85 @@ module mac_asc #(
         end else begin
             req_ack <= 1'b0;
 
-            // --- FIFO pointer / counter updates ---
-            if (fifo_clr_wr) begin
-                wr_ptr_a <= 10'd0;
-                rd_ptr_a <= 10'd0;
-                cnt_a    <= 11'd0;
-                wr_ptr_b <= 10'd0;
-                rd_ptr_b <= 10'd0;
-                cnt_b    <= 11'd0;
+            if (stat_rd_clr || stat_wr_clr) begin
+                fifo_stat_lat <= 4'b0000;
+                irq_pend      <= 1'b0;
+            end
+            if (mode_change) begin
                 irq_pend <= 1'b0;
+                if (new_mode == 2'd0)
+                    fifo_stat_lat <= 4'b0000;
+            end
+
+            // --- FIFO pointer / counter & latched status updates ---
+            if (fifo_clr_wr) begin
+                wr_ptr_a      <= 10'd0;
+                rd_ptr_a      <= 10'd0;
+                cnt_a         <= 11'd0;
+                wr_ptr_b      <= 10'd0;
+                rd_ptr_b      <= 10'd0;
+                cnt_b         <= 11'd0;
+                fifo_stat_lat <= 4'b1111;
+                irq_pend      <= 1'b0;
             end else begin
                 if (push_a) wr_ptr_a <= wr_ptr_a + 10'd1;
                 if (pop_a)  rd_ptr_a <= rd_ptr_a + 10'd1;
                 case ({push_a, pop_a})
-                    2'b10: cnt_a <= cnt_a + 11'd1;
+                    2'b10: begin
+                        cnt_a <= cnt_a + 11'd1;
+                        if (cnt_a == 11'd1023)
+                            fifo_stat_lat[1:0] <= 2'b10;
+                        else if (cnt_a >= 11'd512)
+                            fifo_stat_lat[1:0] <= 2'b00;
+                        else
+                            fifo_stat_lat[1] <= 1'b0;
+                    end
                     2'b01: begin
                         cnt_a <= cnt_a - 11'd1;
-                        if (cnt_a == 11'd513 || cnt_a == 11'd1)
-                            irq_pend <= 1'b1;
+                        if (cnt_a == 11'd513) begin
+                            fifo_stat_lat[1:0] <= 2'b01;
+                            irq_pend           <= 1'b1;
+                        end else if (cnt_a == 11'd1) begin
+                            fifo_stat_lat[1:0] <= 2'b11;
+                            irq_pend           <= 1'b1;
+                        end else if (cnt_a == 11'd1024) begin
+                            fifo_stat_lat[1]   <= 1'b0;
+                        end
                     end
-                    default: ;
+                    default: begin
+                        if (wr_a_attempt && !pop_a && (cnt_a == 11'd1024))
+                            fifo_stat_lat[1:0] <= 2'b10;
+                    end
                 endcase
 
                 if (push_b) wr_ptr_b <= wr_ptr_b + 10'd1;
                 if (pop_b)  rd_ptr_b <= rd_ptr_b + 10'd1;
                 case ({push_b, pop_b})
-                    2'b10: cnt_b <= cnt_b + 11'd1;
+                    2'b10: begin
+                        cnt_b <= cnt_b + 11'd1;
+                        if (cnt_b == 11'd1023)
+                            fifo_stat_lat[3:2] <= 2'b10;
+                        else if (cnt_b >= 11'd512)
+                            fifo_stat_lat[3:2] <= 2'b00;
+                        else
+                            fifo_stat_lat[3] <= 1'b0;
+                    end
                     2'b01: begin
                         cnt_b <= cnt_b - 11'd1;
-                        if (cnt_b == 11'd513 || cnt_b == 11'd1)
-                            irq_pend <= 1'b1;
+                        if (cnt_b == 11'd513) begin
+                            fifo_stat_lat[3:2] <= 2'b01;
+                            irq_pend           <= 1'b1;
+                        end else if (cnt_b == 11'd1) begin
+                            fifo_stat_lat[3:2] <= 2'b11;
+                            irq_pend           <= 1'b1;
+                        end else if (cnt_b == 11'd1024) begin
+                            fifo_stat_lat[3]   <= 1'b0;
+                        end
                     end
-                    default: ;
+                    default: begin
+                        if (wr_b_attempt && !pop_b && (cnt_b == 11'd1024))
+                            fifo_stat_lat[3:2] <= 2'b10;
+                    end
                 endcase
             end
 
@@ -433,7 +487,7 @@ module mac_asc #(
 
                 PB_FIFO_A: begin
                     pb_ch_a  <= pb_had_a ? bram_rdata_b : 8'h80;
-                    pb_had_b <= !fifo_clr_wr && asc_ctrl[1] && (cnt_b != 11'd0);
+                    pb_had_b <= !fifo_clr_wr && (cnt_b != 11'd0);
                     pb_st    <= PB_FIFO_B;
                 end
 
@@ -502,10 +556,6 @@ module mac_asc #(
                             if (req_write) begin
                                 if (we_hi) write_reg(even_lo[7:0], wdata[15:8]);
                                 if (we_lo) write_reg(odd_lo[7:0],  wdata[7:0]);
-                                if (we_hi && even_lo[7:0] == 8'h04)
-                                    irq_pend <= 1'b0;
-                            end else if (addr[11:0] == 12'h804) begin
-                                irq_pend <= 1'b0;
                             end
                         end else if (asc_mode == 2'd1) begin
                             if (!req_write) begin
