@@ -5,6 +5,7 @@
 #define USB9_STATE_H
 
 #include <stdint.h>
+#include "fpu_emu.h"
 
 #define USB_SPEED_FULL 0u
 #define USB_SPEED_LOW  1u
@@ -253,6 +254,7 @@ typedef struct usb9_state {
     uint8_t          drive_count;
     usb_msc_drive_t  drives[USB9_MAX_DRIVES];
     usb9_scsi_ctx_t  scsi;
+    usb9_fpu_ctx_t   fpu;
     uint8_t          rx_buf[64];
     uint8_t          sec_buf[512];
 } usb9_state_t;

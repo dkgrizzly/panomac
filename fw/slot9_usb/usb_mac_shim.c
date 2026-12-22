@@ -849,7 +849,7 @@ static void handle_key_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
     }
 }
 
-int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_fn)
+int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_fn, void *fpu_fn)
 {
     uint8_t *dce = (uint8_t *)dce_ptr;
     void **h = *(void ***)((uint8_t *)dce + 20u);
@@ -894,11 +894,12 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
     st->magic          = USB9_STATE_MAGIC;
     st->mouse_btn_down = 0u;
     MAC_MB_STATE       = 0x80u;
-    /* PanoMac TG68K has no 68881/68882 FPU: clear HWCfgFlags hwCbFPU (bit 12)
-     * so ROM Gestalt('fpu ') / SysEnvirons report gestaltNoFPU instead of
-     * executing FNOP/FSAVE and faulting with dsLineFErr (ID=10).
+    /* PanoMac .PanoUSB9 installs a full 68882 F-Line trap emulator on
+     * Vector 11 ($002C) so ROM PACK 4/5 (FP881/Elems881), Gestalt('fpu '),
+     * and System 7.1 apps/Installers work cleanly with HWCfgFlags hwCbFPU kept set.
      */
-    *(volatile uint16_t *)0x0B22u &= (uint16_t)~0x1000u;
+    if (fpu_fn)
+        usb9_fpu_install(&st->fpu, clean_mac_ptr(fpu_fn));
 
     /* Disable AppleTalk on stubbed SCC (SPConfig = 0x22: async serial on A & B)
      * so AppleShare / .MPP cleanly return portNotCf (-98) instead of hanging.
@@ -962,6 +963,8 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
     if (!st || st->magic != USB9_STATE_MAGIC)
         return 0u;
 
+    usb9_fpu_ensure_vector(&st->fpu);
+
     if (st->pwr_btn_pending) {
         st->pwr_btn_pending = 0u;
         uint16_t sys_ver = mac_get_sys_version();
@@ -982,6 +985,7 @@ void usb9_vbl_poll(usb9_state_t *st)
 
     st->in_poll = 1u;
     st->poll_count++;
+    usb9_fpu_ensure_vector(&st->fpu);
 
     if (st->usb_ready) {
         for (uint8_t i = 0u; i < st->hid_ctx_count && i < USB9_MAX_HID_CTXS; i++) {
@@ -1110,6 +1114,8 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
     if (!st || !pb_ptr)
         return -17;
 
+    usb9_fpu_ensure_vector(&st->fpu);
+
     uint8_t *pb   = (uint8_t *)pb_ptr;
     uint8_t *dce  = (uint8_t *)dce_ptr;
     uint16_t trap = *(uint16_t *)(pb + 6u);
@@ -1188,6 +1194,8 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
     if (!st || !pb_ptr)
         return -17;
 
+    usb9_fpu_ensure_vector(&st->fpu);
+
     uint8_t *pb   = (uint8_t *)pb_ptr;
     int16_t  vref = *(int16_t *)(pb + 22u);
     uint16_t cs   = *(uint16_t *)(pb + 26u);
@@ -1250,6 +1258,8 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
     usb9_state_t *st = state_from_dce(dce_ptr);
     if (!st || !pb_ptr)
         return -21; /* statusErr */
+
+    usb9_fpu_ensure_vector(&st->fpu);
 
     uint8_t *pb   = (uint8_t *)pb_ptr;
     int16_t  vref = *(int16_t *)(pb + 22u);
@@ -1315,6 +1325,7 @@ int16_t usb9_driver_close(void *dce_ptr)
                 MAC_JGNE_FILTER = st->orig_gne;
                 st->orig_gne = 0u;
             }
+            usb9_fpu_uninstall(&st->fpu);
             usb9_scsi_uninstall(st);
             usb_int_in_clear_slots(st);
         }

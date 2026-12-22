@@ -273,13 +273,33 @@ SLOT9_DRVR_SRCS := \
 	fw/slot9_usb/usb_hid.c \
 	fw/slot9_usb/usb_msc.c \
 	fw/slot9_usb/usb_scsi_shim.c \
+	fw/slot9_usb/fpu_emu.c \
 	fw/slot9_usb/usb_mac_shim.c
 
-$(BUILD_DIR)/slot9_drvr.elf: $(BUILD_DIR) $(SLOT9_DRVR_SRCS) fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/slot9_drvr.ld
-	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
-		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
-		-Wall -Wextra -Werror \
-		-Wl,-T,fw/slot9_usb/slot9_drvr.ld $(SLOT9_DRVR_SRCS) -lgcc -o $@
+SLOT9_DRVR_OBJS := \
+	$(BUILD_DIR)/slot9_drvr_s.o \
+	$(BUILD_DIR)/slot9_usb_isp1760.o \
+	$(BUILD_DIR)/slot9_usb_hid.o \
+	$(BUILD_DIR)/slot9_usb_msc.o \
+	$(BUILD_DIR)/slot9_usb_scsi_shim.o \
+	$(BUILD_DIR)/slot9_fpu_emu.o \
+	$(BUILD_DIR)/slot9_usb_mac_shim.o
+
+SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer --param=min-pagesize=0 \
+	-Wall -Wextra -Werror
+
+$(BUILD_DIR)/slot9_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slot9_fpu_emu.o: fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slot9_drvr.elf: $(SLOT9_DRVR_OBJS) fw/slot9_usb/slot9_drvr.ld
+	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slot9_usb/slot9_drvr.ld $(SLOT9_DRVR_OBJS) -lgcc -o $@
 	$(M68K_SIZE) $@
 
 $(BUILD_DIR)/slot9_drvr.bin: $(BUILD_DIR)/slot9_drvr.elf
@@ -325,6 +345,10 @@ panomac-m4-xst-check: panomac-m1-xst-check
 test-m5-unit: $(BUILD_DIR) sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c fw/slot9_usb/usb_hid.h fw/slot9_usb/usb9_state.h
 	gcc -O2 -Wall -Wextra -Werror sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c -o $(BUILD_DIR)/test_usb_hid
 	$(BUILD_DIR)/test_usb_hid
+
+test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h
+	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_fpu_emu.c fw/slot9_usb/fpu_emu.c -lm -o $(BUILD_DIR)/test_fpu_emu
+	$(BUILD_DIR)/test_fpu_emu
 
 test-m5-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_m4.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m5.cpp
 	@mkdir -p $(BUILD_DIR)/obj_m5

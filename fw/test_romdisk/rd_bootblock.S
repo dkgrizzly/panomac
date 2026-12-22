@@ -15,6 +15,63 @@ _start:
 
 rd_entry:
     lea     -600(%sp), %sp
+
+    /* 1. Gestalt('fpu ') must report gestalt68882 (2) with zero error */
+    move.l  #0x66707520, %d0        /* 'fpu ' */
+    .short  0xA1AD                  /* _Gestalt */
+    tst.w   %d0
+    bne.w   fail_rd
+    cmpa.l  #2, %a0
+    bne.w   fail_rd
+
+    /* 2. Direct 68882 F-Line instructions (FNOP, FSAVE, FMOVE, FADD, FMUL, FDIV, FSQRT, FMOVEM, FCMP/FBcc) */
+    .short  0xF280, 0x0000          /* fnop */
+    .short  0xF327                  /* fsave -(%sp) */
+    cmpi.w  #0x1F38, (%sp)
+    bne.w   fail_rd
+    .short  0xF35F                  /* frestore (%sp)+ */
+
+    .short  0xF23C, 0x4000, 0x0000, 0x0064  /* fmove.l #100, %fp0 */
+    .short  0xF23C, 0x4080, 0x0000, 0x0019  /* fmove.l #25, %fp1 */
+    .short  0xF200, 0x0422                  /* fadd.x %fp1, %fp0 -> 125 */
+    .short  0xF23C, 0x5023, 0x0004          /* fmul.w #4, %fp0 -> 500 */
+    .short  0xF23C, 0x4020, 0x0000, 0x0005  /* fdiv.l #5, %fp0 -> 100 */
+    .short  0xF200, 0x0004                  /* fsqrt.x %fp0, %fp0 -> 10 */
+    .short  0xF200, 0x6000                  /* fmove.l %fp0, %d0 */
+    cmpi.l  #10, %d0
+    bne.w   fail_rd
+
+    .short  0xF227, 0xE003          /* fmovem.x %fp0-%fp1, -(%sp) */
+    .short  0xF21F, 0xD00C          /* fmovem.x (%sp)+, %fp2-%fp3 */
+    .short  0xF200, 0x0838          /* fcmp.x %fp2, %fp0 */
+    .short  0xF28E, fail_fpu - . - 2 /* fbne fail_fpu */
+
+    /* 3. Real Mac IIci ROM PACK 4 (FP881 at 0x40870ACC): FI2X(300)+FI2X(45)->FX2I == 345 */
+    move.w  #300, 200(%sp)
+    move.w  #45, 202(%sp)
+    pea     200(%sp)                /* src_ptr: i16 300 */
+    pea     204(%sp)                /* dst_ptr: ext80 x1 */
+    move.w  #0x200E, -(%sp)         /* FI2X */
+    jsr     0x40870ACC
+    pea     202(%sp)                /* src_ptr: i16 45 */
+    pea     216(%sp)                /* dst_ptr: ext80 x2 */
+    move.w  #0x200E, -(%sp)         /* FI2X */
+    jsr     0x40870ACC
+    pea     216(%sp)                /* src_ptr: ext80 x2 */
+    pea     204(%sp)                /* dst_ptr: ext80 x1 */
+    clr.w   -(%sp)                  /* FADDX (0x0000) */
+    jsr     0x40870ACC
+    pea     204(%sp)                /* src_ptr: ext80 x1 */
+    pea     228(%sp)                /* dst_ptr: i16 result */
+    move.w  #0x2010, -(%sp)         /* FX2I */
+    jsr     0x40870ACC
+    cmpi.w  #345, 228(%sp)
+    bne.s   fail_fpu
+    bra.s   rd_disk_check
+fail_fpu:
+    bra.w   fail_rd
+
+rd_disk_check:
     move.w  0x0210, %d6             /* BootDrive */
     move.l  0x030A, %a2             /* DrvQHdr.qHead */
 1:
