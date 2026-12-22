@@ -273,6 +273,8 @@ SLOT9_DRVR_SRCS := \
 	fw/slot9_usb/usb_hid.c \
 	fw/slot9_usb/usb_msc.c \
 	fw/slot9_usb/usb_scsi_shim.c \
+	fw/slot9_usb/usb_floppy_cache.c \
+	fw/slot9_usb/usb_ramdisk.c \
 	fw/slot9_usb/fpu_emu.c \
 	fw/slot9_usb/usb_mac_shim.c
 
@@ -283,6 +285,7 @@ SLOT9_DRVR_OBJS := \
 	$(BUILD_DIR)/slot9_usb_msc.o \
 	$(BUILD_DIR)/slot9_usb_scsi_shim.o \
 	$(BUILD_DIR)/slot9_usb_floppy_cache.o \
+	$(BUILD_DIR)/slot9_usb_ramdisk.o \
 	$(BUILD_DIR)/slot9_fpu_emu.o \
 	$(BUILD_DIR)/slot9_usb_mac_shim.o
 
@@ -293,7 +296,7 @@ SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
 $(BUILD_DIR)/slot9_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
+$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slot9_fpu_emu.o: fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
@@ -354,6 +357,10 @@ test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slot9_usb/fpu_emu.c fw/sl
 test-fcache-unit: $(BUILD_DIR) sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb9_state.h
 	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c -o $(BUILD_DIR)/test_floppy_cache
 	$(BUILD_DIR)/test_floppy_cache
+
+test-ramdisk-unit: $(BUILD_DIR) sim/host/test_ramdisk.c fw/common/hfs_fmt.c fw/common/hfs_fmt.h fw/slot9_usb/usb_ramdisk.c fw/slot9_usb/usb_ramdisk.h fw/slot9_usb/usb9_state.h
+	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_ramdisk.c fw/common/hfs_fmt.c fw/slot9_usb/usb_ramdisk.c -o $(BUILD_DIR)/test_ramdisk
+	$(BUILD_DIR)/test_ramdisk
 
 test-m5-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_m4.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_m5.cpp
 	@mkdir -p $(BUILD_DIR)/obj_m5
@@ -537,31 +544,45 @@ panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_dec
 			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
 	fi
 
-$(BUILD_DIR)/panomac_cdev.elf: $(BUILD_DIR) fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h
+$(BUILD_DIR)/panoram_init.elf: $(BUILD_DIR) fw/init_panoram/init.ld fw/init_panoram/init_entry.S fw/init_panoram/init_main.c fw/common/hfs_fmt.c fw/common/hfs_fmt.h fw/common/mac_rd_client.h
 	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
 		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
 		-Wall -Wextra -Werror \
-		-Wl,-T,fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c -lgcc -o $@
+		-Wl,-T,fw/init_panoram/init.ld fw/init_panoram/init_entry.S fw/init_panoram/init_main.c fw/common/hfs_fmt.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panoram_init.bin: $(BUILD_DIR)/panoram_init.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+panoram-init: $(BUILD_DIR)/panoram_init.bin
+
+$(BUILD_DIR)/panomac_cdev.elf: $(BUILD_DIR) fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h fw/common/hfs_fmt.c fw/common/hfs_fmt.h fw/common/mac_rd_client.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panomac/cdev.ld fw/cdev_panomac/cdev_entry.S fw/cdev_panomac/cdev_main.c fw/cdev_panomac/panomac_ui.c fw/common/hfs_fmt.c -lgcc -o $@
 	$(M68K_SIZE) $@
 
 $(BUILD_DIR)/panomac_cdev.bin: $(BUILD_DIR)/panomac_cdev.elf
 	$(M68K_OBJCOPY) -O binary -j .text $< $@
 
-$(BUILD_DIR)/panomac_app.elf: $(BUILD_DIR) fw/cdev_panomac/app.ld fw/cdev_panomac/app_entry.S fw/cdev_panomac/app_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h
+$(BUILD_DIR)/panomac_app.elf: $(BUILD_DIR) fw/cdev_panomac/app.ld fw/cdev_panomac/app_entry.S fw/cdev_panomac/app_main.c fw/cdev_panomac/panomac_ui.c fw/cdev_panomac/panomac_ui.h fw/common/hfs_fmt.c fw/common/hfs_fmt.h fw/common/mac_rd_client.h
 	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
 		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
 		-Wall -Wextra -Werror \
-		-Wl,-T,fw/cdev_panomac/app.ld fw/cdev_panomac/app_entry.S fw/cdev_panomac/app_main.c fw/cdev_panomac/panomac_ui.c -lgcc -o $@
+		-Wl,-T,fw/cdev_panomac/app.ld fw/cdev_panomac/app_entry.S fw/cdev_panomac/app_main.c fw/cdev_panomac/panomac_ui.c fw/common/hfs_fmt.c -lgcc -o $@
 	$(M68K_SIZE) $@
 
 $(BUILD_DIR)/panomac_app.bin: $(BUILD_DIR)/panomac_app.elf
 	$(M68K_OBJCOPY) -O binary -j .text $< $@
 
-panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin tools/mk_cdev_pkg.py
+panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin tools/mk_cdev_pkg.py
 	$(PYTHON) tools/mk_cdev_pkg.py --cdev-bin $(BUILD_DIR)/panomac_cdev.bin \
 		--macbin-out $(BUILD_DIR)/PanoMac.cdev.bin \
 		--app-bin $(BUILD_DIR)/panomac_app.bin \
 		--app-macbin-out $(BUILD_DIR)/PanoMacApp.bin \
+		--init-bin $(BUILD_DIR)/panoram_init.bin \
+		--init-macbin-out $(BUILD_DIR)/PanoRAM.bin \
 		--dsk-out $(BUILD_DIR)/panomac_tools.dsk
 
 test-cdev-unit: panomac-cdev

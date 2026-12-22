@@ -73,6 +73,8 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define MAX_ROM_BYTES     0x00080000U
 #define MAX_RD_BYTES      0x00400000U
 #define MAX_RD_LZ4        0x002F0000U
+#define SYS_RD_FLAG_FLASH (1U << 30)
+#define SYS_RD_FLAG_ACTIVE (1U << 31)
 
 #define IDT_WORD_640X480  0x325CACU
 #define IDT_WORD_1024X768 0x331C8AU
@@ -411,8 +413,7 @@ void boot_main(void)
         }
     }
 
-    /* Unpack optional 4 MB Flash PMRD ROM disk into LPDDR $0190_0000..$01CF_FFFF */
-    GPIO_OUT = 0x76U; /* Cyan LED: PMRD ROM disk unpack */
+    /* Probe optional 4 MB Flash PMRD header only; defer LZ4 unpack to Slot $9 on demand */
     SYS_ROMDISK = 0U;
     SYS_RD_PAGE = 0U;
     {
@@ -421,17 +422,9 @@ void boot_main(void)
         if (rdhdr[0] == PMRD_MAGIC) {
             uint32_t rd_raw = rdhdr[1];
             uint32_t rd_lz4 = rdhdr[2];
-            uint32_t rd_exp = rdhdr[3];
-            uint32_t rd_sum = 0U;
             if (rd_raw > 0U && rd_raw <= MAX_RD_BYTES && (rd_raw & 511U) == 0U &&
                 rd_lz4 > 0U && rd_lz4 <= MAX_RD_LZ4) {
-                spi_read_flash(rd_off + 16U, (uint32_t *)SPI_STAGING, rd_lz4);
-                if (lz4_decompress_block(SPI_STAGING, rd_lz4, ROMDISK_DST, MAX_RD_BYTES) != (int)rd_raw)
-                    fail_halt("ERR RDLZ\r\n");
-                rd_sum = sum_words((const uint32_t *)ROMDISK_DST, rd_raw >> 2);
-                if (rd_sum != rd_exp)
-                    fail_halt("ERR RDSUM\r\n");
-                SYS_ROMDISK = rd_raw >> 9;
+                SYS_ROMDISK = (rd_raw >> 9) | SYS_RD_FLAG_FLASH;
                 uart_puts("ROMDISK OK\r\n");
             }
         }
@@ -474,13 +467,13 @@ void boot_main(void)
                 uart_puts("PRAM SEED\r\n");
             } else if ((SYS_CTRL & SYS_SLOT9_EN) != 0U) {
                 static const uint8_t s9_pram_addrs[] = {
-                    0x00U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U,
+                    0x00U, 0x01U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U,
                     0x0CU, 0x0DU, 0x0EU, 0x0FU,
                     0x10U, 0x11U, 0x12U, 0x13U,
                     0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x7BU
                 };
                 static const uint8_t s9_pram_vals[] = {
-                    0xA8U, 0x22U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
+                    0xA8U, 0x80U, 0x22U, 0xCCU, 0x0AU, 0xCCU, 0x0AU,
                     0x4EU, 0x75U, 0x4DU, 0x63U,
                     0x13U, 0x88U, 0x00U, 0x4CU,
                     0x00U, 0x01U, 0x00U, 0x00U, 0x09U, 0x80U

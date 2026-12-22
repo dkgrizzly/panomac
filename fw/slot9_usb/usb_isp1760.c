@@ -36,7 +36,7 @@
 
 #define ISP_INT_PTD0_OFF   0x0800u
 #define ISP_ATL_PTD0_OFF   0x0C00u
-#define ISP_ATL_PAY_OFF    0x1000u
+#define ISP_ATL_PAY_OFF    0x2400u
 #define ISP_INT_PAY_OFF    0x2000u
 
 #define TOK_OUT            0u
@@ -337,7 +337,7 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
         int      timed_out = 0;
 
         while ((isp_rd32(st, ISP_ATL_DONE) & 1u) == 0u) {
-            delay_us(20u);
+            delay_us((polls < 8u) ? 4u : 20u);
             if ((++polls & 3u) == 0u) {
                 isp_ptd_read(st, ISP_ATL_PTD0_OFF, ptd_rb, 4u);
                 if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
@@ -535,7 +535,7 @@ int usb_int_in_poll_slot(usb9_state_t *st, usb_device_t *dev, uint8_t ep_idx, ui
     st->bus.int_done_latch |= isp_rd32(st, ISP_INT_DONE);
     uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
     int done = ((st->bus.int_done_latch & mask) != 0u);
-    if (!done) {
+    if (!done && (st->poll_count & 3u) == 0u) {
         isp_ptd_read(st, ptd_off, ptd_rb, 4u);
         if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
             done = 1;
@@ -948,57 +948,75 @@ int usb_poll_hotplug(usb9_state_t *st)
     }
 
     int changed = 0;
-    for (uint8_t i = 0u; i < USB_MAX_DEVS; i++) {
+    uint8_t scanned = 0u;
+    for (uint8_t step = 0u; step < USB_MAX_DEVS && !scanned; step++) {
+        uint8_t i = st->bus.hp_dev_idx;
+        if (i >= USB_MAX_DEVS)
+            i = 0u;
         usb_device_t *dev = &st->bus.devs[i];
-        if (dev->addr == 0u || !dev->is_hub || dev->hub_ports == 0u)
+        if (dev->addr == 0u || !dev->is_hub || dev->hub_ports == 0u) {
+            st->bus.hp_dev_idx = (uint8_t)((i + 1u) % USB_MAX_DEVS);
+            st->bus.hp_port    = 1u;
             continue;
-        for (uint8_t p = 1u; p <= dev->hub_ports; p++) {
-            uint8_t pst[4] = {0, 0, 0, 0};
-            if (usb_ctrl_xfer(st, dev, 0xA3u, 0x00u, 0u, p, pst, 4u) < 4)
-                continue;
-            uint16_t ps   = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
-            uint16_t pc   = (uint16_t)pst[2] | ((uint16_t)pst[3] << 8);
-            int      conn = (ps & 1u) ? 1 : 0;
-            int      had  = port_has_child(&st->bus, dev->addr, p);
-            if ((pc & 1u) == 0u && conn == had)
-                continue;
+        }
+        uint8_t p = st->bus.hp_port;
+        if (p < 1u || p > dev->hub_ports)
+            p = 1u;
 
-            (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 16u, p, 0, 0u);
-            (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 17u, p, 0, 0u);
-            if (had) {
-                usb_uart_puts("USB: disconnect p");
-                usb_uart_putc((char)('0' + (dev->addr % 10u)));
-                usb_uart_putc('.');
-                usb_uart_putc((char)('0' + (p % 10u)));
-                usb_uart_puts("\r\n");
-                remove_port_subtree(&st->bus, dev->addr, p);
-                changed = 1;
-            }
-            if (conn) {
-                delay_ms(10u);
-                (void)usb_ctrl_xfer(st, dev, 0x23u, 0x03u, 4u, p, 0, 0u);
-                delay_ms(20u);
-                for (int t = 0; t < 10; t++) {
-                    if (usb_ctrl_xfer(st, dev, 0xA3u, 0x00u, 0u, p, pst, 4u) >= 4) {
-                        ps = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
-                        if ((ps & (1u << 4)) == 0u && (ps & (1u << 1)) != 0u)
-                            break;
-                    }
-                    delay_ms(5u);
+        scanned = 1u;
+        if (p >= dev->hub_ports) {
+            st->bus.hp_dev_idx = (uint8_t)((i + 1u) % USB_MAX_DEVS);
+            st->bus.hp_port    = 1u;
+        } else {
+            st->bus.hp_dev_idx = i;
+            st->bus.hp_port    = (uint8_t)(p + 1u);
+        }
+
+        uint8_t pst[4] = {0, 0, 0, 0};
+        if (usb_ctrl_xfer(st, dev, 0xA3u, 0x00u, 0u, p, pst, 4u) < 4)
+            continue;
+        uint16_t ps   = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
+        uint16_t pc   = (uint16_t)pst[2] | ((uint16_t)pst[3] << 8);
+        int      conn = (ps & 1u) ? 1 : 0;
+        int      had  = port_has_child(&st->bus, dev->addr, p);
+        if ((pc & 1u) == 0u && conn == had)
+            continue;
+
+        (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 16u, p, 0, 0u);
+        (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 17u, p, 0, 0u);
+        if (had) {
+            usb_uart_puts("USB: disconnect p");
+            usb_uart_putc((char)('0' + (dev->addr % 10u)));
+            usb_uart_putc('.');
+            usb_uart_putc((char)('0' + (p % 10u)));
+            usb_uart_puts("\r\n");
+            remove_port_subtree(&st->bus, dev->addr, p);
+            changed = 1;
+        }
+        if (conn) {
+            delay_ms(10u);
+            (void)usb_ctrl_xfer(st, dev, 0x23u, 0x03u, 4u, p, 0, 0u);
+            delay_ms(20u);
+            for (int t = 0; t < 10; t++) {
+                if (usb_ctrl_xfer(st, dev, 0xA3u, 0x00u, 0u, p, pst, 4u) >= 4) {
+                    ps = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
+                    if ((ps & (1u << 4)) == 0u && (ps & (1u << 1)) != 0u)
+                        break;
                 }
-                (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 20u, p, 0, 0u);
-
-                uint8_t cspd = USB_SPEED_FULL;
-                if (ps & (1u << 9))
-                    cspd = USB_SPEED_LOW;
-                else if (ps & (1u << 10))
-                    cspd = USB_SPEED_HIGH;
-
-                uint8_t c_hub  = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? dev->addr : dev->tt_hub;
-                uint8_t c_port = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? p : dev->tt_port;
-                (void)enum_usb_dev(st, cspd, dev->addr, p, c_hub, c_port, 1u);
-                changed = 1;
+                delay_ms(5u);
             }
+            (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 20u, p, 0, 0u);
+
+            uint8_t cspd = USB_SPEED_FULL;
+            if (ps & (1u << 9))
+                cspd = USB_SPEED_LOW;
+            else if (ps & (1u << 10))
+                cspd = USB_SPEED_HIGH;
+
+            uint8_t c_hub  = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? dev->addr : dev->tt_hub;
+            uint8_t c_port = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? p : dev->tt_port;
+            (void)enum_usb_dev(st, cspd, dev->addr, p, c_hub, c_port, 1u);
+            changed = 1;
         }
     }
     return changed;

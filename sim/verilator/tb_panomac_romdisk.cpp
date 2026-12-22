@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoMac M9 Verilator ROM Disk Testbench (PMRD SPI Unpack + Boot Without USB)
+// PanoMac M10 Verilator On-Demand ROM Disk Testbench ('?' Prompt + 'R' Key Boot -> PM9R)
 
 #include "Vpanomac_sim_top.h"
 #include "verilated.h"
+#include "isp1760_kbd_model.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -44,7 +45,7 @@ struct SpiFlashModel {
             if (++rx_bits == 8) {
                 uint8_t b = rx_shift;
                 rx_bits = 0;
-                if (st == ST_CMD) { cmd = b; st = (cmd == 0x03u) ? ST_A2 : ST_DATA; }
+                if (st == ST_CMD) { cmd = b; addr = 0; st = (cmd == 0x03u) ? ST_A2 : ST_DATA; }
                 else if (st == ST_A2) { addr = static_cast<uint32_t>(b) << 16; st = ST_A1; }
                 else if (st == ST_A1) { addr |= static_cast<uint32_t>(b) << 8; st = ST_A0; }
                 else if (st == ST_A0) { addr |= static_cast<uint32_t>(b); st = ST_DATA; }
@@ -53,6 +54,13 @@ struct SpiFlashModel {
             if (st == ST_DATA && cmd == 0x03u) {
                 if (tx_bits == 0) { tx_shift = mem[addr % mem.size()]; addr++; tx_bits = 8; }
                 else tx_shift <<= 1;
+                tx_bits--;
+            } else if (st == ST_DATA && cmd == 0x9Fu) {
+                if (tx_bits == 0) {
+                    static const uint8_t jedec[3] = {0xC2u, 0x20u, 0x16u};
+                    tx_shift = (addr < 3u) ? jedec[addr++] : 0xFFu;
+                    tx_bits = 8;
+                } else tx_shift <<= 1;
                 tx_bits--;
             } else {
                 tx_shift = 0xFFu;
@@ -89,6 +97,39 @@ struct UartRx {
     }
 };
 
+inline uint32_t read_u32_be(const std::vector<uint32_t> &ram, uint32_t byte_addr) {
+    return ram[(byte_addr >> 2) % kLpddrWords];
+}
+
+// Checks whether the centered 176x24 prompt box (x=232..407, y=272..295 @ 640x480)
+// across 1/2/4/8 bpp has its 1px black border, white interior margins, and glyph pixels.
+bool check_prompt_box_rendered(const std::vector<uint32_t> &ram) {
+    for (uint32_t dshift = 0u; dshift < 4u; dshift++) {
+        uint32_t rb = 80u << dshift;
+        uint32_t x0 = 32u << dshift; // x=256 (32-bit word aligned at every depth)
+        uint32_t x1 = 48u << dshift; // x=384
+        bool ok = true;
+        for (uint32_t a = 272u * rb + x0; a < 272u * rb + x1; a += 4u) {
+            if (read_u32_be(ram, a) != 0xFFFFFFFFu) { ok = false; break; }
+        }
+        if (!ok) continue;
+        for (uint32_t a = 295u * rb + x0; a < 295u * rb + x1; a += 4u) {
+            if (read_u32_be(ram, a) != 0xFFFFFFFFu) { ok = false; break; }
+        }
+        if (!ok) continue;
+        for (uint32_t a = 274u * rb + x0; a < 274u * rb + x1; a += 4u) {
+            if (read_u32_be(ram, a) != 0x00000000u) { ok = false; break; }
+        }
+        if (!ok) continue;
+        uint32_t text_or = 0u;
+        for (uint32_t a = 284u * rb + (36u << dshift); a < 284u * rb + (44u << dshift); a += 4u)
+            text_or |= read_u32_be(ram, a);
+        if (text_or != 0u)
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -97,6 +138,7 @@ int main(int argc, char **argv) {
 
     Vpanomac_sim_top top;
     SpiFlashModel flash(flash_path);
+    Isp1760KbdModel usb;
     UartRx uart;
     std::vector<uint32_t> lpddr(kLpddrWords, 0);
 
@@ -112,10 +154,12 @@ int main(int argc, char **argv) {
     top.sim_uhub_scl_i = 1; top.sim_uhub_sda_i = 1;
     top.eval();
 
-    constexpr uint64_t kMaxCycles = 300000000ULL;
+    constexpr uint64_t kMaxCycles = 350000000ULL;
     uint32_t last_pc = 0, last_scratch = 0, bad_scratch = 0;
     int bad_delay = -1;
-    bool seen_boot_done = false, seen_rom_entry = false, seen_pm9o = false, passed = false;
+    bool seen_boot_done = false, seen_rom_entry = false, seen_pm9o = false;
+    bool seen_prompt = false, sent_r_key = false, passed = false;
+    uint64_t next_diag_cyc = 0;
 
     for (uint64_t cyc = 0; cyc < kMaxCycles; cyc++) {
         if (cyc == 10) top.rst_n = 1;
@@ -164,8 +208,50 @@ int main(int argc, char **argv) {
 
         top.clk_25 = 1; top.pix_clk = 1;
         top.spi_miso = flash.step(top.spi_cs_n, top.spi_clk, top.spi_mosi);
+        top.sim_usb_d_i = usb.step(top.usb_cs_n, top.usb_rd_n, top.usb_wr_n,
+                                   top.usb_a, top.sim_usb_d_o, top.sim_usb_d_oe);
+        top.sim_uhub_scl_i = top.sim_uhub_scl_oe_n ? 1 : 0;
+        top.sim_uhub_sda_i = top.sim_uhub_sda_oe_n ? 1 : 0;
         top.eval();
         uart.step(top.uart_txd);
+
+        if ((cyc & 0x3FFu) == 0u)
+            usb.tick_int_ptds();
+
+        if (seen_pm9o && !seen_prompt && (cyc & 0xFFFFu) == 0u) {
+            if (next_diag_cyc == 0)
+                next_diag_cyc = cyc + 15000000ULL;
+            if (cyc >= next_diag_cyc) {
+                next_diag_cyc = cyc + 15000000ULL;
+                std::printf("[RD diag cyc=%llu] pc=0x%08X vcb=0x%08X ticks=0x%08X scrn=0x%08X v1=0x%08X.%08X v8=0x%08X\n",
+                            static_cast<unsigned long long>(cyc), last_pc,
+                            read_u32_be(lpddr, 0x01000358u),
+                            read_u32_be(lpddr, 0x0100016Au),
+                            read_u32_be(lpddr, 0x01000824u),
+                            read_u32_be(lpddr, 224u * 80u + 36u),
+                            read_u32_be(lpddr, 224u * 80u + 40u),
+                            read_u32_be(lpddr, 224u * 640u + 304u));
+                std::fflush(stdout);
+            }
+            if (check_prompt_box_rendered(lpddr)) {
+                seen_prompt = true;
+                std::printf("[RD cyc=%llu] Detected 'Press R for ROM Disk' prompt on '?' screen\n",
+                            static_cast<unsigned long long>(cyc));
+                std::fflush(stdout);
+                if (!sent_r_key && usb.kbd_int_armed) {
+                    usb.push_key_report(0x15u); // Press 'R'
+                    usb.push_key_report(0x00u); // Release
+                    sent_r_key = true;
+                    std::printf("[RD cyc=%llu] Injected USB HID 'R' keypress\n",
+                                static_cast<unsigned long long>(cyc));
+                    std::fflush(stdout);
+                }
+            }
+        } else if (seen_prompt && !sent_r_key && usb.kbd_int_armed) {
+            usb.push_key_report(0x15u);
+            usb.push_key_report(0x00u);
+            sent_r_key = true;
+        }
 
         if (top.dbg_sys_scratch != last_scratch) {
             last_scratch = top.dbg_sys_scratch;
@@ -178,7 +264,7 @@ int main(int argc, char **argv) {
                 if (bad_delay < 0) bad_delay = 16;
             }
             if (last_scratch == 0x504D3952u) {
-                passed = seen_pm9o;
+                passed = seen_pm9o && seen_prompt && sent_r_key;
                 break;
             }
         }
@@ -192,6 +278,8 @@ int main(int argc, char **argv) {
         top.clk_25 = 0; top.pix_clk = 0;
         top.mem_rvalid = next_rvalid; top.mem_rdata = next_rdata; top.mem_ready = next_ready;
         top.spi_miso = flash.step(top.spi_cs_n, top.spi_clk, top.spi_mosi);
+        top.sim_usb_d_i = usb.step(top.usb_cs_n, top.usb_rd_n, top.usb_wr_n,
+                                   top.usb_a, top.sim_usb_d_o, top.sim_usb_d_oe);
         top.eval();
 
         if (top.dbg_cpu_fetch) last_pc = top.dbg_cpu_addr;
@@ -210,11 +298,13 @@ int main(int argc, char **argv) {
 
     if (!passed || uart.log.find("SLOT9 OK") == std::string::npos ||
         uart.log.find("ROMDISK OK") == std::string::npos) {
-        std::fprintf(stderr, "FAIL: tb_panomac_romdisk (pm9o=%d scratch=0x%08X pc=0x%08X)\n",
-                     seen_pm9o ? 1 : 0, last_scratch, last_pc);
+        std::fprintf(stderr,
+                     "FAIL: tb_panomac_romdisk (pm9o=%d prompt=%d sent_r=%d scratch=0x%08X pc=0x%08X)\n",
+                     seen_pm9o ? 1 : 0, seen_prompt ? 1 : 0, sent_r_key ? 1 : 0,
+                     last_scratch, last_pc);
         return 1;
     }
 
-    std::printf("PASS: tb_panomac_romdisk (ROMDISK OK, SLOT9 OK, PM9O, PM9R page-cross R/W)\n");
+    std::printf("PASS: tb_panomac_romdisk (ROMDISK OK, SLOT9 OK, '?' prompt rendered, 'R' boot -> PM9R)\n");
     return 0;
 }

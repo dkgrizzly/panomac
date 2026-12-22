@@ -1,62 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Shared PanoMac Display & PRAM UI implementation for 'cdev' and Standalone App */
+/* Shared PanoMac Display, PRAM & RAM Disk UI for 'cdev' and Standalone App */
 
 #include "panomac_ui.h"
-
-static int16_t mac_pb_open(const uint8_t *pname, int16_t *ref_out)
-{
-    uint8_t pb[52];
-    for (uint32_t i = 0u; i < 52u; i++)
-        pb[i] = 0u;
-    *(const uint8_t **)(pb + 18u) = pname;
-    pb[27] = 0u; /* fsCurPerm */
-    register uint32_t a0 __asm__("a0") = (uint32_t)(uintptr_t)pb;
-    register uint32_t d0 __asm__("d0");
-    __asm__ volatile (
-        ".short 0xA000\n\t" /* _Open */
-        : "+a"(a0), "=d"(d0)
-        :
-        : "d1", "d2", "a1", "cc", "memory"
-    );
-    if ((int16_t)d0 == 0 && ref_out)
-        *ref_out = *(int16_t *)(pb + 24u);
-    return (int16_t)d0;
-}
-
-static int16_t mac_pb_ctl_status(int16_t ref_num, uint16_t cs, uint8_t *param22, uint8_t is_ctl)
-{
-    uint8_t pb[52];
-    for (uint32_t i = 0u; i < 52u; i++)
-        pb[i] = 0u;
-    *(int16_t *)(pb + 24u)  = ref_num;
-    *(uint16_t *)(pb + 26u) = cs;
-    if (param22) {
-        for (uint32_t i = 0u; i < 22u; i++)
-            pb[28u + i] = param22[i];
-    }
-    register uint32_t a0 __asm__("a0") = (uint32_t)(uintptr_t)pb;
-    register uint32_t d0 __asm__("d0");
-    if (is_ctl) {
-        __asm__ volatile (
-            ".short 0xA004\n\t" /* _Control */
-            : "+a"(a0), "=d"(d0)
-            :
-            : "d1", "d2", "a1", "cc", "memory"
-        );
-    } else {
-        __asm__ volatile (
-            ".short 0xA005\n\t" /* _Status */
-            : "+a"(a0), "=d"(d0)
-            :
-            : "d1", "d2", "a1", "cc", "memory"
-        );
-    }
-    if (param22) {
-        for (uint32_t i = 0u; i < 22u; i++)
-            param22[i] = pb[28u + i];
-    }
-    return (int16_t)d0;
-}
 
 static void mac_get_port(void **port_out)
 {
@@ -344,15 +289,21 @@ static void set_status_cstr(const pcd_state_t *st, const char *s)
     set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_STATUS), s);
 }
 
-static void disable_ditem(void *dlog, int16_t item_no, uint8_t is_ctrl)
+static void set_hint_cstr(const pcd_state_t *st, const char *s)
+{
+    set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_HINT), s);
+}
+
+static void set_ditem_enabled(void *dlog, int16_t item_no, uint8_t is_ctrl, uint8_t enabled)
 {
     int16_t itype = 0;
     void **ih = 0;
     mac_rect_t box;
     mac_get_ditem(dlog, item_no, &itype, &ih, &box);
     if (is_ctrl && ih)
-        mac_hilite_control(ih, 255);
-    mac_set_ditem(dlog, item_no, (int16_t)(itype | 0x80), ih, &box);
+        mac_hilite_control(ih, enabled ? 0 : 255);
+    int16_t new_type = enabled ? (int16_t)(itype & ~0x80) : (int16_t)(itype | 0x80);
+    mac_set_ditem(dlog, item_no, new_type, ih, &box);
 }
 
 static void update_idle_status(const pcd_state_t *st)
@@ -374,6 +325,44 @@ static void update_idle_status(const pcd_state_t *st)
     } else {
         set_status_cstr(st, "Active: 640x480");
     }
+}
+
+static void refresh_ramdisk_ui(pcd_state_t *st)
+{
+    if (!st->detected) {
+        set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_RD_STATUS), "");
+        set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_MOUNT), 1u, 0u);
+        set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_ERASE), 1u, 0u);
+        set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_RELOAD), 1u, 0u);
+        return;
+    }
+
+    for (uint32_t i = 0u; i < sizeof(st->rd); i++)
+        ((uint8_t *)&st->rd)[i] = 0u;
+    if (mac_rd_query_info(st->ref_num, &st->rd) != 0) {
+        set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_RD_STATUS), "RAM Disk: Unavailable");
+        set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_MOUNT), 1u, 0u);
+        set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_ERASE), 1u, 0u);
+        set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_RELOAD), 1u, 0u);
+        return;
+    }
+
+    uint8_t mounted   = (st->rd.flags & RD_FLG_MOUNTED) != 0u;
+    uint8_t is_boot   = (st->rd.flags & RD_FLG_IS_BOOT) != 0u;
+    uint8_t has_flash = (st->rd.flags & RD_FLG_FLASH_HAS_IMG) != 0u;
+
+    if (is_boot)
+        set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_RD_STATUS), "RAM Disk: Startup Volume");
+    else if (mounted)
+        set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_RD_STATUS), "RAM Disk: Mounted");
+    else if (st->rd.blocks > 0u)
+        set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_RD_STATUS), "RAM Disk: Unmounted (Prefilled)");
+    else
+        set_item_cstr(st->dlog, (int16_t)(st->num_items + ITEM_RD_STATUS), "RAM Disk: Uninitialized (4 MB)");
+
+    set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_MOUNT),  1u, mounted ? 0u : 1u);
+    set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_ERASE),  1u, is_boot ? 0u : 1u);
+    set_ditem_enabled(st->dlog, (int16_t)(st->num_items + ITEM_RD_RELOAD), 1u, (!has_flash || is_boot) ? 0u : 1u);
 }
 
 static int query_driver_cfg(int16_t ref_num, uint8_t *active, uint8_t *saved,
@@ -453,13 +442,14 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
     }
 
     if (!st->detected) {
-        disable_ditem(dlog, (int16_t)(num_items + ITEM_LISTBOX), 0u);
-        disable_ditem(dlog, (int16_t)(num_items + ITEM_SAVE_PRAM), 1u);
-        disable_ditem(dlog, (int16_t)(num_items + ITEM_RESTART), 1u);
-        set_item_cstr(dlog, (int16_t)(num_items + ITEM_HINT), "");
+        set_ditem_enabled(dlog, (int16_t)(num_items + ITEM_LISTBOX), 0u, 0u);
+        set_ditem_enabled(dlog, (int16_t)(num_items + ITEM_SAVE_PRAM), 1u, 0u);
+        set_ditem_enabled(dlog, (int16_t)(num_items + ITEM_RESTART), 1u, 0u);
+        set_hint_cstr(st, "");
     }
 
     update_idle_status(st);
+    refresh_ramdisk_ui(st);
     mac_set_port(save_port);
 }
 
@@ -520,6 +510,36 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
         mac_set_port(save_port);
         mac_shutdown(SD_RESTART);
         return;
+    } else if (local_item == ITEM_RD_MOUNT) {
+        int16_t rc = mac_rd_mount_or_format(st->ref_num, 0u, 0u);
+        set_hint_cstr(st, (rc == 0) ? "RAM Disk mounted." : "Mount failed!");
+        refresh_ramdisk_ui(st);
+    } else if (local_item == ITEM_RD_ERASE || local_item == ITEM_RD_RELOAD) {
+        if ((st->rd.flags & RD_FLG_IS_BOOT) != 0u) {
+            set_hint_cstr(st, "Cannot modify Startup Volume.");
+            mac_set_port(save_port);
+            return;
+        }
+        if ((st->rd.flags & RD_FLG_MOUNTED) != 0u && st->rd.drv_num > 0) {
+            if (mac_unmount_vol(st->rd.drv_num) != 0) {
+                set_hint_cstr(st, "RAM Disk is busy.");
+                mac_set_port(save_port);
+                return;
+            }
+        }
+        if (local_item == ITEM_RD_ERASE) {
+            int16_t rc = mac_rd_mount_or_format(st->ref_num, 8192u, 1u);
+            set_hint_cstr(st, (rc == 0) ? "RAM Disk formatted (4 MB)." : "Erase failed!");
+        } else {
+            int16_t rc = mac_pb_ctl_status(st->ref_num, PANOMAC_CS_RD_RELOAD, 0, 1u);
+            if (rc == 0) {
+                (void)mac_rd_query_info(st->ref_num, &st->rd);
+                if (st->rd.drv_num > 0)
+                    rc = mac_mount_vol(st->rd.drv_num);
+            }
+            set_hint_cstr(st, (rc == 0) ? "Reloaded from SPI flash." : "Reload failed!");
+        }
+        refresh_ramdisk_ui(st);
     }
 
     mac_set_port(save_port);

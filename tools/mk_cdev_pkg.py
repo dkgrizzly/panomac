@@ -15,6 +15,10 @@ APP_CREATOR = b"PnMa"
 APP_TYPE = b"APPL"
 APP_NAME = b"PanoMac App"
 
+INIT_CREATOR = b"PnRm"
+INIT_TYPE = b"INIT"
+INIT_NAME = b"PanoRAM"
+
 VOL_NAME = b"PanoMac Tools"
 MAC_EPOCH_STAMP = 0xA8000000
 
@@ -34,15 +38,19 @@ def pstr(b: bytes) -> bytes:
 
 
 def build_ditl(x_offset: int = 0) -> bytes:
-    """Build Classic Mac DITL for PanoMac UI items 1..7."""
+    """Build Classic Mac DITL for PanoMac UI items 1..11 (Display, PRAM, and RAM Disk)."""
     items = [
-        ((10, 98 + x_offset, 26, 312 + x_offset), 0x88, b"PanoMac Display & PRAM"),
-        ((30, 98 + x_offset, 44, 240 + x_offset), 0x88, b"Monitor Resolution:"),
-        ((48, 98 + x_offset, 120, 312 + x_offset), 0x00, b""),
-        ((126, 98 + x_offset, 142, 312 + x_offset), 0x88, b"Status"),
-        ((150, 98 + x_offset, 170, 198 + x_offset), 0x04, b"Save PRAM"),
-        ((150, 210 + x_offset, 170, 312 + x_offset), 0x04, b"Restart Now"),
-        ((178, 98 + x_offset, 194, 312 + x_offset), 0x88, b"Changes apply on Restart."),
+        ((6, 98 + x_offset, 20, 312 + x_offset), 0x88, b"PanoMac Display & PRAM"),
+        ((22, 98 + x_offset, 35, 240 + x_offset), 0x88, b"Monitor Resolution:"),
+        ((38, 98 + x_offset, 84, 312 + x_offset), 0x00, b""),
+        ((88, 98 + x_offset, 102, 312 + x_offset), 0x88, b"Status"),
+        ((106, 98 + x_offset, 126, 198 + x_offset), 0x04, b"Save PRAM"),
+        ((106, 210 + x_offset, 126, 312 + x_offset), 0x04, b"Restart Now"),
+        ((132, 98 + x_offset, 146, 312 + x_offset), 0x88, b"RAM Disk:"),
+        ((150, 98 + x_offset, 170, 164 + x_offset), 0x04, b"Mount"),
+        ((150, 172 + x_offset, 170, 238 + x_offset), 0x04, b"Erase"),
+        ((150, 246 + x_offset, 170, 312 + x_offset), 0x04, b"Reload"),
+        ((176, 98 + x_offset, 192, 312 + x_offset), 0x88, b"Changes apply on Restart."),
     ]
     out = bytearray(struct.pack(">H", len(items) - 1))
     for rect, kind, text in items:
@@ -202,6 +210,45 @@ def build_app_rsrc_fork(app_code: bytes) -> bytes:
     ])
 
 
+def build_init_icon() -> bytes:
+    """32x32 1bpp RAM-disk icon + mask ('ICN#' = 256 bytes)."""
+    icon = bytearray(128)
+    mask = bytearray(128)
+    for y in range(4, 28):
+        if y in (4, 27):
+            row = 0x3FFFFFFC
+        elif y in (6, 7, 24, 25):
+            row = 0x20000004 | 0x05555540
+        elif 9 <= y <= 22:
+            if y in (9, 22):
+                row = 0x23FFFFC4
+            elif 12 <= y <= 19:
+                row = 0x223FFCC4
+            else:
+                row = 0x22000044
+        else:
+            row = 0x20000004
+        struct.pack_into(">I", icon, y * 4, row)
+        struct.pack_into(">I", mask, y * 4, 0x3FFFFFFC)
+    return bytes(icon + mask)
+
+
+def build_init_rsrc_fork(init_code: bytes) -> bytes:
+    """Assemble Classic Mac Resource Fork for PanoRAM System Extension ('INIT')."""
+    fref = struct.pack(">4sH", INIT_TYPE, 0) + b"\x00"
+    bndl = struct.pack(">4sHH4sHHh4sHHh", INIT_CREATOR, 0, 1, b"ICN#", 0, 0, 128, b"FREF", 0, 0, 128)
+    owner = pstr(b"PanoRAM 1.0")
+    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(b"1.0") + pstr(b"PanoRAM 4MB RAM Disk INIT")
+    return assemble_rsrc_fork([
+        (b"INIT", 128, 0x20, init_code),
+        (b"ICN#", 128, 0x20, build_init_icon()),
+        (b"FREF", 128, 0x00, fref),
+        (b"BNDL", 128, 0x00, bndl),
+        (INIT_CREATOR, 0, 0x00, owner),
+        (b"vers", 1, 0x00, vers),
+    ])
+
+
 def build_macbinary2(file_name: bytes, file_type: bytes, creator: bytes, rsrc_fork: bytes) -> bytes:
     hdr = bytearray(128)
     hdr[0] = 0
@@ -244,14 +291,14 @@ def build_bth_record(depth: int, root: int, nrecs: int, fnode: int, lnode: int,
     return bytes(bth)
 
 
-def build_hfs_floppy(cdev_rsrc: bytes, app_rsrc: bytes | None = None) -> bytes:
-    """Create a 1.44 MB HFS floppy image with PanoMac Control Panel and optional PanoMac App."""
+def build_hfs_floppy(cdev_rsrc: bytes, app_rsrc: bytes | None = None, init_rsrc: bytes | None = None) -> bytes:
+    """Create a 1.44 MB HFS floppy image with PanoMac Control Panel, PanoMac App, and PanoRAM INIT."""
     total_sectors = 2880
     alblk_size = 1024
     alblk_start = 4
     num_alblks = (total_sectors - 4 - 2) // 2  # 1437 allocation blocks
     xt_alblks = 4   # 4 KB Extents B-Tree (8 nodes)
-    ct_alblks = 4   # 4 KB Catalog B-Tree (8 nodes)
+    ct_alblks = 8 if init_rsrc is not None else 4  # 8 KB when using 2-level Catalog B-Tree
 
     cdev_start = xt_alblks + ct_alblks
     cdev_alblks = (len(cdev_rsrc) + alblk_size - 1) // alblk_size
@@ -264,6 +311,14 @@ def build_hfs_floppy(cdev_rsrc: bytes, app_rsrc: bytes | None = None) -> bytes:
     else:
         app_start = 0
         app_alblks = 0
+
+    if init_rsrc is not None:
+        init_start = used_alblks
+        init_alblks = (len(init_rsrc) + alblk_size - 1) // alblk_size
+        used_alblks += init_alblks
+    else:
+        init_start = 0
+        init_alblks = 0
 
     img = bytearray(total_sectors * 512)
 
@@ -279,6 +334,13 @@ def build_hfs_floppy(cdev_rsrc: bytes, app_rsrc: bytes | None = None) -> bytes:
         if len(raw) & 1:
             raw += b"\x00"
         return raw
+
+    def idx_rec(par_id: int, name: bytes, child_node: int) -> bytes:
+        slot = bytearray(38)
+        slot[0] = 6 + len(name)
+        struct.pack_into(">IB", slot, 2, par_id, len(name))
+        slot[7 : 7 + len(name)] = name
+        return bytes(slot) + struct.pack(">I", child_node)
 
     def file_rec(cnid: int, name: bytes, ftype: bytes, creator: bytes, start_blk: int,
                  rsrc_bytes: int, rsrc_blks: int) -> bytes:
@@ -304,29 +366,62 @@ def build_hfs_floppy(cdev_rsrc: bytes, app_rsrc: bytes | None = None) -> bytes:
         thread_rec(2, 1, VOL_NAME, 3),
         file_rec(16, CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_start, len(cdev_rsrc), cdev_alblks),
     ]
+    nxt_cnid = 17
+    file_cnt = 1
     if app_rsrc is not None:
-        cat_recs.append(file_rec(17, APP_NAME, APP_TYPE, APP_CREATOR, app_start, len(app_rsrc), app_alblks))
+        cat_recs.append(file_rec(nxt_cnid, APP_NAME, APP_TYPE, APP_CREATOR, app_start, len(app_rsrc), app_alblks))
+        app_cnid = nxt_cnid
+        nxt_cnid += 1
+        file_cnt += 1
+    else:
+        app_cnid = 0
+    if init_rsrc is not None:
+        cat_recs.append(file_rec(nxt_cnid, INIT_NAME, INIT_TYPE, INIT_CREATOR, init_start, len(init_rsrc), init_alblks))
+        init_cnid = nxt_cnid
+        nxt_cnid += 1
+        file_cnt += 1
+    else:
+        init_cnid = 0
+
     cat_recs.append(thread_rec(16, 2, CDEV_NAME, 4))
-    if app_rsrc is not None:
-        cat_recs.append(thread_rec(17, 2, APP_NAME, 4))
+    if app_cnid:
+        cat_recs.append(thread_rec(app_cnid, 2, APP_NAME, 4))
+    if init_cnid:
+        cat_recs.append(thread_rec(init_cnid, 2, INIT_NAME, 4))
 
-    file_cnt = 2 if app_rsrc is not None else 1
-    nxt_cnid = 18 if app_rsrc is not None else 17
-
-    ct_bth = build_bth_record(1, 1, len(cat_recs), 1, 1, 37, 8, 6)
-    ct_map = bytearray(256)
-    ct_map[0] = 0xC0
-    ct_n0 = build_btree_node(0x01, 0, [ct_bth, bytes(128), bytes(ct_map)])
-    ct_n1 = build_btree_node(0xFF, 1, cat_recs)
     ct_off = (alblk_start + xt_alblks * 2) * 512
-    img[ct_off : ct_off + 512] = ct_n0
-    img[ct_off + 512 : ct_off + 1024] = ct_n1
+    if init_rsrc is None:
+        ct_bth = build_bth_record(1, 1, len(cat_recs), 1, 1, 37, ct_alblks * 2, ct_alblks * 2 - 2)
+        ct_map = bytearray(256)
+        ct_map[0] = 0xC0
+        ct_n0 = build_btree_node(0x01, 0, [ct_bth, bytes(128), bytes(ct_map)])
+        ct_n1 = build_btree_node(0xFF, 1, cat_recs)
+        img[ct_off : ct_off + 512] = ct_n0
+        img[ct_off + 512 : ct_off + 1024] = ct_n1
+    else:
+        leaf1_recs = cat_recs[: 1 + (2 if app_rsrc is not None else 1)]
+        leaf2_recs = cat_recs[len(leaf1_recs) :]
+        ct_nnodes = ct_alblks * 2
+        ct_bth = build_bth_record(2, 1, len(cat_recs), 2, 3, 37, ct_nnodes, ct_nnodes - 4)
+        ct_map = bytearray(256)
+        ct_map[0] = 0xF0
+        ct_n0 = build_btree_node(0x01, 0, [ct_bth, bytes(128), bytes(ct_map)])
+        ct_n1 = build_btree_node(0x00, 2, [idx_rec(2, b"", 2), idx_rec(2, INIT_NAME, 3)])
+        ct_n2 = build_btree_node(0xFF, 1, leaf1_recs, fwd=3, bwd=0)
+        ct_n3 = build_btree_node(0xFF, 1, leaf2_recs, fwd=0, bwd=2)
+        img[ct_off : ct_off + 512] = ct_n0
+        img[ct_off + 512 : ct_off + 1024] = ct_n1
+        img[ct_off + 1024 : ct_off + 1536] = ct_n2
+        img[ct_off + 1536 : ct_off + 2048] = ct_n3
 
     cdev_off = (alblk_start + cdev_start * 2) * 512
     img[cdev_off : cdev_off + len(cdev_rsrc)] = cdev_rsrc
     if app_rsrc is not None:
         app_off = (alblk_start + app_start * 2) * 512
         img[app_off : app_off + len(app_rsrc)] = app_rsrc
+    if init_rsrc is not None:
+        init_off = (alblk_start + init_start * 2) * 512
+        img[init_off : init_off + len(init_rsrc)] = init_rsrc
 
     vbm_off = 3 * 512
     for blk in range(used_alblks):
@@ -374,6 +469,7 @@ def parse_rsrc_fork(data: bytes) -> dict[bytes, list[tuple[int, bytes]]]:
 def self_test() -> None:
     dummy_cdev = b"\x4e\x75\x00\x00" * 16
     dummy_app = b"\x4e\x75\x4e\x71" * 20
+    dummy_init = b"\x4e\x75\x70\x00" * 18
 
     cdev_rsrc = build_cdev_rsrc_fork(dummy_cdev)
     c_parsed = parse_rsrc_fork(cdev_rsrc)
@@ -398,9 +494,18 @@ def self_test() -> None:
     if len(a_parsed[b"MENU"]) != 2:
         raise AssertionError("app MENU count mismatch")
 
+    init_rsrc = build_init_rsrc_fork(dummy_init)
+    i_parsed = parse_rsrc_fork(init_rsrc)
+    for req_t in (b"INIT", b"ICN#", b"FREF", b"BNDL", INIT_CREATOR, b"vers"):
+        if req_t not in i_parsed:
+            raise AssertionError(f"Missing init resource {req_t!r}")
+    if i_parsed[b"INIT"][0][1] != dummy_init:
+        raise AssertionError("INIT payload mismatch")
+
     for name, ftype, creator, rsrc in (
         (CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc),
         (APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc),
+        (INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc),
     ):
         mb = build_macbinary2(name, ftype, creator, rsrc)
         if len(mb) % 128 != 0 or mb[65:73] != ftype + creator:
@@ -408,7 +513,7 @@ def self_test() -> None:
         if struct.unpack_from(">H", mb, 124)[0] != crc16_ccitt(mb[:124]):
             raise AssertionError(f"MacBinary CRC mismatch for {name!r}")
 
-    dsk = build_hfs_floppy(cdev_rsrc, app_rsrc)
+    dsk = build_hfs_floppy(cdev_rsrc, app_rsrc, init_rsrc)
     if len(dsk) != 2880 * 512:
         raise AssertionError("Floppy image must be 1,474,560 bytes")
     mdb_blk = dsk[2 * 512 : 3 * 512]
@@ -417,40 +522,49 @@ def self_test() -> None:
     nxt_cnid, free_bks = struct.unpack_from(">IH", mdb_blk, 30)
     cdev_blks = (len(cdev_rsrc) + 1023) // 1024
     app_blks = (len(app_rsrc) + 1023) // 1024
-    if nxt_cnid != 18 or free_bks != (1437 - 8 - cdev_blks - app_blks):
+    init_blks = (len(init_rsrc) + 1023) // 1024
+    if nxt_cnid != 19 or free_bks != (1437 - 12 - cdev_blks - app_blks - init_blks):
         raise AssertionError(f"MDB counts mismatch nxt_cnid={nxt_cnid} free={free_bks}")
-    if struct.unpack_from(">I", mdb_blk, 84)[0] != 2:
-        raise AssertionError("MDB drFilCnt must be 2")
+    if struct.unpack_from(">I", mdb_blk, 84)[0] != 3:
+        raise AssertionError("MDB drFilCnt must be 3")
 
     albl_st = struct.unpack_from(">H", mdb_blk, 28)[0]
     ct_start = struct.unpack_from(">H", mdb_blk, 150)[0]
-    ct_n1 = dsk[(albl_st + ct_start * 2 + 1) * 512 : (albl_st + ct_start * 2 + 2) * 512]
-    if ct_n1[8] != 0xFF or struct.unpack_from(">H", ct_n1, 10)[0] != 5:
+    ct_base = (albl_st + ct_start * 2) * 512
+    ct_n1 = dsk[ct_base + 512 : ct_base + 1024]
+    ct_n2 = dsk[ct_base + 1024 : ct_base + 1536]
+    ct_n3 = dsk[ct_base + 1536 : ct_base + 2048]
+    if ct_n1[8] != 0x00 or struct.unpack_from(">H", ct_n1, 10)[0] != 2:
+        raise AssertionError("Invalid Catalog index node")
+    if ct_n2[8] != 0xFF or struct.unpack_from(">H", ct_n2, 10)[0] != 3 or ct_n3[8] != 0xFF or struct.unpack_from(">H", ct_n3, 10)[0] != 4:
         raise AssertionError("Invalid Catalog leaf node record count")
 
-    for rec_idx, expected_tc, expected_rsrc in (
-        (1, CDEV_TYPE + CDEV_CREATOR, cdev_rsrc),
-        (2, APP_TYPE + APP_CREATOR, app_rsrc),
+    for leaf, rec_idx, expected_tc, expected_rsrc in (
+        (ct_n2, 1, CDEV_TYPE + CDEV_CREATOR, cdev_rsrc),
+        (ct_n2, 2, APP_TYPE + APP_CREATOR, app_rsrc),
+        (ct_n3, 0, INIT_TYPE + INIT_CREATOR, init_rsrc),
     ):
-        off = struct.unpack_from(">H", ct_n1, 512 - 2 * (rec_idx + 1))[0]
-        klen = ct_n1[off]
+        off = struct.unpack_from(">H", leaf, 512 - 2 * (rec_idx + 1))[0]
+        klen = leaf[off]
         rec_off = off + 1 + klen + ((1 + klen) & 1)
-        if ct_n1[rec_off + 4 : rec_off + 12] != expected_tc:
+        if leaf[rec_off + 4 : rec_off + 12] != expected_tc:
             raise AssertionError(f"Catalog record {rec_idx} type/creator mismatch")
-        r_st, r_len = struct.unpack_from(">HI", ct_n1, rec_off + 34)
+        r_st, r_len = struct.unpack_from(">HI", leaf, rec_off + 34)
         r_disk_off = (albl_st + r_st * 2) * 512
         if dsk[r_disk_off : r_disk_off + r_len] != expected_rsrc:
             raise AssertionError(f"HFS resource fork readback mismatch for record {rec_idx}")
 
-    print("PASS: test_cdev_pkg (cdev + APPL rsrc forks, MacBinary II CRCs, 1.44MB HFS 2-file readback)")
+    print("PASS: test_cdev_pkg (cdev + APPL + INIT rsrc forks, MacBinary II CRCs, 1.44MB HFS 3-file readback)")
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package PanoMac Control Panel and Standalone App (.bin and .dsk).")
+    ap = argparse.ArgumentParser(description="Package PanoMac Control Panel, App, and PanoRAM INIT (.bin and .dsk).")
     ap.add_argument("--cdev-bin", help="Flat compiled 68k cdev code resource")
     ap.add_argument("--macbin-out", help="Output MacBinary II .bin path for cdev")
     ap.add_argument("--app-bin", default=None, help="Flat compiled 68k app CODE 1 binary")
     ap.add_argument("--app-macbin-out", default=None, help="Output MacBinary II .bin path for app")
+    ap.add_argument("--init-bin", default=None, help="Flat compiled 68k INIT code resource")
+    ap.add_argument("--init-macbin-out", default=None, help="Output MacBinary II .bin path for INIT")
     ap.add_argument("--dsk-out", help="Output 1.44 MB HFS floppy .dsk path")
     ap.add_argument("--self-test", action="store_true", help="Run package self-tests and exit")
     args = ap.parse_args()
@@ -474,13 +588,23 @@ def main() -> int:
             os.makedirs(os.path.dirname(os.path.abspath(args.app_macbin_out)), exist_ok=True)
             open(args.app_macbin_out, "wb").write(app_mb)
 
-    dsk = build_hfs_floppy(cdev_rsrc, app_rsrc)
+    init_rsrc = None
+    if args.init_bin:
+        init_code = open(args.init_bin, "rb").read()
+        init_rsrc = build_init_rsrc_fork(init_code)
+        if args.init_macbin_out:
+            init_mb = build_macbinary2(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc)
+            os.makedirs(os.path.dirname(os.path.abspath(args.init_macbin_out)), exist_ok=True)
+            open(args.init_macbin_out, "wb").write(init_mb)
+
+    dsk = build_hfs_floppy(cdev_rsrc, app_rsrc, init_rsrc)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.macbin_out)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.dsk_out)), exist_ok=True)
     open(args.macbin_out, "wb").write(cdev_mb)
     open(args.dsk_out, "wb").write(dsk)
     extra = f", app_rsrc={len(app_rsrc)} B" if app_rsrc is not None else ""
+    extra += f", init_rsrc={len(init_rsrc)} B" if init_rsrc is not None else ""
     print(f"Generated {args.macbin_out} ({len(cdev_mb)} B) and {args.dsk_out} ({len(dsk)} B, cdev_rsrc={len(cdev_rsrc)} B{extra})")
     return 0
 

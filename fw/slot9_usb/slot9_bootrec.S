@@ -9,6 +9,12 @@
 _start:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
     movea.l %a0, %a5                /* %a5 -> caller SEBlock (24 B) */
+    tst.b   22(%a5)                 /* seBootState != 0 -> StartInit OpenAtStart pass; skip */
+    beq.s   0f
+    clr.w   2(%a5)
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    rts
+0:
 
     /* Reserve and zero 400-byte workspace on stack:
      *   0(%sp)..255(%sp): name_buf (256 B)
@@ -53,6 +59,14 @@ _start:
     bne.s   boot_fail
 
     move.w  24(%a0), 20(%a5)        /* seRefNum = ioRefNum */
+    move.b  17(%a5), %d0            /* sePartition = saved SCSI refnum lo-byte? */
+    cmp.b   #0xD9, %d0
+    bcs.s   boot_ok
+    cmp.b   #0xDF, %d0
+    bhi.s   boot_ok
+    ext.w   %d0                     /* 0xD9..0xDF -> 0xFFD9..0xFFDF (-39..-33) */
+    move.w  %d0, 20(%a5)            /* prefer user-selected SCSI ID */
+boot_ok:
     clr.w   2(%a5)                  /* seStatus = noErr */
     bra.s   boot_done
 

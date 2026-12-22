@@ -13,6 +13,7 @@
 
 #include "Vpanomac_sim_top.h"
 #include "verilated.h"
+#include "isp1760_kbd_model.h"
 
 namespace {
 
@@ -65,60 +66,17 @@ struct SpiFlashModel {
             if (bit_pos >= 32 && (bit_pos % 8u) == 0u && cmd == 0x03) {
                 tx_byte = mem[addr % kSpiBytes];
                 addr = (addr + 1u) & 0x00FFFFFFu;
+            } else if (bit_pos >= 8 && (bit_pos % 8u) == 0u && cmd == 0x9F) {
+                static const uint8_t jedec[3] = {0xC2u, 0x20u, 0x16u};
+                uint32_t idx = (bit_pos - 8u) >> 3;
+                tx_byte = (idx < 3u) ? jedec[idx] : 0xFFu;
             } else {
                 tx_byte = static_cast<uint8_t>((tx_byte << 1) | 1u);
             }
         }
         prev_cs_n = cs_n;
         prev_clk = sclk;
-        return (bit_pos >= 32 && cmd == 0x03) ? ((tx_byte >> 7) & 1u) : 1u;
-    }
-};
-
-struct Isp1760Model {
-    uint32_t hc_scratch = 0;
-    uint32_t hc_hw_mode = 0;
-    uint32_t hc_chip_id = 0x00011761u;
-    std::vector<uint32_t> sram;
-    uint8_t prev_wr_n = 1;
-
-    Isp1760Model() : sram(16384u, 0) {}
-
-    uint16_t read_half(uint32_t usb_a) const {
-        uint32_t byte_off = (usb_a & 0x1FFFFu) << 1;
-        uint32_t reg_off = byte_off & ~3u;
-        bool hi = (byte_off & 2u) != 0u;
-        uint32_t val = 0;
-        if (reg_off == 0x0300u) val = hc_hw_mode;
-        else if (reg_off == 0x0304u) val = hc_chip_id;
-        else if (reg_off == 0x0308u) val = hc_scratch;
-        else if (reg_off >= 0x0400u) val = sram[((reg_off - 0x0400u) >> 2) % sram.size()];
-        return hi ? static_cast<uint16_t>(val >> 16) : static_cast<uint16_t>(val & 0xFFFFu);
-    }
-
-    void write_half(uint32_t usb_a, uint16_t d) {
-        uint32_t byte_off = (usb_a & 0x1FFFFu) << 1;
-        uint32_t reg_off = byte_off & ~3u;
-        bool hi = (byte_off & 2u) != 0u;
-        uint32_t *dst = nullptr;
-        if (reg_off == 0x0300u) dst = &hc_hw_mode;
-        else if (reg_off == 0x0308u) dst = &hc_scratch;
-        else if (reg_off >= 0x0400u) dst = &sram[((reg_off - 0x0400u) >> 2) % sram.size()];
-        if (dst) {
-            if (hi) *dst = (*dst & 0x0000FFFFu) | (static_cast<uint32_t>(d) << 16);
-            else    *dst = (*dst & 0xFFFF0000u) | static_cast<uint32_t>(d);
-        }
-    }
-
-    uint16_t step(uint8_t cs_n, uint8_t rd_n, uint8_t wr_n, uint32_t usb_a, uint16_t d_out, uint8_t d_oe) {
-        if (!prev_wr_n && wr_n && !cs_n) {
-            write_half(usb_a, d_out);
-        }
-        prev_wr_n = wr_n;
-        if (!cs_n && !rd_n && !d_oe) {
-            return read_half(usb_a);
-        }
-        return 0;
+        return ((bit_pos >= 32 && cmd == 0x03) || (bit_pos >= 8 && cmd == 0x9F)) ? ((tx_byte >> 7) & 1u) : 1u;
     }
 };
 
@@ -191,7 +149,8 @@ int main(int argc, char **argv) {
 
     Vpanomac_sim_top top;
     SpiFlashModel flash(flash_path);
-    Isp1760Model isp;
+    Isp1760KbdModel isp;
+    isp.set_key_r(true); // Hold 'R' at startup to boot Slot $A M8 test ROM disk
     UartRx uart;
     std::vector<uint32_t> lpddr(kLpddrWords, 0);
 

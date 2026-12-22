@@ -757,7 +757,7 @@ int usb_msc_rw_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
     usb_device_t *dev = (drv->dev_idx < USB_MAX_DEVS) ? &st->bus.devs[drv->dev_idx] : 0;
 
     while (rem > 0u) {
-        uint32_t max_chunk = drv->is_ufi ? (drv->ufi_max_chunk ? (uint32_t)drv->ufi_max_chunk : 18u) : 8u;
+        uint32_t max_chunk = drv->is_ufi ? (drv->ufi_max_chunk ? (uint32_t)drv->ufi_max_chunk : 18u) : 32u;
         uint32_t chunk = (rem > max_chunk) ? max_chunk : rem;
         int max_try = (drv->is_ufi && chunk > 1u) ? 4 : 3;
         int xrc = -1;

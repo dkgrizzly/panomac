@@ -113,6 +113,8 @@ static int find_drive_by_scsi_id(const usb9_state_t *st, int16_t target_id)
 {
     if (!st || target_id < 0 || target_id > 6)
         return -1;
+    if (st->scsi.rd_boot_defer_scsi && !usb9_vol_mounted())
+        return -1;
     for (uint8_t i = 0u; i < st->drive_count && i < USB9_MAX_DRIVES; i++) {
         const usb_msc_drive_t *drv = &st->drives[i];
         if (drv->active && !drv->is_ufi && drv->scsi_id == (uint8_t)target_id)
@@ -521,6 +523,7 @@ static int scsi_exec_rw(usb9_state_t *st, usb_msc_drive_t *drv,
     if (!buf || lba >= drv->block_count || cnt > (drv->block_count - lba))
         return -101;
     int rc;
+    usb9_led_scsi_io(st, is_wr);
     if (drv->is_romdisk) {
         rc = usb9_romdisk_rw(lba, cnt, buf, is_wr);
     } else {
@@ -532,6 +535,8 @@ static int scsi_exec_rw(usb9_state_t *st, usb_msc_drive_t *drv,
         if (rc < 0 && rc > -100)
             scsi_log_err(is_wr ? 0x2Au : 0x28u, rc);
     }
+    if (st)
+        st->scsi_led_ticks = 3u;
     return rc;
 }
 
@@ -570,6 +575,7 @@ static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
     usb_tib_cursor_t cur;
     usb_scsi_tib_init(&cur, tib_ptr);
     st->in_poll = 1u;
+    usb9_led_scsi_io(st, is_wr);
 
     int rc = 0;
     for (uint32_t s = 0u; s < cnt; s++) {
@@ -598,6 +604,7 @@ static int exec_rw_streaming(usb9_state_t *st, usb_msc_drive_t *drv,
     }
     if (rc == 0 && is_wr && !drv->is_romdisk && lba <= 64u)
         usb_msc_refresh_apm(st, drv);
+    st->scsi_led_ticks = 3u;
     st->in_poll = 0u;
     if (rc < 0 && rc > -100)
         scsi_log_err(is_wr ? 0x2Au : 0x28u, rc);
@@ -775,6 +782,8 @@ int32_t usb9_scsi_dispatch_c(usb9_state_t *st, uint8_t *frame)
             st->scsi.drive_idx   = -1;
             st->scsi.busy        = 0u;
             st->scsi.phase       = SCSI_PHASE_FREE;
+            if (!usb9_vol_mounted())
+                st->scsi_boot_misses++;
             err = SC_COMM_ERR;
         }
         break;

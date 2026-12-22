@@ -9,9 +9,9 @@
 - **Video:** Native RBV Slot `$0` video and Ariel `256x24` color palette (`1-bit`, `2-bit`, `4-bit`, and `8-bit` color and grayscale) at `640x480` (`60 Hz`) and `512x384` doubled to `1024x768` (`60 Hz`).
 - **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
 - **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
-- **USB Drives and Optional ROM Disk:** Supports USB flash drives (`_SCSIDispatch` and Drive Queue), USB floppy drives (read, write, format, and boot auto-mount), and an optional LZ4-compressed HFS disk image in SPI flash.
+- **USB Drives and 4 MB RAM/ROM Disk:** Supports USB flash drives (`_SCSIDispatch` and Drive Queue, with Blue read and Red write activity LEDs), USB floppy drives (read, write, format, read-ahead/write-back cache, and boot auto-mount), and an up to `4 MB` warm-persistent LPDDR RAM disk loaded on demand from SPI flash when you hold `'R'` at startup or press `'R'` at the `"Press R for ROM Disk"` prompt.
 - **Ethernet:** NuBus Slot `$A` `KSZ8721BL` `10/100` MII hardware mapping and `.ENET` driver (`EGetInfo`, `EWrite`, `ERead`, protocol handlers, multicast filtering, and MII loopback check).
-- **Power, Reset, and Settings:** Supports Restart, Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), persistent `256 B` PRAM in SPI flash, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode selection.
+- **Power, Reset, Extensions, and Settings:** Supports Restart (keeping RAM disk contents), Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), persistent `256 B` PRAM in SPI flash, the `PanoRAM` system extension, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode and RAM disk control.
 
 ## What Remains
 
@@ -51,7 +51,7 @@ This creates:
 - `build/panomac_g1_base.bin` (base flash image without ROM disk)
 - `build/panomac_g1_macrd.bin` / `build/panomac_g1_macrd7.bin` (flash images with ROM disk, if `.dsk` files exist)
 - `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash bridge bitstream)
-- `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel and standalone `PanoMac App`)
+- `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, `build/PanoRAM.bin`, and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, and `PanoRAM` extension)
 
 ### Flash Instructions
 
@@ -67,7 +67,7 @@ openFPGALoader -c dirtyJtag -B build/spi_over_jtag_g1.bit -f --verify build/pano
 openFPGALoader -c dirtyJtag -r
 ```
 
-3. *(Optional)* Copy `PanoMac` or `PanoMac App` from `build/panomac_tools.dsk` (or unpack `build/PanoMac.cdev.bin` / `build/PanoMacApp.bin`) onto Mac OS to switch between `640x480` and `512x384` video modes.
+3. *(Optional)* Copy `PanoMac`, `PanoMac App`, or `PanoRAM` from `build/panomac_tools.dsk` (or unpack `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, and `build/PanoRAM.bin`) onto Mac OS to switch between `640x480` and `512x384` video modes and manage the `4 MB` RAM disk.
 
 ## License
 

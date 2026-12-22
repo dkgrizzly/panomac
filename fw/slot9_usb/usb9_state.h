@@ -86,6 +86,8 @@ typedef struct {
     uint32_t     last_dw3;
     uint32_t     int_active_mask;
     uint32_t     int_done_latch;
+    uint8_t      hp_dev_idx;
+    uint8_t      hp_port;
     usb_device_t devs[USB_MAX_DEVS];
 } usb_bus_state_t;
 
@@ -214,6 +216,7 @@ typedef struct {
     uint8_t  sense_key;
     uint8_t  sense_asc;
     uint8_t  dbg_unk_logs;
+    uint8_t  rd_boot_defer_scsi;
     uint16_t phase;
     uint16_t resp_len;
     uint16_t resp_off;
@@ -254,6 +257,13 @@ typedef struct usb9_state {
     uint8_t          boot_mount_div;
     uint8_t          pwr_btn_pending;
     uint8_t          sd_installed;
+    uint8_t          rd_registered;
+    uint8_t          rd_prompt_drawn;
+    uint8_t          rd_idle_vbls;
+    uint8_t          scsi_led_ticks;
+    uint8_t          ufi_poll_div;
+    uint32_t         scsi_boot_misses;
+    uint32_t         last_scsi_misses;
     uint32_t         orig_gne;
     uint16_t         gne_stub[6];
     uint16_t         sd_stub[6];
@@ -291,6 +301,34 @@ static inline uint32_t usb9_gpio_base(void)
     return usb9_mmu32() ? 0x50FF1000U : 0x00FF1000U;
 }
 
+static inline uint8_t usb9_vol_mounted(void)
+{
+#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
+    uint32_t vcb = *(volatile uint32_t *)0x0358U; /* VCBQHdr.qHead */
+    if (vcb == 0U || vcb == 0xFFFFFFFFU)
+        return 0U;
+    if ((*(volatile uint16_t *)0x03F6U) == 0xFFFFU) /* FSFCBLen before _InitFS */
+        return 0U;
+    return ((vcb & 0x00FFFFFFU) != 0U) ? 1U : 0U;
+#else
+    return 0U;
+#endif
+}
+
+static inline void usb9_led_scsi_io(usb9_state_t *st, uint8_t is_write)
+{
+#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
+    volatile uint32_t *gpio_out = (volatile uint32_t *)(uintptr_t)(usb9_gpio_base() + 0x0000U);
+    uint32_t resets = *gpio_out & 0x70U; /* preserve usb_rst_n / uhub_rst_n / eth_rst_n */
+    *gpio_out = resets | (is_write ? 0x01U : 0x04U); /* Red on write, Blue on read */
+    if (st)
+        st->scsi_led_ticks = 3U;
+#else
+    (void)st;
+    (void)is_write;
+#endif
+}
+
 /* Host Controller API */
 int  usb_isp1760_init(usb9_state_t *st);
 int  usb_scan_bus(usb9_state_t *st);
@@ -311,7 +349,14 @@ void usb_int_in_clear_slots(usb9_state_t *st);
 void usb_delay_ms(uint32_t ms);
 void usb_uart_puts(const char *s);
 void usb_uart_hex(uint32_t v, uint8_t digits);
-void usb_uart_dec(uint32_t v);
-int  usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
+void             usb_uart_dec(uint32_t v);
+int              usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
+void             usb9_poll_mouse_now(usb9_state_t *st);
+uint8_t          usb9_spi_xfer8(uint8_t v);
+uint32_t         usb9_spi_xfer32(uint32_t v);
+uint8_t          usb9_spi_read_jedec_4mb(void);
+void             usb9_spi_read_words(uint32_t flash_off, uint32_t *dst, uint32_t nwords);
+usb_msc_drive_t *usb9_register_romdisk_drive(usb9_state_t *st, uint32_t rd_blocks);
+uint8_t          usb9_drive_is_mounted(int16_t drv_num);
 
 #endif /* USB9_STATE_H */

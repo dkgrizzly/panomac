@@ -5,12 +5,17 @@
 #define PANOMAC_UI_H
 
 #include <stdint.h>
+#include "../common/mac_rd_client.h"
 
 #define ITEM_LISTBOX     3
 #define ITEM_STATUS      4
 #define ITEM_SAVE_PRAM   5
 #define ITEM_RESTART     6
-#define ITEM_HINT        7
+#define ITEM_RD_STATUS   7
+#define ITEM_RD_MOUNT    8
+#define ITEM_RD_ERASE    9
+#define ITEM_RD_RELOAD   10
+#define ITEM_HINT        11
 
 #define PMCF_MAGIC           0x504D4346u
 #define PANOMAC_CS_GET_CFG   0x5001u
@@ -31,16 +36,17 @@ typedef struct __attribute__((packed)) {
 } mac_point_t;
 
 typedef struct {
-    int16_t  ref_num;
-    int16_t  num_items;
-    void    *dlog;
-    void   **list_h;
-    uint8_t  detected;
-    uint8_t  active_sense;
-    uint8_t  saved_sense;
-    uint8_t  pram_dirty;
-    uint8_t  flash_ok;
-    int16_t  sel_row;
+    int16_t       ref_num;
+    int16_t       num_items;
+    void         *dlog;
+    void        **list_h;
+    uint8_t       detected;
+    uint8_t       active_sense;
+    uint8_t       saved_sense;
+    uint8_t       pram_dirty;
+    uint8_t       flash_ok;
+    int16_t       sel_row;
+    mac_rd_info_t rd;
 } pcd_state_t;
 
 static inline void **mac_new_handle_clear(uint32_t bytes)
