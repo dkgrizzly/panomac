@@ -343,7 +343,7 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
                 if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
                     break;
             }
-            if ((uint32_t)(time_us() - t0) > 2000000u) {
+            if ((uint32_t)(time_us() - t0) > 3000000u) {
                 timed_out = 1;
                 break;
             }
@@ -382,7 +382,7 @@ static int isp_run_atl(usb9_state_t *st, const usb_device_t *dev,
 
         if ((dw3 & (1u << 31)) == 0u || (len > 0u && rem == 0u))
             break;
-        if ((uint32_t)(time_us() - t_start) > 5000000u) {
+        if ((uint32_t)(time_us() - t_start) > 8000000u) {
             if (dt_io) *dt_io = dt;
             return -1;
         }

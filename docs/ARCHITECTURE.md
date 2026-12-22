@@ -55,7 +55,8 @@ Reuses `lpddr_ctrl.v` (`50 MHz` controller / `100 MHz` PHY, `32 MB` contiguous):
 | `0x0180_0000 – 0x0187_FFFF` | `512 KB` | `$4080_0000 – $4087_FFFF` (24-bit `$80_0000`) | Unpatched `368CADFE` Mac IIci ROM shadow (write-protected after boot load) |
 | `0x0188_0000 – 0x018F_FFFF` | `512 KB` | `$F9FF_0000` (Slot `$9`) / `$FAFF_0000` (Slot `$A`) | NuBus Decl ROM shadows (write-protected after boot load) |
 | `0x0190_0000 – 0x01CF_FFFF` | `4 MB` | `$50FF_8000` (`32 KB` `SYS_RD_PAGE` window) | Decompressed optional `PMRD` HFS ROM disk |
-| `0x01D0_0000 – 0x01FF_FFFF` | `3 MB` | Boot / DMA scratch | SPI LZ4 staging (`0x01D0_0000`) & LPDDR calibration buffer (`0x01F0_0000`) |
+| `0x01D0_0000 – 0x01EF_FFFF` | `2 MB` | `$F908_0000` (24-bit `$98_0000`, `256 KB` `USB_CACHE_PAGE` `+0x4000C` window) | Slot `$9` paged LPDDR cache (full-disk floppy read-ahead / write-back cache, shared with boot-time SPI LZ4 staging) |
+| `0x01F0_0000 – 0x01FF_FFFF` | `1 MB` | Boot / calibration scratch | LPDDR calibration buffer (`0x01F0_0000`) |
 
 Onboard RBV video uses physical Bank A base RAM (`0x0000_0000`), avoiding dedicated VRAM BRAMs.
 
@@ -99,7 +100,7 @@ PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `25
 - **68k `.PanoUSB9` Driver (`fw/slot9_usb/`):** Compiled with `m68k-linux-gnu-gcc` (`-m68020 -Os -mpcrel`) + GNU `as`:
   - **USB HID Keyboard & Mouse -> Event / ADB Shim (`usb_hid.c`, `usb_mac_shim.c`):** Enumerates root hubs and external hubs, parses full HID report descriptors (supporting composite devices and multi-interface Logitech Unifying receivers), and injects keycodes/modifiers and mouse deltas during VBL ticks.
   - **Power Key & Control Panel Integration:** Installs a `JGNEFilter` (`$029A`) trampoline that forwards Pano button short presses into System 7.5+ ADB Power Key events (`0x7F 0x7F`) or `_ShutDown` (`SD_POWER_OFF` / `SD_RESTART` on System 6 / `<7.5`), and exposes `.PanoUSB9` Control csCodes (`0x5001` GET_CFG, `0x5002` SET_SENSE, `0x5003` SAVE_PRAM) for the Classic Mac OS **`PanoMac` Control Panel** and standalone System 7+ **`PanoMac App`** (`fw/cdev_panomac/`, `tools/mk_cdev_pkg.py`, gracefully disabling controls with `"PanoMac not detected."` if `.PanoUSB9` is absent).
-  - **USB UFI/CBI Floppy Drives:** Attaches USB floppy drives to the Mac Drive Queue (`1.44 MB` HD / `720 KB` DD), with CBI reset recovery on write errors, Finder boot auto-mount (`EVT_DISK_INSERT`), and active-low SWIM `SENSE=1` probing.
+  - **USB UFI/CBI Floppy Drives:** Attaches USB floppy drives to the Mac Drive Queue (`1.44 MB` HD / `720 KB` DD), with a full-disk `2 MB` Slot `$9` paged LPDDR read-ahead / write-back cache (track-level `18`-sector read-ahead, ~`1 s` VBL idle flush, and synchronous flush on Eject, Format/Verify, Driver Close, and Mac OS ShutDown Manager), CBI reset recovery on write errors, Finder boot auto-mount (`EVT_DISK_INSERT`), and active-low SWIM `SENSE=1` probing.
   - **USB BOT Flash Drives:** Attaches Apple Partition Map / HFS USB flash drives via both the NuBus Drive Queue and `_SCSIDispatch` (`SCSI ID 0`, with boot block driver support).
   - **Paged SPI ROM Disk (`PMRD`):** Exposes an optional LZ4-packed HFS disk image via the `32 KB` `$50FF_8000` paged LPDDR window.
 

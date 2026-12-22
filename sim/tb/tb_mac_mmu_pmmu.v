@@ -20,6 +20,7 @@ module tb_mac_mmu_pmmu;
     reg         slot9_en     = 1'b0;
     reg         slotA_en     = 1'b0;
     reg  [6:0]  rd_page      = 7'd0;
+    reg  [2:0]  slot9_cache_page = 3'd0;
 
     wire        sel_boot_rom, sel_boot_sram, sel_sys_regs;
     wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_asc, sel_ariel;
@@ -38,6 +39,7 @@ module tb_mac_mmu_pmmu;
         .slot9_en     (slot9_en),
         .slotA_en     (slotA_en),
         .rd_page      (rd_page),
+        .slot9_cache_page(slot9_cache_page),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
@@ -117,6 +119,12 @@ module tb_mac_mmu_pmmu;
         if (!sel_lpddr || lpddr_addr !== 25'h180_002A || !is_wp) begin $display("FAIL 32b mac rom"); $finish; end
         mmu_cpu_addr = 32'hF900_030C; #1;
         if (!sel_slot9_usb || sel_berr) begin $display("FAIL 32b slot9 usb"); $finish; end
+        slot9_cache_page = 3'd0;
+        mmu_cpu_addr = 32'hF908_0000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h1D0_0000 || is_wp) begin $display("FAIL 32b slot9 cache p0=%x", lpddr_addr); $finish; end
+        slot9_cache_page = 3'd7;
+        mmu_cpu_addr = 32'hF90B_FFFF; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h1EF_FFFF || is_wp) begin $display("FAIL 32b slot9 cache p7=%x", lpddr_addr); $finish; end
         mmu_cpu_addr = 32'hF9FF_0100; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h188_0100 || !is_wp) begin $display("FAIL 32b slot9"); $finish; end
         mmu_cpu_addr = 32'hFA00_0004; #1;
@@ -166,6 +174,12 @@ module tb_mac_mmu_pmmu;
         if (!sel_slot9_usb || sel_berr) begin $display("FAIL 24b slot9 usb"); $finish; end
         mmu_cpu_addr = 32'hBB80_002A; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h180_002A || !is_wp) begin $display("FAIL 24b rom"); $finish; end
+        slot9_cache_page = 3'd0;
+        mmu_cpu_addr = 32'h0098_0000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h1D0_0000 || is_wp) begin $display("FAIL 24b slot9 cache p0=%x", lpddr_addr); $finish; end
+        slot9_cache_page = 3'd7;
+        mmu_cpu_addr = 32'h009B_FFFF; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h1EF_FFFF || is_wp) begin $display("FAIL 24b slot9 cache p7=%x", lpddr_addr); $finish; end
         mmu_cpu_addr = 32'hCC9F_0010; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h188_0010 || !is_wp) begin $display("FAIL 24b slot9"); $finish; end
         mmu_cpu_addr = 32'hDDAF_0020; #1;

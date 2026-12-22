@@ -318,6 +318,7 @@ module panomac_soc #(
     wire        sel_lpddr;
     wire        is_wp;
     wire [24:0] lpddr_addr;
+    wire [2:0]  slot9_cache_page;
 
     mac_mmu_addr u_mmu_addr (
         .cpu_addr     (cpu_addr),
@@ -330,6 +331,7 @@ module panomac_soc #(
         .slot9_en     (reg_slot9_en),
         .slotA_en     (reg_slotA_en),
         .rd_page      (reg_rd_page),
+        .slot9_cache_page(slot9_cache_page),
         .sel_boot_rom (sel_boot_rom),
         .sel_boot_sram(sel_boot_sram),
         .sel_sys_regs (sel_sys_regs),
@@ -1221,6 +1223,7 @@ module panomac_soc #(
         .hreadyout         (usb_hreadyout),
         .hresp             (usb_hresp),
         .usb_irq_out       (usb_irq_out),
+        .cache_page        (slot9_cache_page),
         .usb_cs_n          (usb_cs_n),
         .usb_rd_n          (usb_rd_n),
         .usb_wr_n          (usb_wr_n),

@@ -592,9 +592,14 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx,
         return -1;
 
     msc_zero(drv, (uint32_t)sizeof(*drv));
-    drv->dev_idx = dev_idx;
-    drv->is_ufi  = (dev->msc_subclass == 0x04u) ? 1u : 0u;
-    drv->is_cbi  = (dev->msc_proto != 0x50u) ? 1u : 0u;
+    drv->dev_idx       = dev_idx;
+    drv->vid           = dev->vid;
+    drv->pid           = dev->pid;
+    drv->parent_addr   = dev->parent_addr;
+    drv->parent_port   = dev->parent_port;
+    drv->is_ufi        = (dev->msc_subclass == 0x04u) ? 1u : 0u;
+    drv->is_cbi        = (dev->msc_proto != 0x50u) ? 1u : 0u;
+    drv->ufi_max_chunk = drv->is_ufi ? 18u : 8u;
 
     uint8_t inq[36];
     uint8_t cdb_inq[6] = { 0x12u, 0u, 0u, 0u, 36u, 0u };
@@ -746,31 +751,68 @@ int usb_msc_rw_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
     uint32_t cur = lba;
     uint8_t  op  = dir_in ? 0x28u : 0x2Au;
 
-    uint32_t max_chunk = drv->is_ufi ? 4u : 8u;
+    drv->last_sense_key = 0u;
+    drv->last_sense_asc = 0u;
+
     usb_device_t *dev = (drv->dev_idx < USB_MAX_DEVS) ? &st->bus.devs[drv->dev_idx] : 0;
 
     while (rem > 0u) {
+        uint32_t max_chunk = drv->is_ufi ? (drv->ufi_max_chunk ? (uint32_t)drv->ufi_max_chunk : 18u) : 8u;
         uint32_t chunk = (rem > max_chunk) ? max_chunk : rem;
-        uint8_t cdb[10] = {
-            op, 0u,
-            (uint8_t)(cur >> 24), (uint8_t)(cur >> 16),
-            (uint8_t)(cur >> 8),  (uint8_t)(cur & 0xFFu),
-            0u,
-            (uint8_t)(chunk >> 8), (uint8_t)(chunk & 0xFFu),
-            0u
-        };
+        int max_try = (drv->is_ufi && chunk > 1u) ? 4 : 3;
         int xrc = -1;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0; attempt < max_try; attempt++) {
+            uint8_t cdb[10] = {
+                op, 0u,
+                (uint8_t)(cur >> 24), (uint8_t)(cur >> 16),
+                (uint8_t)(cur >> 8),  (uint8_t)(cur & 0xFFu),
+                0u,
+                (uint8_t)(chunk >> 8), (uint8_t)(chunk & 0xFFu),
+                0u
+            };
             xrc = usb_msc_scsi_cmd(st, drv, cdb, 10u, ptr, chunk * 512u, dir_in);
             if (xrc == 0)
                 break;
-            if (attempt == 0) {
+
+            if (!drv->is_cbi && xrc <= -100) {
+                uint8_t sense[18];
+                msc_zero(sense, sizeof(sense));
+                uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
+                if (usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u) == 0) {
+                    drv->last_sense_key = (uint8_t)(sense[2] & 0x0Fu);
+                    drv->last_sense_asc = sense[12];
+                    usb_uart_puts("USB: BOT sense sk=");
+                    usb_uart_hex(drv->last_sense_key, 2u);
+                    usb_uart_puts(" asc=");
+                    usb_uart_hex(drv->last_sense_asc, 2u);
+                    usb_uart_puts(" lba=");
+                    usb_uart_dec(cur);
+                    usb_uart_puts("\r\n");
+                    if (drv->last_sense_key != 0x06u &&
+                        drv->last_sense_key != 0x02u &&
+                        drv->last_sense_key != 0x00u)
+                        break;
+                }
+                msc_delay_ms(20u);
+            } else if (!drv->is_cbi) {
+                msc_delay_ms(25u);
+            } else {
                 if (xrc <= -200) {
                     uint8_t sense[18];
+                    msc_zero(sense, sizeof(sense));
                     uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
-                    (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
-                } else if (drv->is_cbi && dev && dev->msc_proto == 0x00u) {
+                    if (usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u) == 0) {
+                        drv->last_sense_key = (uint8_t)(sense[2] & 0x0Fu);
+                        drv->last_sense_asc = sense[12];
+                    }
+                } else if (dev && dev->msc_proto == 0x00u) {
                     cbi_reset_recovery(st, dev);
+                }
+                if (chunk > 1u) {
+                    uint8_t next_max = (chunk > 9u) ? 9u : ((chunk > 4u) ? 4u : 1u);
+                    if (next_max < drv->ufi_max_chunk)
+                        drv->ufi_max_chunk = next_max;
+                    chunk = next_max;
                 }
             }
         }

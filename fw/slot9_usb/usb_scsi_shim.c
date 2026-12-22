@@ -454,6 +454,11 @@ static void scsi_prepare_cmd(usb9_state_t *st, usb_msc_drive_t *drv)
     /* No-data commands (TUR, Rezero, Format Unit, Start/Stop, Prevent/Allow, Verify, Sync Cache) */
     if (op == 0x00u || op == 0x01u || op == 0x04u || op == 0x1Bu ||
         op == 0x1Eu || op == 0x2Fu || op == 0x35u) {
+        if (op == 0x1Bu && cdb_len >= 5u && (cdb[4] & 0x02u) != 0u) {
+            usb_uart_puts("USB: SCSI START_STOP LoEj id=");
+            usb_uart_dec(drv->scsi_id);
+            usb_uart_puts("\r\n");
+        }
         if (!drv->media_present) {
             st->scsi.last_stat = 0x0002;
             st->scsi.sense_key = 0x02u; /* NOT READY */
@@ -659,8 +664,13 @@ static int exec_data_phase(usb9_state_t *st, uint8_t *tib_ptr, uint8_t is_write)
     if (rc == -101 || rc < -100) {
         st->scsi.last_stat = 0x0002; /* Check Condition */
         st->scsi.last_msg  = 0x0000;
-        st->scsi.sense_key = 0x05u;
-        st->scsi.sense_asc = 0x21u; /* LBA OUT OF RANGE */
+        if (drv->last_sense_key != 0u) {
+            st->scsi.sense_key = drv->last_sense_key;
+            st->scsi.sense_asc = drv->last_sense_asc;
+        } else {
+            st->scsi.sense_key = 0x05u;
+            st->scsi.sense_asc = 0x21u; /* LBA OUT OF RANGE */
+        }
         return SC_NO_ERR;
     } else if (rc < 0) {
         st->scsi.last_stat = 0x0000;

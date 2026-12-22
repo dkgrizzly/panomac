@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 #include "fpu_emu.h"
+#include "usb_floppy_cache.h"
 
 #define USB_SPEED_FULL 0u
 #define USB_SPEED_LOW  1u
@@ -168,7 +169,7 @@ typedef struct __attribute__((packed)) {
     uint16_t dQDrvSz2;   /* +14 high 16 bits of blocks */
 } mac_drv_qel_t;
 
-typedef struct {
+typedef struct usb_msc_drive {
     uint8_t       active;
     uint8_t       dev_idx;
     uint8_t       is_ufi;
@@ -182,6 +183,13 @@ typedef struct {
     uint8_t       dbg_io_logs;
     uint8_t       scsi_id;
     uint8_t       part_index;
+    uint8_t       parent_addr;
+    uint8_t       parent_port;
+    uint8_t       ufi_max_chunk;
+    uint8_t       last_sense_key;
+    uint8_t       last_sense_asc;
+    uint16_t      vid;
+    uint16_t      pid;
     int16_t       drv_num;
     uint32_t      tag;
     uint32_t      block_count;
@@ -245,8 +253,10 @@ typedef struct usb9_state {
     uint8_t          boot_mount_idx;
     uint8_t          boot_mount_div;
     uint8_t          pwr_btn_pending;
+    uint8_t          sd_installed;
     uint32_t         orig_gne;
     uint16_t         gne_stub[6];
+    uint16_t         sd_stub[6];
     usb9_vbl_task_t  vbl;
     usb_bus_state_t  bus;
     uint8_t          hid_ctx_count;
@@ -254,6 +264,7 @@ typedef struct usb9_state {
     uint8_t          drive_count;
     usb_msc_drive_t  drives[USB9_MAX_DRIVES];
     usb9_scsi_ctx_t  scsi;
+    usb9_fcache_t    fcache;
     usb9_fpu_ctx_t   fpu;
     uint8_t          rx_buf[64];
     uint8_t          sec_buf[512];

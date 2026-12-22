@@ -19,6 +19,8 @@ _drvr_start:
 
 drvr_open:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
+    lea     shutdown_trampoline(%pc), %a3
+    move.l  %a3, -(%sp)             /* sd_fn */
     lea     fpu_fline_trampoline(%pc), %a3
     move.l  %a3, -(%sp)             /* fpu_fn */
     lea     gne_trampoline(%pc), %a0
@@ -29,9 +31,18 @@ drvr_open:
     move.l  %a2, -(%sp)             /* vbl_fn */
     move.l  %a1, -(%sp)             /* dce_ptr */
     bsr.l   usb9_driver_open
-    lea     20(%sp), %sp
+    lea     24(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
+    rts
+
+shutdown_trampoline:
+    movem.l %d0-%d7/%a0-%a6, -(%sp)
+    move.l  60(%sp), -(%sp)         /* push st from sd_stub */
+    bsr.l   usb9_shutdown_flush
+    addq.l  #4, %sp
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    addq.l  #4, %sp                 /* pop st */
     rts
 
 fpu_fline_trampoline:

@@ -19,6 +19,7 @@ module tb_slot9_usb;
     wire [1:0]  m_htrans;
     wire [31:0] m_haddr, m_hwdata, usb_hrdata;
     wire        usb_hreadyout, usb_hresp, usb_irq_out;
+    wire [2:0]  cache_page;
 
     wire        usb_cs_n, usb_rd_n, usb_wr_n;
     reg         usb_irq = 1'b1; // active-low by default
@@ -62,6 +63,7 @@ module tb_slot9_usb;
         .hreadyout     (usb_hreadyout),
         .hresp         (usb_hresp),
         .usb_irq_out   (usb_irq_out),
+        .cache_page    (cache_page),
         .usb_cs_n      (usb_cs_n),
         .usb_rd_n      (usb_rd_n),
         .usb_wr_n      (usb_wr_n),
@@ -177,6 +179,11 @@ module tb_slot9_usb;
         usb_irq = 1'b1;
         repeat (4) @(posedge clk);
         if (usb_irq_out !== 1'b0) begin $display("FAIL usb_irq_out did not clear"); $fatal(1); end
+
+        // 4. Slot $9 floppy cache page register ($F904_000C)
+        wr32(32'hF904_000C, 32'h0000_0005);
+        rd32(32'hF904_000C, v);
+        if (v !== 32'h0000_0005 || cache_page !== 3'd5) begin $display("FAIL cache_page=%h wire=%h", v, cache_page); $fatal(1); end
 
         $display("PASS: tb_slot9_usb");
         $finish;

@@ -17,6 +17,7 @@ module mac_mmu_addr (
     input  wire        slot9_en,
     input  wire        slotA_en,
     input  wire [6:0]  rd_page,
+    input  wire [2:0]  slot9_cache_page,
 
     output reg         sel_boot_rom,
     output reg         sel_boot_sram,
@@ -182,6 +183,10 @@ module mac_mmu_addr (
                 // $90_0000 - $EF_FFFF: NuBus Slots $9 - $E (incl. RBV VRAM at $B0_0000)
                 if (slot9_en && (a24[23:19] == 5'b1001_0)) begin
                     sel_slot9_usb = 1'b1;
+                end else if (slot9_en && (a24[23:18] == 6'b1001_10)) begin
+                    // $0098_0000 - $009B_FFFF: 256 KB paged Slot $9 cache window (8 x 256 KB = 2 MB @ LPDDR $01D0_0000..$01EF_FFFF)
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = 25'h1D0_0000 + {4'd0, slot9_cache_page, a24[17:0]};
                 end else if (slot9_en && (a24[23:16] == 8'h9F)) begin
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {9'b1_1000_1000, a24[15:0]};
@@ -244,6 +249,10 @@ module mac_mmu_addr (
             end else if (slot9_en && (cpu_addr[31:19] == 13'h1F20)) begin
                 // $F900_0000 - $F907_FFFF: NuBus Slot $9 USB Host (ISP1760 + USB2513)
                 sel_slot9_usb = 1'b1;
+            end else if (slot9_en && (cpu_addr[31:18] == 14'b1111_1001_0000_10)) begin
+                // $F908_0000 - $F90B_FFFF: 256 KB paged Slot $9 cache window (8 x 256 KB = 2 MB @ LPDDR $01D0_0000..$01EF_FFFF)
+                sel_lpddr  = 1'b1;
+                lpddr_addr = 25'h1D0_0000 + {4'd0, slot9_cache_page, cpu_addr[17:0]};
             end else if (slot9_en && (cpu_addr[31:16] == 16'hF9FF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1000, cpu_addr[15:0]};

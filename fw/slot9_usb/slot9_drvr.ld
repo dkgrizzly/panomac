@@ -18,6 +18,7 @@ SECTIONS
         *slot9_usb_hid.o(.text .text.* .rodata .rodata.*)
         *slot9_usb_msc.o(.text .text.* .rodata .rodata.*)
         *slot9_usb_scsi_shim.o(.text .text.* .rodata .rodata.*)
+        *slot9_usb_floppy_cache.o(.text .text.* .rodata .rodata.*)
         *slot9_usb_mac_shim.o(.text .text.* .rodata .rodata.*)
         *slot9_fpu_emu.o(.text .text.* .rodata .rodata.*)
         *(.text .text.*)

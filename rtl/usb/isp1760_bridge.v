@@ -21,6 +21,7 @@ module isp1760_bridge (
     output wire        hresp,
 
     output wire        usb_irq_out,
+    output reg  [2:0]  cache_page = 3'd0,
 
     // NXP ISP1760BE 16-bit Async Parallel Host Interface
     output reg         usb_cs_n,
@@ -207,6 +208,7 @@ module isp1760_bridge (
             cfg_rec_ws        <= 2'd1;
             cfg_irq_active_hi <= 1'b0;
             cfg_irq_en        <= 1'b0;
+            cache_page        <= 3'd0;
             uhub_scl_oe_n     <= 1'b1;
             uhub_sda_oe_n     <= 1'b1;
 
@@ -255,6 +257,9 @@ module isp1760_bridge (
                         uhub_scl_oe_n     <= hwdata[0];
                         uhub_sda_oe_n     <= hwdata[1];
                     end
+                    2'd3: begin // USB_CACHE_PAGE (0x2004_000C)
+                        cache_page        <= hwdata[2:0];
+                    end
                     default: ;
                 endcase
             end
@@ -279,6 +284,7 @@ module isp1760_bridge (
                                     2'd0:    reg_rdata <= bridge_ctrl_word;
                                     2'd1:    reg_rdata <= bridge_status_word;
                                     2'd2:    reg_rdata <= {30'd0, uhub_sda_oe_n, uhub_scl_oe_n};
+                                    2'd3:    reg_rdata <= {29'd0, cache_page};
                                     default: reg_rdata <= 32'd0;
                                 endcase
                             end
