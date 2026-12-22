@@ -6,9 +6,10 @@
 
 #include <stdint.h>
 
-#define ENET_MAX_PHS    8u
-#define ENET_MAX_MCAST  16u
-#define ENET_MAX_FRAME  1536u
+#define ENET_STATE_MAGIC 0x504D454Eu
+#define ENET_MAX_PHS     8u
+#define ENET_MAX_MCAST   16u
+#define ENET_MAX_FRAME   1536u
 
 typedef struct {
     uint16_t prot_type;
@@ -20,9 +21,11 @@ typedef struct {
     uint8_t   ph_tramp[16]; /* offset 0: ReadPacket(+0)/ReadRest(+2) A4 trampolines */
     uint8_t   vbl_task[14];
     void     *st_ptr;
+    uint32_t  magic;
     uint8_t   slot;
     uint8_t   general_mode;
     uint8_t   link_up;
+    uint8_t   vbl_installed;
     uint8_t   mac[6];
     uint32_t  rx_ok;
     uint32_t  tx_ok;

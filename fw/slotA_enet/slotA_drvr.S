@@ -44,38 +44,43 @@ vbl_trampoline:
 
 /* Apple LAP / .ENET ReadPacket (+0) and ReadRest (+2) handlers reached via st->ph_tramp (in A4).
  * Input: D3.w = bytes requested, A3 = dest buffer (0 = discard), A4 = st.
- * On return: D3.w = 0, A3 advanced if ReadPacket & A3 != 0, D0 = 0.
+ * ReadPacket: D3.w = req - actual (Z=1 iff 0), D1.w = remaining bytes, A3 += actual.
+ * ReadRest:   D3.w = req - rem_before (signed), D1.w = 0, CCR set from tst.w D3.
  */
 do_read_pkt:
-    tst.w   %d3
-    beq.s   rd_done
-    movem.l %d0-%d2/%a0-%a1, -(%sp)
+    movem.l %d2/%a0-%a1, -(%sp)
+    subq.l  #4, %sp                 /* a3_adv output slot */
+    pea     (%sp)                   /* &a3_adv */
     move.l  %a3, -(%sp)             /* dst */
-    ext.l   %d3
-    move.l  %d3, -(%sp)             /* req_len */
+    moveq   #0, %d0
+    move.w  %d3, %d0                /* req_len (unsigned) */
+    move.l  %d0, -(%sp)
     move.l  %a4, -(%sp)             /* st */
     bsr.w   enet_ph_read
-    lea     12(%sp), %sp
-    adda.l  %d0, %a3
-    clr.w   %d3
-    movem.l (%sp)+, %d0-%d2/%a0-%a1
-rd_done:
+    lea     16(%sp), %sp
+    adda.l  (%sp)+, %a3
+    move.w  %d0, %d3
+    swap    %d0
+    move.w  %d0, %d1
+    movem.l (%sp)+, %d2/%a0-%a1
     moveq   #0, %d0
+    tst.w   %d3
     rts
 
 do_read_rest:
-    tst.w   %d3
-    beq.s   rd_done
-    movem.l %d0-%d2/%a0-%a1, -(%sp)
+    movem.l %d2/%a0-%a1, -(%sp)
     move.l  %a3, -(%sp)             /* dst */
-    ext.l   %d3
-    move.l  %d3, -(%sp)             /* req_len */
-    move.l  %a4, -(%sp)             /* st */
-    bsr.w   enet_ph_read
-    lea     12(%sp), %sp
-    clr.w   %d3
-    movem.l (%sp)+, %d0-%d2/%a0-%a1
     moveq   #0, %d0
+    move.w  %d3, %d0                /* req_len (unsigned) */
+    move.l  %d0, -(%sp)
+    move.l  %a4, -(%sp)             /* st */
+    bsr.w   enet_ph_read_rest
+    lea     12(%sp), %sp
+    move.w  %d0, %d3
+    moveq   #0, %d1
+    movem.l (%sp)+, %d2/%a0-%a1
+    moveq   #0, %d0
+    tst.w   %d3
     rts
 
     .global enet_call_ph

@@ -454,9 +454,9 @@ $(BUILD_DIR)/slotA_decl.bin: $(BUILD_DIR)/slotA_primary.bin $(BUILD_DIR)/slotA_s
 		--func-name ENET \
 		--cat 0x0004 \
 		--ctype 0x0001 \
-		--drsw 0x0101 \
+		--drsw 0x0001 \
 		--drhw 0x0101 \
-		--flags 0x0006 \
+		--flags 0x0004 \
 		--minor-len 0x10000 \
 		--primary $(BUILD_DIR)/slotA_primary.bin \
 		--secondary $(BUILD_DIR)/slotA_secondary.bin \
