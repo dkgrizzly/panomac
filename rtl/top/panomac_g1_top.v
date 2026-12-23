@@ -301,6 +301,13 @@ module panomac_g1_top #(
     wire        mem_rvalid;
     wire        mem_ready;
 
+    wire        vid_lpddr_req;
+    wire [24:2] vid_lpddr_addr;
+    wire [6:0]  vid_lpddr_words;
+    wire [31:0] vid_lpddr_rdata;
+    wire        vid_lpddr_rvalid;
+    wire        vid_lpddr_ready;
+
     lpddr_ctrl #(
         .SIM_FAST_INIT (SIM_FAST_INIT)
     ) u_lpddr (
@@ -325,6 +332,12 @@ module panomac_g1_top #(
         .mem_rdata    (mem_rdata),
         .mem_rvalid   (mem_rvalid),
         .mem_ready    (mem_ready),
+        .vid_req      (vid_lpddr_req),
+        .vid_addr     (vid_lpddr_addr),
+        .vid_words    (vid_lpddr_words),
+        .vid_ready    (vid_lpddr_ready),
+        .vid_rvalid   (vid_lpddr_rvalid),
+        .vid_rdata    (vid_lpddr_rdata),
         .lpddr_ck_p   (lpddr_ck_p),
         .lpddr_ck_n   (lpddr_ck_n),
         .lpddr_cke    (lpddr_cke),
@@ -364,31 +377,39 @@ module panomac_g1_top #(
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
         .SIM_FAST_TICK (0),
-        .CPU_CLK_MHZ   (17)
+        .CPU_CLK_MHZ   (17),
+        .VID_FAST_DMA  (1)
     ) u_soc (
-        .clk_25         (clk_25),
-        .rst_n          (rst_n),
-        .clk_24         (clk_24),
-        .pix_clk        (pix_clk),
-        .pix_clk_sel_ext(pix_clk_sel_ext),
-        .usb_dcm_locked (usb_dcm_locked),
-        .lpddr_init_done(lpddr_init_done),
-        .lpddr_rd_tap   (lpddr_rd_tap),
-        .mem_req        (mem_req),
-        .mem_we         (mem_we),
-        .mem_burst      (mem_burst),
-        .mem_addr       (mem_addr),
-        .mem_wdata      (mem_wdata),
-        .mem_wdata1     (mem_wdata1),
-        .mem_wdata2     (mem_wdata2),
-        .mem_wdata3     (mem_wdata3),
-        .mem_wstrb      (mem_wstrb),
-        .mem_wstrb1     (mem_wstrb1),
-        .mem_wstrb2     (mem_wstrb2),
-        .mem_wstrb3     (mem_wstrb3),
-        .mem_rdata      (mem_rdata),
-        .mem_rvalid     (mem_rvalid),
-        .mem_ready      (mem_ready),
+        .clk_25          (clk_25),
+        .clk_50          (clk_50),
+        .rst_n           (rst_n),
+        .clk_24          (clk_24),
+        .pix_clk         (pix_clk),
+        .pix_clk_sel_ext (pix_clk_sel_ext),
+        .usb_dcm_locked  (usb_dcm_locked),
+        .lpddr_init_done (lpddr_init_done),
+        .lpddr_rd_tap    (lpddr_rd_tap),
+        .mem_req         (mem_req),
+        .mem_we          (mem_we),
+        .mem_burst       (mem_burst),
+        .mem_addr        (mem_addr),
+        .mem_wdata       (mem_wdata),
+        .mem_wdata1      (mem_wdata1),
+        .mem_wdata2      (mem_wdata2),
+        .mem_wdata3      (mem_wdata3),
+        .mem_wstrb       (mem_wstrb),
+        .mem_wstrb1      (mem_wstrb1),
+        .mem_wstrb2      (mem_wstrb2),
+        .mem_wstrb3      (mem_wstrb3),
+        .mem_rdata       (mem_rdata),
+        .mem_rvalid      (mem_rvalid),
+        .mem_ready       (mem_ready),
+        .vid_lpddr_req   (vid_lpddr_req),
+        .vid_lpddr_addr  (vid_lpddr_addr),
+        .vid_lpddr_words (vid_lpddr_words),
+        .vid_lpddr_rdata (vid_lpddr_rdata),
+        .vid_lpddr_rvalid(vid_lpddr_rvalid),
+        .vid_lpddr_ready (vid_lpddr_ready),
         .button         (button),
         .led_red        (soc_led_red),
         .led_green      (soc_led_green),

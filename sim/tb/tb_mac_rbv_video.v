@@ -30,13 +30,32 @@ module tb_mac_rbv_video;
     reg  [2:0] mon_sense     = 3'b110;
     reg  [1:0] rbv_depth     = 2'd0;
     reg        rbv_vid_blank = 1'b0;
+    reg        sc_vid_en     = 1'b0;
+    reg        sc_mode_800   = 1'b0;
+    wire [2:0] sc_depth_out;
+    wire       sc_vbl_irq;
     wire       vid_vblank_25;
     wire       dbg_vid_odd_line;
+
+    reg        sc_hsel       = 1'b0;
+    reg  [1:0] sc_htrans     = 2'd0;
+    reg        sc_hwrite     = 1'b0;
+    reg  [7:2] sc_haddr      = 6'd0;
+    reg [31:0] sc_hwdata     = 32'd0;
+    wire [31:0] sc_hrdata;
+    wire        sc_hreadyout;
+    wire        sc_hresp;
+
+    reg clk_40m = 1'b0;
+    always #12.500 clk_40m = ~clk_40m; // 40.000 MHz
+    reg use_40m = 1'b0;
+    wire pix_clk_mux = use_40m ? clk_40m : (use_65m ? clk_65m : clk_25m);
 
     wire        dma_req;
     wire        dma_we;
     wire        dma_burst;
     wire [24:2] dma_addr;
+    wire [6:0]  dma_words;
     reg  [31:0] dma_rdata  = 32'd0;
     reg         dma_rvalid = 1'b0;
     wire        dma_ready;
@@ -46,8 +65,9 @@ module tb_mac_rbv_video;
 
     mac_rbv_video u_dut (
         .clk_25          (clk_25),
+        .dma_clk         (clk_25),
         .rst_n           (rst_n),
-        .pix_clk         (pix_clk),
+        .pix_clk         (pix_clk_mux),
         .ariel_valid     (ariel_valid),
         .ariel_write     (ariel_write),
         .ariel_addr      (ariel_addr),
@@ -56,16 +76,30 @@ module tb_mac_rbv_video;
         .ariel_wdata     (ariel_wdata),
         .ariel_ack       (ariel_ack),
         .ariel_rdata     (ariel_rdata),
+        .sc_hsel         (sc_hsel),
+        .sc_htrans       (sc_htrans),
+        .sc_hwrite       (sc_hwrite),
+        .sc_haddr        (sc_haddr),
+        .sc_hwdata       (sc_hwdata),
+        .sc_hready_in    (1'b1),
+        .sc_hrdata       (sc_hrdata),
+        .sc_hreadyout    (sc_hreadyout),
+        .sc_hresp        (sc_hresp),
         .vid_en          (vid_en),
         .mon_sense       (mon_sense),
         .rbv_depth       (rbv_depth),
         .rbv_vid_blank   (rbv_vid_blank),
+        .sc_vid_en       (sc_vid_en),
+        .sc_mode_800     (sc_mode_800),
+        .sc_depth_out    (sc_depth_out),
+        .sc_vbl_irq      (sc_vbl_irq),
         .vid_vblank_25   (vid_vblank_25),
         .dbg_vid_odd_line(dbg_vid_odd_line),
         .dma_req         (dma_req),
         .dma_we          (dma_we),
         .dma_burst       (dma_burst),
         .dma_addr        (dma_addr),
+        .dma_words       (dma_words),
         .dma_rdata       (dma_rdata),
         .dma_rvalid      (dma_rvalid),
         .dma_ready       (dma_ready),
@@ -77,12 +111,17 @@ module tb_mac_rbv_video;
         .vga_blank_n     (vga_blank_n)
     );
 
-    // Behavioral 320 KB VRAM LPDDR Responder
+    // Behavioral Dual-Region VRAM Responder:
+    //   0x000000..0x04FFFF -> rbv_vram (words 0..81919)
+    //   0x7C0000..0x7FFFFF -> sc_vram  (words 0..262143)
     reg [31:0] vram [0:81919];
+    reg [31:0] sc_vram [0:262143];
     integer i;
     initial begin
         for (i = 0; i < 81920; i = i + 1)
             vram[i] = 32'd0;
+        for (i = 0; i < 262144; i = i + 1)
+            sc_vram[i] = 32'd0;
     end
 
     reg        mem_busy  = 1'b0;
@@ -121,7 +160,10 @@ module tb_mac_rbv_video;
                     mem_wait <= mem_wait - 2'd1;
             end else begin
                 dma_rvalid <= 1'b1;
-                dma_rdata  <= vram[(mem_base & 23'h7FFFFC) | {21'd0, mem_bidx}];
+                if (mem_base >= 23'h7C_0000)
+                    dma_rdata <= sc_vram[((mem_base & 23'h03_FFFC) | {21'd0, mem_bidx})];
+                else
+                    dma_rdata <= vram[(mem_base & 23'h7FFFFC) | {21'd0, mem_bidx}];
                 if (mem_bidx == 2'd3) begin
                     mem_busy <= 1'b0;
                     mem_send <= 1'b0;
@@ -163,6 +205,33 @@ module tb_mac_rbv_video;
         end
     endtask
 
+    task sc_ahb_wr;
+        input [7:2] addr;
+        input [31:0] data;
+        begin
+            @(negedge clk_25);
+            sc_hsel   = 1'b1;
+            sc_htrans = 2'b10;
+            sc_hwrite = 1'b1;
+            sc_haddr  = addr;
+            @(posedge clk_25);
+            @(negedge clk_25);
+            sc_hsel   = 1'b0;
+            sc_htrans = 2'b00;
+            sc_hwdata = data;
+            @(posedge clk_25);
+        end
+    endtask
+
+    task sc_set_entry;
+        input [7:0] idx;
+        input [7:0] r, g, b;
+        begin
+            sc_ahb_wr(6'h02, {24'd0, idx});
+            sc_ahb_wr(6'h03, {8'd0, r, g, b});
+        end
+    endtask
+
     // Capture full frame pixel counts and verify selected (x,y) coordinates
     task capture_frame;
         input integer exp_w;
@@ -183,9 +252,10 @@ module tb_mac_rbv_video;
         reg [23:0] prev_px;
         integer doublings_err;
         begin
-            // Wait for VSYNC falling then rising edge so next frame starts cleanly
-            @(negedge vga_vsync);
-            @(posedge vga_vsync);
+            @(negedge pix_clk_mux);
+            wait (vga_vsync === ((use_40m) ? 1'b0 : 1'b1));
+            wait (vga_vsync === ((use_40m) ? 1'b1 : 1'b0));
+            wait (vga_vsync === ((use_40m) ? 1'b0 : 1'b1));
             dma_start = dma_bursts_total;
             odd_dma_violations = 0;
 
@@ -199,7 +269,7 @@ module tb_mac_rbv_video;
             prev_bn = 1'b0;
 
             while (1) begin
-                @(posedge pix_clk);
+                @(posedge pix_clk_mux);
                 #1;
                 if (vid_vblank_25) vblank_seen = 1;
                 if (vga_blank_n) begin
@@ -233,19 +303,21 @@ module tb_mac_rbv_video;
                 end
                 prev_bn = vga_blank_n;
 
-                if (prev_vs && !vga_vsync) begin
-                    // Reached next VSYNC
-                    if (tot_lines !== exp_h || tot_px !== (exp_w * exp_h) || !vblank_seen) begin
-                        $display("FAIL frame lines=%0d/%0d px=%0d vbl=%0d",
-                                 tot_lines, exp_h, tot_px, vblank_seen);
-                        $fatal(1);
+                if ((!use_40m && prev_vs && !vga_vsync) || (use_40m && !prev_vs && vga_vsync)) begin
+                    if (tot_lines > 0) begin
+                        // Reached next VSYNC
+                        if (tot_lines !== exp_h || tot_px !== (exp_w * exp_h) || !vblank_seen) begin
+                            $display("FAIL frame lines=%0d/%0d px=%0d vbl=%0d",
+                                     tot_lines, exp_h, tot_px, vblank_seen);
+                            $fatal(1);
+                        end
+                        if (mode512_chk != 0 && doublings_err != 0) begin
+                            $display("FAIL 512x384 doubling mismatches=%0d", doublings_err);
+                            $fatal(1);
+                        end
+                        frame_dma_bursts = dma_bursts_total - dma_start;
+                        disable capture_frame;
                     end
-                    if (mode512_chk != 0 && doublings_err != 0) begin
-                        $display("FAIL 512x384 doubling mismatches=%0d", doublings_err);
-                        $fatal(1);
-                    end
-                    frame_dma_bursts = dma_bursts_total - dma_start;
-                    disable capture_frame;
                 end
                 prev_vs = vga_vsync;
             end
@@ -280,6 +352,7 @@ module tb_mac_rbv_video;
             $display("FAIL 640 1bpp p0=%h p1=%h p2=%h", p0, p1, p2);
             $fatal(1);
         end
+        $display("PASS Test 1: 640x480 1bpp");
 
         // ---------------------------------------------------------------------
         // Test 2: 640x480 4bpp color+gray (depth=2, stride=80 words)
@@ -293,6 +366,7 @@ module tb_mac_rbv_video;
             $display("FAIL 640 4bpp p0=%h p1=%h p2=%h", p0, p1, p2);
             $fatal(1);
         end
+        $display("PASS Test 2: 640x480 4bpp");
 
         // ---------------------------------------------------------------------
         // Test 3: 640x480 8bpp color+gray (depth=3, stride=160 words)
@@ -306,6 +380,7 @@ module tb_mac_rbv_video;
             $display("FAIL 640 8bpp p0=%h p1=%h p2=%h", p0, p1, p2);
             $fatal(1);
         end
+        $display("PASS Test 3: 640x480 8bpp");
 
         // ---------------------------------------------------------------------
         // Test 4: 512x384 doubled to 1024x768@60Hz (mon_sense=2, 65 MHz, 8bpp)
@@ -328,6 +403,7 @@ module tb_mac_rbv_video;
                      dma_count, odd_dma_violations);
             $fatal(1);
         end
+        $display("PASS Test 4: 512x384 8bpp");
 
         // ---------------------------------------------------------------------
         // Test 5: 512x384 doubled 4bpp (mon_sense=2, 65 MHz, 4bpp, stride=64)
@@ -346,6 +422,7 @@ module tb_mac_rbv_video;
             $display("FAIL 512x384 4bpp DMA count=%0d odd_viol=%0d", dma_count, odd_dma_violations);
             $fatal(1);
         end
+        $display("PASS Test 5: 512x384 4bpp");
 
         // ---------------------------------------------------------------------
         // Test 6: 512x384 doubled 1bpp (mon_sense=2, 65 MHz, 1bpp, stride=16)
@@ -364,10 +441,73 @@ module tb_mac_rbv_video;
             $display("FAIL 512x384 1bpp DMA count=%0d odd_viol=%0d", dma_count, odd_dma_violations);
             $fatal(1);
         end
+        $display("PASS Test 6: 512x384 1bpp");
+
+        // ---------------------------------------------------------------------
+        // Test 7: Slot $C 640x480 16bpp RGB555 + HW 16x16 Cursor Overlay + VBL IRQ
+        // ---------------------------------------------------------------------
+        vid_en = 1'b0; use_65m = 1'b0; use_40m = 1'b0; mon_sense = 3'b111;
+        sc_vid_en = 1'b1; sc_mode_800 = 1'b0;
+        repeat (10) @(posedge clk_25);
+        sc_ahb_wr(6'h00, 32'h0000_0014); // sc_depth=4 (16bpp RGB555), sc_irq_en=1
+        // Row 0 of Slot $C VRAM: px0 = 5'h1F,5'h00,5'h00 (0x7C00 -> FF0000), px1 = 5'h00,5'h1F,5'h00 (0x03E0 -> 00FF00)
+        sc_vram[0]            = 32'h7C00_03E0;
+        sc_vram[10 * 320 + 2] = 32'h001F_7FFF; // y=10, x=4 -> 0x001F (0000FF), x=5 -> 0x7FFF (FFFFFF)
+        // Enable 16x16 HW cursor at (-4, 10) covering x=0..3 with mask/data combinations
+        // Row 0 of cursor (dx=0..15): col 4 (x=0)=m1,d1(Black), col 5 (x=1)=m1,d0(White), col 6 (x=2)=m0,d1(XOR), col 7 (x=3)=m0,d0(Transp)
+        sc_ahb_wr(6'h08, {16'h0A00, 16'h0000}); // data row0: bits 11=1,10=0,9=1,8=0
+        sc_ahb_wr(6'h10, {16'h0C00, 16'h0000}); // mask row0: bits 11=1,10=1,9=0,8=0
+        sc_ahb_wr(6'h05, (32'd10 << 16) | (32'h7FC)); // cur_x=-4 (0x7FC in 11b), cur_y=10
+        sc_ahb_wr(6'h04, 32'h0000_0001); // cur_en=1
+        // Place solid blue-ish base under (2,10) so XOR flips it
+        sc_vram[10 * 320 + 1] = 32'h7C00_03E0; // y=10: x=2->FF0000, x=3->00FF00
+        sc_vram[10 * 320 + 0] = 32'h7FFF_0000;
+        vid_en = 1'b1;
+        capture_frame(640, 480, 0, 0, p0, 1, 0, p1, 4, 10, p2, 0);
+        if (p0 !== 24'hFF0000 || p1 !== 24'h00FF00 || p2 !== 24'h0000FF) begin
+            $display("FAIL SlotC 640 16bpp p0=%h p1=%h p2=%h", p0, p1, p2);
+            $fatal(1);
+        end
+        if (!sc_vbl_irq) begin
+            $display("FAIL SlotC VBL IRQ did not assert");
+            $fatal(1);
+        end
+        sc_ahb_wr(6'h01, 32'h0000_0001); // W1C clear VBL IRQ
+        repeat (3) @(posedge clk_25);
+        if (sc_vbl_irq) begin
+            $display("FAIL SlotC VBL IRQ did not clear on W1C");
+            $fatal(1);
+        end
+        // Verify HW cursor pixels at y=10, x=0..3
+        capture_frame(640, 480, 0, 10, p0, 1, 10, p1, 2, 10, p2, 0);
+        if (p0 !== 24'h000000 || p1 !== 24'hFFFFFF || p2 !== 24'h00FFFF) begin
+            $display("FAIL HW cursor y=10 p0=%h p1=%h p2=%h", p0, p1, p2);
+            $fatal(1);
+        end
+        $display("PASS Test 7: SlotC 640x480 16bpp + HW cursor + VBL IRQ");
+
+        // ---------------------------------------------------------------------
+        // Test 8: Slot $C 800x600@60Hz (40 MHz) 8bpp (0-based CLUT)
+        // ---------------------------------------------------------------------
+        vid_en = 1'b0; sc_ahb_wr(6'h04, 32'd0); // cur_en=0
+        sc_set_entry(8'h01, 8'h12, 8'h34, 8'h56);
+        sc_set_entry(8'h7E, 8'h9A, 8'hBC, 8'hDE);
+        sc_mode_800 = 1'b1; use_40m = 1'b1;
+        sc_ahb_wr(6'h00, 32'h0000_0003); // sc_depth=3 (8bpp), stride=200 words
+        sc_vram[0]            = 32'h017E_0000;
+        sc_vram[599 * 200 + 199] = 32'h0000_0001; // y=599, x=799
+        repeat (10) @(posedge clk_25);
+        vid_en = 1'b1;
+        capture_frame(800, 600, 0, 0, p0, 1, 0, p1, 799, 599, p2, 0);
+        if (p0 !== 24'h123456 || p1 !== 24'h9ABCDE || p2 !== 24'h123456) begin
+            $display("FAIL SlotC 800x600 8bpp p0=%h p1=%h p2=%h", p0, p1, p2);
+            $fatal(1);
+        end
+        $display("PASS Test 8: SlotC 800x600 8bpp");
 
         // DPMS Off verification when vid_en=0
-        vid_en = 1'b0;
-        repeat (10) @(posedge pix_clk);
+        vid_en = 1'b0; sc_vid_en = 1'b0; sc_mode_800 = 1'b0; use_40m = 1'b0;
+        repeat (20) @(posedge pix_clk_mux);
         #1;
         if (vga_hsync !== 1'b0 || vga_vsync !== 1'b0 || vga_blank_n !== 1'b0 ||
             vga_r !== 8'd0 || vga_g !== 8'd0 || vga_b !== 8'd0) begin
@@ -376,8 +516,7 @@ module tb_mac_rbv_video;
             $fatal(1);
         end
 
-        $display("PASS: tb_mac_rbv_video (640x480 & 512x384@1024x768 1/4/8bpp, odd_dma=%0d, bursts=%0d)",
-                 odd_dma_violations, dma_count);
+        $display("PASS: tb_mac_rbv_video (640x480, 512x384@1024x768, 800x600 8/16bpp, HW cursor, VBL IRQ)");
         $finish;
     end
 endmodule

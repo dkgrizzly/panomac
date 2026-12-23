@@ -107,9 +107,11 @@ module panomac_sim_top #(
 
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
-        .SIM_FAST_TICK (SIM_FAST_TICK)
+        .SIM_FAST_TICK (SIM_FAST_TICK),
+        .VID_FAST_DMA  (0)
     ) u_soc (
         .clk_25            (clk_25),
+        .clk_50            (clk_25),
         .rst_n             (rst_n),
         .clk_24            (clk_25),
         .pix_clk           (pix_clk),
@@ -132,6 +134,12 @@ module panomac_sim_top #(
         .mem_rdata         (mem_rdata),
         .mem_rvalid        (mem_rvalid),
         .mem_ready         (mem_ready),
+        .vid_lpddr_req     (),
+        .vid_lpddr_addr    (),
+        .vid_lpddr_words   (),
+        .vid_lpddr_rdata   (32'd0),
+        .vid_lpddr_rvalid  (1'b0),
+        .vid_lpddr_ready   (1'b0),
         .button            (button),
         .led_red           (led_red),
         .led_green         (led_green),

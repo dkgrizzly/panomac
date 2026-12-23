@@ -33,6 +33,14 @@ module lpddr_ctrl #(
     output reg         mem_rvalid,
     output wire        mem_ready,
 
+    // High-Speed Pipelined Video Read Port (clk_50 domain, BL=4 chunks within 1 row)
+    input  wire        vid_req,
+    input  wire [24:2] vid_addr,
+    input  wire [6:0]  vid_words,
+    output wire        vid_ready,
+    output reg         vid_rvalid,
+    output reg  [31:0] vid_rdata,
+
     // Mobile LPDDR External Pads (Bank 1.8V)
     output wire        lpddr_ck_p,
     output wire        lpddr_ck_n,
@@ -205,7 +213,10 @@ module lpddr_ctrl #(
         ST_RD_WAIT    = 5'd15,
         ST_RD_CAP01   = 5'd16,
         ST_RD_CAP23   = 5'd17,
-        ST_PRE        = 5'd18;
+        ST_PRE        = 5'd18,
+        ST_VID_ACT_WAIT = 5'd19,
+        ST_VID_BURST    = 5'd20,
+        ST_VID_PRE      = 5'd21;
 
     reg [4:0]  state      = ST_INIT_WAIT;
     reg [4:0]  next_state = ST_IDLE;
@@ -214,6 +225,18 @@ module lpddr_ctrl #(
 
     reg [8:0]  ref_cnt    = 9'd0;
     reg        ref_req    = 1'b0;
+
+    // Video Burst State (clk_50)
+    reg [1:0]  v_bank      = 2'd0;
+    reg [8:0]  v_col       = 9'd0;
+    reg [4:0]  v_issue_rem = 5'd0;
+    reg [1:0]  v_phase     = 2'd0;
+    reg [2:0]  v_pipe      = 3'b000;
+    reg [31:0] v_buf1      = 32'd0;
+    reg [31:0] v_buf2      = 32'd0;
+    reg [31:0] v_buf3      = 32'd0;
+
+    assign vid_ready = init_done_50 && (state == ST_IDLE) && !ref_req;
 
     // PHY Control Signals (driven by clk_50 registers)
     reg        cmd_cke    = 1'b0;
@@ -317,9 +340,21 @@ module lpddr_ctrl #(
             rbuf1        <= 32'd0;
             rbuf2        <= 32'd0;
             rbuf3        <= 32'd0;
+
+            vid_rvalid   <= 1'b0;
+            vid_rdata    <= 32'd0;
+            v_bank       <= 2'd0;
+            v_col        <= 9'd0;
+            v_issue_rem  <= 5'd0;
+            v_phase      <= 2'd0;
+            v_pipe       <= 3'b000;
+            v_buf1       <= 32'd0;
+            v_buf2       <= 32'd0;
+            v_buf3       <= 32'd0;
         end else begin
             // Default: NOP and idle DQS/DQ
             issue_nop();
+            vid_rvalid <= 1'b0;
             wr_dq_oe  <= 1'b0;
             wr_dqs_oe <= 1'b0;
             wr_dqs_hi <= 1'b0;
@@ -422,6 +457,17 @@ module lpddr_ctrl #(
                         wait_cnt   <= {12'd0, WAIT_TRFC};
                         next_state <= ST_IDLE;
                         state      <= ST_WAIT_NEXT;
+                    end else if (vid_req) begin
+                        cmd_ras_n   <= 1'b0;
+                        cmd_cas_n   <= 1'b1;
+                        cmd_we_n    <= 1'b1;
+                        cmd_ba      <= vid_addr[24:23];
+                        cmd_a       <= vid_addr[22:11];
+                        v_bank      <= vid_addr[24:23];
+                        v_col       <= {vid_addr[10:4], 2'b00};
+                        v_issue_rem <= vid_words[6:2];
+                        wait_cnt    <= {12'd0, WAIT_TRCD};
+                        state       <= ST_VID_ACT_WAIT;
                     end else if (req_tog != ack_tog) begin
                         // ACTIVATE row
                         cmd_ras_n <= 1'b0;
@@ -537,6 +583,78 @@ module lpddr_ctrl #(
                     wait_cnt    <= {12'd0, WAIT_TRP};
                     next_state  <= ST_IDLE;
                     state       <= ST_WAIT_NEXT;
+                end
+
+                // -------------------------------------------------------------
+                // High-Speed Pipelined Video Read Burst (BL=4 every 4 clk_50)
+                // -------------------------------------------------------------
+                ST_VID_ACT_WAIT: begin
+                    if (wait_cnt == 16'd0) begin
+                        v_phase <= 2'd0;
+                        v_pipe  <= 3'b000;
+                        state   <= (v_issue_rem == 5'd0) ? ST_VID_PRE : ST_VID_BURST;
+                    end else begin
+                        wait_cnt <= wait_cnt - 16'd1;
+                    end
+                end
+
+                ST_VID_BURST: begin
+                    case (v_phase)
+                        2'd0: begin
+                            if (v_issue_rem != 5'd0) begin
+                                cmd_ras_n   <= 1'b1;
+                                cmd_cas_n   <= 1'b0;
+                                cmd_we_n    <= 1'b1;
+                                cmd_ba      <= v_bank;
+                                cmd_a       <= {3'b000, v_col};
+                                v_col       <= v_col + 9'd4;
+                                v_issue_rem <= v_issue_rem - 5'd1;
+                            end
+                            if (v_pipe[1]) begin
+                                vid_rvalid <= 1'b1;
+                                vid_rdata  <= rd_dq0;
+                                v_buf1     <= rd_dq1;
+                            end
+                            v_pipe  <= {v_pipe[1:0], (v_issue_rem != 5'd0)};
+                            v_phase <= 2'd1;
+                        end
+                        2'd1: begin
+                            if (v_pipe[2]) begin
+                                vid_rvalid <= 1'b1;
+                                vid_rdata  <= v_buf1;
+                                v_buf2     <= rd_dq0;
+                                v_buf3     <= rd_dq1;
+                            end
+                            v_phase <= 2'd2;
+                        end
+                        2'd2: begin
+                            if (v_pipe[2]) begin
+                                vid_rvalid <= 1'b1;
+                                vid_rdata  <= v_buf2;
+                            end
+                            v_phase <= 2'd3;
+                        end
+                        default: begin
+                            if (v_pipe[2]) begin
+                                vid_rvalid <= 1'b1;
+                                vid_rdata  <= v_buf3;
+                            end
+                            v_phase <= 2'd0;
+                            if ((v_issue_rem == 5'd0) && (v_pipe[1:0] == 2'b00))
+                                state <= ST_VID_PRE;
+                        end
+                    endcase
+                end
+
+                ST_VID_PRE: begin
+                    cmd_ras_n  <= 1'b0;
+                    cmd_cas_n  <= 1'b1;
+                    cmd_we_n   <= 1'b0;
+                    cmd_ba     <= v_bank;
+                    cmd_a      <= 12'd0;
+                    wait_cnt   <= {12'd0, WAIT_TRP};
+                    next_state <= ST_IDLE;
+                    state      <= ST_WAIT_NEXT;
                 end
 
                 default: state <= ST_IDLE;

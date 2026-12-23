@@ -51,6 +51,8 @@ module mac_mmu_addr (
     wire [24:0] ram_top     = 25'h180_0000 - vram_bytes;
     wire [19:0] vram_hi_end = 20'h08000 + vram_bytes[19:0];
     wire [19:0] vram_pg_end = 20'h10000 + vram_bytes[19:0];
+    wire [5:0]  sc_vram_blk32 = cpu_addr[20:15] - 6'd1;
+    wire [4:0]  sc_vram_blk24 = a24[19:15] - 5'd1;
 
     task translate_iici_ram;
         input [24:0] log_addr;
@@ -200,12 +202,16 @@ module mac_mmu_addr (
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {9'b1_1000_1100, a24[15:0]};
                     is_wp      = rom_wp;
-                end else if (slotC_en && (a24[23:16] == 8'hC0)) begin
+                end else if (slotC_en && (a24[23:15] == 9'b1100_0000_0)) begin
                     sel_slotC_qd = 1'b1;
-                end else if (slotC_en && (a24[23:16] == 8'hCF)) begin
+                end else if (slotC_en && (a24[23:15] == 9'b1100_1111_1)) begin
                     sel_lpddr  = 1'b1;
-                    lpddr_addr = {9'b1_1000_1110, a24[15:0]};
+                    lpddr_addr = {10'b1_1000_1110_1, a24[14:0]};
                     is_wp      = rom_wp;
+                end else if (slotC_en && (a24[23:20] == 4'hC)) begin
+                    // $00C0_8000 - $00CF_7FFF: 960 KB Slot $C VRAM -> LPDDR $01F0_0000..$01FE_FFFF
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = {5'b1_1111, sc_vram_blk24, a24[14:0]};
                 end else if (mmu_active && (a24[23:20] == 4'hB)) begin
                     translate_rbv_vram(a24[19:0]);
                 end else begin
@@ -273,9 +279,14 @@ module mac_mmu_addr (
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1100, cpu_addr[15:0]};
                 is_wp      = rom_wp;
-            end else if (slotC_en && (cpu_addr[31:16] == 16'hFC00)) begin
-                // $FC00_0000 - $FC00_FFFF: NuBus Slot $C QuickDraw Blitter (mac_blitter)
+            end else if (slotC_en && (cpu_addr[31:15] == 17'h1F800)) begin
+                // $FC00_0000 - $FC00_7FFF: NuBus Slot $C MMIO (mac_blitter + video/cursor)
                 sel_slotC_qd = 1'b1;
+            end else if (slotC_en && (cpu_addr[31:24] == 8'hFC) &&
+                         (cpu_addr[23:15] >= 9'h001) && (cpu_addr[23:15] <= 9'h020)) begin
+                // $FC00_8000 - $FC10_7FFF: 1 MB Slot $C VRAM -> LPDDR $01F0_0000..$01FF_FFFF
+                sel_lpddr  = 1'b1;
+                lpddr_addr = {5'b1_1111, sc_vram_blk32[4:0], cpu_addr[14:0]};
             end else if (slotC_en && (cpu_addr[31:16] == 16'hFCFF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1110, cpu_addr[15:0]};

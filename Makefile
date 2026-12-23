@@ -52,7 +52,7 @@ PANOMAC_M1_VERILOG := \
 
 .PHONY: help check-rom check-licenses check-privacy check-decl-roms test-smoke smoke-g1-bit tg68k-xst-check \
         tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl \
-        test-m1-unit test-m2-unit test-m3-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit \
+        test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
         panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check panomac-m8-xst-check \
@@ -232,6 +232,11 @@ test-m3-unit: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_rbv_video.vvp \
 		rtl/video/dp_bram_512x32.v rtl/video/mac_rbv_video.v sim/tb/tb_mac_rbv_video.v
 	$(VVP) $(BUILD_DIR)/tb_mac_rbv_video.vvp
+
+test-lpddr-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_lpddr_vid_burst.vvp \
+		rtl/mem/lpddr_ctrl.v rtl/mem/lpddr_phy_s3e.v sim/tb/tb_lpddr_vid_burst.v
+	$(VVP) $(BUILD_DIR)/tb_lpddr_vid_burst.vvp
 
 $(BUILD_DIR)/mac_iici_flash_512.bin: $(BUILD_DIR) $(MAC_ROM) tools/mk_sim_flash.py
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)

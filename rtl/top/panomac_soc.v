@@ -10,16 +10,18 @@
 module panomac_soc #(
     parameter BOOT_INIT_HEX         = "build/boot.hex",
     parameter integer SIM_FAST_TICK = 0,
-    parameter integer CPU_CLK_MHZ   = 25
+    parameter integer CPU_CLK_MHZ   = 25,
+    parameter integer VID_FAST_DMA  = 0
 ) (
     input  wire        clk_25,
+    input  wire        clk_50,
     input  wire        rst_n,
     input  wire        clk_24,
     input  wire        pix_clk,
     output wire        pix_clk_sel_ext,
     input  wire        usb_dcm_locked,
 
-    // lpddr_ctrl Memory Interface (clk_25 domain)
+    // lpddr_ctrl Memory Interface (clk_25 domain + optional clk_50 video port)
     input  wire        lpddr_init_done,
     output wire [2:0]  lpddr_rd_tap,
     output wire        mem_req,
@@ -37,6 +39,13 @@ module panomac_soc #(
     input  wire [31:0] mem_rdata,
     input  wire        mem_rvalid,
     input  wire        mem_ready,
+
+    output wire        vid_lpddr_req,
+    output wire [24:2] vid_lpddr_addr,
+    output wire [6:0]  vid_lpddr_words,
+    input  wire [31:0] vid_lpddr_rdata,
+    input  wire        vid_lpddr_rvalid,
+    input  wire        vid_lpddr_ready,
 
     // Board GPIO, UART, LEDs & Resets
     input  wire        button,
@@ -161,6 +170,8 @@ module panomac_soc #(
     reg [31:0] reg_sys_scratch  = 32'd0;
     reg [2:0]  reg_mon_sense    = 3'b110; // Default 13" RGB 640x480
     reg        reg_vid_en       = 1'b0;   // Enabled by boot stub before Mac ROM entry
+    reg        reg_sc_vid_en    = 1'b0;   // 1 = Slot $C primary display active
+    reg        reg_sc_mode_800  = 1'b0;   // 1 = 800x600@60Hz (40 MHz), 0 = 640x480@60Hz
     reg [31:0] reg_romdisk_blocks = 32'd0;
     reg [6:0]  reg_rd_page      = 7'd0;
 
@@ -176,7 +187,7 @@ module panomac_soc #(
     wire [31:0] pmmu_cnt;
 
     assign lpddr_rd_tap    = reg_rd_tap;
-    assign pix_clk_sel_ext = (reg_mon_sense == 3'b010);
+    assign pix_clk_sel_ext = (reg_mon_sense == 3'b010) || (reg_sc_vid_en && reg_sc_mode_800);
     assign dbg_sys_scratch = reg_sys_scratch;
     assign dbg_pmmu_cnt    = pmmu_cnt;
 
@@ -497,7 +508,7 @@ module panomac_soc #(
             4'd3: sys_rd_word = reg_sys_scratch;
             4'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
-            4'd6: sys_rd_word = {24'd0, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
+            4'd6: sys_rd_word = {22'd0, reg_sc_mode_800, reg_sc_vid_en, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
             4'd7: sys_rd_word = reg_time_us;
             4'd8: sys_rd_word = reg_romdisk_blocks;
             4'd9: sys_rd_word = {25'd0, reg_rd_page};
@@ -658,6 +669,8 @@ module panomac_soc #(
             reg_sys_scratch    <= 32'd0;
             reg_mon_sense      <= 3'b110;
             reg_vid_en         <= 1'b0;
+            reg_sc_vid_en      <= 1'b0;
+            reg_sc_mode_800    <= 1'b0;
             reg_romdisk_blocks <= 32'd0;
             reg_rd_page        <= 7'd0;
             reg_pram_addr    <= 8'd0;
@@ -769,6 +782,10 @@ module panomac_soc #(
                                 reg_mon_sense <= cpu_wdata[2:0];
                                 reg_vid_en    <= cpu_wdata[3];
                             end
+                            if (cpu_wstrb[1]) begin
+                                reg_sc_vid_en   <= cpu_wdata[8];
+                                reg_sc_mode_800 <= cpu_wdata[9];
+                            end
                         end
                         4'd8: begin
                             if (cpu_wstrb[0]) reg_romdisk_blocks[7:0]   <= cpu_wdata[7:0];
@@ -851,6 +868,8 @@ module panomac_soc #(
     wire [15:0] asc_rdata;
     wire        asc_irq;
     wire        eth_irq;
+    wire        sc_vbl_irq;
+    wire [2:0]  sc_depth;
     assign dbg_asc_irq = asc_irq;
     assign dbg_eth_irq = eth_irq;
 
@@ -868,7 +887,7 @@ module panomac_soc #(
         .req_ack      (rbv_ack),
         .rdata        (rbv_rdata),
         .mon_sense    (reg_mon_sense),
-        .slot_irqs    ({4'b0000, eth_irq, usb_irq_out}),
+        .slot_irqs    ({2'b00, sc_vbl_irq, 1'b0, eth_irq, usb_irq_out}),
         .asc_irq      (asc_irq),
         .vid_en       (reg_vid_en),
         .vid_vblank   (vid_vblank_25),
@@ -880,17 +899,47 @@ module panomac_soc #(
 
     wire        ariel_ack;
     wire [15:0] ariel_rdata;
-    wire        vid_dma_req;
-    wire        vid_dma_we;
-    wire        vid_dma_burst;
-    wire [24:2] vid_dma_addr;
+    wire        raw_vid_dma_req;
+    wire        raw_vid_dma_we;
+    wire        raw_vid_dma_burst;
+    wire [24:2] raw_vid_dma_addr;
+    wire [6:0]  raw_vid_dma_words;
+    wire [31:0] raw_vid_dma_rdata;
+    wire        raw_vid_dma_rvalid;
+    wire        raw_vid_dma_ready;
+
+    wire        vid_dma_req    = (VID_FAST_DMA != 0) ? 1'b0 : raw_vid_dma_req;
+    wire        vid_dma_we     = raw_vid_dma_we;
+    wire        vid_dma_burst  = raw_vid_dma_burst;
+    wire [24:2] vid_dma_addr   = raw_vid_dma_addr;
     wire        vid_dma_rvalid;
     wire        vid_dma_ready;
 
-    assign dbg_vid_dma_req = vid_dma_req;
+    assign vid_lpddr_req       = (VID_FAST_DMA != 0) ? raw_vid_dma_req   : 1'b0;
+    assign vid_lpddr_addr      = (VID_FAST_DMA != 0) ? raw_vid_dma_addr  : 23'd0;
+    assign vid_lpddr_words     = (VID_FAST_DMA != 0) ? raw_vid_dma_words : 7'd0;
+    assign raw_vid_dma_rdata   = (VID_FAST_DMA != 0) ? vid_lpddr_rdata   : mem_rdata;
+    assign raw_vid_dma_rvalid  = (VID_FAST_DMA != 0) ? vid_lpddr_rvalid  : vid_dma_rvalid;
+    assign raw_vid_dma_ready   = (VID_FAST_DMA != 0) ? vid_lpddr_ready   : vid_dma_ready;
 
-    mac_rbv_video u_video (
+    assign dbg_vid_dma_req = raw_vid_dma_req;
+
+    // Forward declarations for Slot $C Video/Cursor AHB sub-block (decoded below)
+    wire        qd_vid_hsel;
+    wire        m_hready;
+    wire [1:0]  m_htrans;
+    wire        m_hwrite;
+    wire [31:0] m_haddr;
+    wire [31:0] m_hwdata;
+    wire [31:0] qd_vid_hrdata;
+    wire        qd_vid_hreadyout;
+    wire        qd_vid_hresp;
+
+    mac_rbv_video #(
+        .VID_FAST_DMA (VID_FAST_DMA)
+    ) u_video (
         .clk_25          (clk_25),
+        .dma_clk         ((VID_FAST_DMA != 0) ? clk_50 : clk_25),
         .rst_n           (soc_rst_n),
         .pix_clk         (pix_clk),
         .ariel_valid     (bus_active && sel_ariel),
@@ -901,19 +950,33 @@ module panomac_soc #(
         .ariel_wdata     (cpu_wdata),
         .ariel_ack       (ariel_ack),
         .ariel_rdata     (ariel_rdata),
+        .sc_hsel         (qd_vid_hsel),
+        .sc_htrans       (m_htrans),
+        .sc_hwrite       (m_hwrite),
+        .sc_haddr        (m_haddr[7:2]),
+        .sc_hwdata       (m_hwdata),
+        .sc_hready_in    (m_hready),
+        .sc_hrdata       (qd_vid_hrdata),
+        .sc_hreadyout    (qd_vid_hreadyout),
+        .sc_hresp        (qd_vid_hresp),
         .vid_en          (reg_vid_en),
         .mon_sense       (reg_mon_sense),
         .rbv_depth       (rbv_depth),
         .rbv_vid_blank   (rbv_vid_blank),
+        .sc_vid_en       (reg_sc_vid_en),
+        .sc_mode_800     (reg_sc_mode_800),
+        .sc_depth_out    (sc_depth),
+        .sc_vbl_irq      (sc_vbl_irq),
         .vid_vblank_25   (vid_vblank_25),
         .dbg_vid_odd_line(dbg_vid_odd_line),
-        .dma_req         (vid_dma_req),
-        .dma_we          (vid_dma_we),
-        .dma_burst       (vid_dma_burst),
-        .dma_addr        (vid_dma_addr),
-        .dma_rdata       (mem_rdata),
-        .dma_rvalid      (vid_dma_rvalid),
-        .dma_ready       (vid_dma_ready),
+        .dma_req         (raw_vid_dma_req),
+        .dma_we          (raw_vid_dma_we),
+        .dma_burst       (raw_vid_dma_burst),
+        .dma_addr        (raw_vid_dma_addr),
+        .dma_words       (raw_vid_dma_words),
+        .dma_rdata       (raw_vid_dma_rdata),
+        .dma_rvalid      (raw_vid_dma_rvalid),
+        .dma_ready       (raw_vid_dma_ready),
         .vga_r           (vga_r),
         .vga_g           (vga_g),
         .vga_b           (vga_b),
@@ -1139,11 +1202,6 @@ module panomac_soc #(
     wire [15:0] ahb_rdata;
 
     wire        m_hsel;
-    wire [1:0]  m_htrans;
-    wire        m_hwrite;
-    wire [31:0] m_haddr;
-    wire [31:0] m_hwdata;
-    wire        m_hready;
     reg  [31:0] m_hrdata;
     wire        m_hready_in;
 
@@ -1155,51 +1213,58 @@ module panomac_soc #(
     wire        usb_hsel   = m_hsel && !m_is_pano && (m_slot_nib == 4'h9);
     wire        eth_hsel   = m_hsel && !m_is_pano && (m_slot_nib == 4'hA);
     wire        qd_hsel    = m_hsel && !m_is_pano && (m_slot_nib == 4'hC);
+    wire        qd_blt_hsel = qd_hsel && !m_haddr[8];
+    assign      qd_vid_hsel = qd_hsel &&  m_haddr[8];
 
-    reg         dph_gpio = 1'b0;
-    reg         dph_spi  = 1'b0;
-    reg         dph_idt  = 1'b0;
-    reg         dph_usb  = 1'b0;
-    reg         dph_eth  = 1'b0;
-    reg         dph_qd   = 1'b0;
+    reg         dph_gpio   = 1'b0;
+    reg         dph_spi    = 1'b0;
+    reg         dph_idt    = 1'b0;
+    reg         dph_usb    = 1'b0;
+    reg         dph_eth    = 1'b0;
+    reg         dph_qd     = 1'b0;
+    reg         dph_qd_vid = 1'b0;
 
     wire [31:0] gpio_hrdata, spi_hrdata, idt_hrdata, usb_hrdata, eth_hrdata, qd_hrdata;
     wire        gpio_hreadyout, spi_hreadyout, idt_hreadyout, usb_hreadyout, eth_hreadyout, qd_hreadyout;
     wire        gpio_hresp, spi_hresp, idt_hresp, usb_hresp, eth_hresp, qd_hresp;
     wire        gpio_btn_irq, uart_rx_irq, idt_mclk_sel_44k1;
 
-    assign m_hready_in = (dph_gpio ? gpio_hreadyout : 1'b1) &&
-                         (dph_spi  ? spi_hreadyout  : 1'b1) &&
-                         (dph_idt  ? idt_hreadyout  : 1'b1) &&
-                         (dph_usb  ? usb_hreadyout  : 1'b1) &&
-                         (dph_eth  ? eth_hreadyout  : 1'b1) &&
-                         (dph_qd   ? qd_hreadyout   : 1'b1);
+    assign m_hready_in = (dph_gpio   ? gpio_hreadyout   : 1'b1) &&
+                         (dph_spi    ? spi_hreadyout    : 1'b1) &&
+                         (dph_idt    ? idt_hreadyout    : 1'b1) &&
+                         (dph_usb    ? usb_hreadyout    : 1'b1) &&
+                         (dph_eth    ? eth_hreadyout    : 1'b1) &&
+                         (dph_qd     ? qd_hreadyout     : 1'b1) &&
+                         (dph_qd_vid ? qd_vid_hreadyout : 1'b1);
 
     always @(*) begin
-        if (dph_gpio)      m_hrdata = gpio_hrdata;
-        else if (dph_spi)  m_hrdata = spi_hrdata;
-        else if (dph_idt)  m_hrdata = idt_hrdata;
-        else if (dph_usb)  m_hrdata = usb_hrdata;
-        else if (dph_eth)  m_hrdata = eth_hrdata;
-        else if (dph_qd)   m_hrdata = qd_hrdata;
-        else               m_hrdata = 32'd0;
+        if (dph_gpio)        m_hrdata = gpio_hrdata;
+        else if (dph_spi)    m_hrdata = spi_hrdata;
+        else if (dph_idt)    m_hrdata = idt_hrdata;
+        else if (dph_usb)    m_hrdata = usb_hrdata;
+        else if (dph_eth)    m_hrdata = eth_hrdata;
+        else if (dph_qd)     m_hrdata = qd_hrdata;
+        else if (dph_qd_vid) m_hrdata = qd_vid_hrdata;
+        else                 m_hrdata = 32'd0;
     end
 
     always @(posedge clk_25 or negedge soc_rst_n) begin
         if (!soc_rst_n) begin
-            dph_gpio <= 1'b0;
-            dph_spi  <= 1'b0;
-            dph_idt  <= 1'b0;
-            dph_usb  <= 1'b0;
-            dph_eth  <= 1'b0;
-            dph_qd   <= 1'b0;
+            dph_gpio   <= 1'b0;
+            dph_spi    <= 1'b0;
+            dph_idt    <= 1'b0;
+            dph_usb    <= 1'b0;
+            dph_eth    <= 1'b0;
+            dph_qd     <= 1'b0;
+            dph_qd_vid <= 1'b0;
         end else if (m_hready_in) begin
-            dph_gpio <= gpio_hsel && m_htrans[1];
-            dph_spi  <= spi_hsel  && m_htrans[1];
-            dph_idt  <= idt_hsel  && m_htrans[1];
-            dph_usb  <= usb_hsel  && m_htrans[1];
-            dph_eth  <= eth_hsel  && m_htrans[1];
-            dph_qd   <= qd_hsel   && m_htrans[1];
+            dph_gpio   <= gpio_hsel   && m_htrans[1];
+            dph_spi    <= spi_hsel    && m_htrans[1];
+            dph_idt    <= idt_hsel    && m_htrans[1];
+            dph_usb    <= usb_hsel    && m_htrans[1];
+            dph_eth    <= eth_hsel    && m_htrans[1];
+            dph_qd     <= qd_blt_hsel && m_htrans[1];
+            dph_qd_vid <= qd_vid_hsel && m_htrans[1];
         end
     end
 
@@ -1415,7 +1480,7 @@ module panomac_soc #(
     mac_blitter u_blitter (
         .clk          (clk_25),
         .rst_n        (soc_rst_n),
-        .hsel         (qd_hsel),
+        .hsel         (qd_blt_hsel),
         .htrans       (m_htrans),
         .hwrite       (m_hwrite),
         .haddr        (m_haddr),
