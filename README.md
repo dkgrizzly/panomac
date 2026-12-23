@@ -4,7 +4,7 @@
 
 ## What Works
 
-- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `16 KB` L1 cache, `16 B` write-combining buffer (`BL=4` LPDDR burst writes), `68030` PMMU instruction stub, `68882` F-Line FPU emulator in `.PanoUSB9`, and `24-bit` (`8 MB`) / `32-bit` (`24 MB`) addressing.
+- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `32 KB` 2-way L1 cache (2-cycle hits), `16 B` write-combining buffer (`BL=4` LPDDR burst writes), `68030` PMMU instruction stub, `68882` F-Line FPU emulator in `.PanoUSB9`, and `24-bit` (`8 MB`) / `32-bit` (`24 MB`) addressing.
 - **Macintosh IIci ROM and Operating Systems:** Boots an unpatched user-supplied `512 KB` Macintosh IIci ROM (`368CADFE`), Macintosh **System 6**, and Macintosh **System 7**.
 - **Video and 2D QuickDraw Acceleration:** Native RBV Slot `$0` video and Ariel `256x24` color palette (`1-bit`, `2-bit`, `4-bit`, and `8-bit` color and grayscale) at `640x480` (`60 Hz`) and `512x384` doubled to `1024x768` (`60 Hz`), plus a NuBus Slot `$C` hardware 2D QuickDraw blitter (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`) with the `.PanoQD` driver and Control Panel enable/disable toggle.
 - **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
@@ -15,7 +15,6 @@
 
 ## What Remains
 
-- **CPU L1 Cache Upgrade:** `32 KB` 2-way set-associative L1 cache.
 - **Slot `$C` Graphics Upgrade:** `16-bit` RGB555 NuBus video (`640x480` and `800x600`), hardware `16x16` cursor overlay, multiplier-accelerated scaled `CopyBits` and color blending, and YUV-to-RGB color conversion.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for full roadmap status.

@@ -201,6 +201,57 @@ module tb_mac_l1_cache;
 
     reg [15:0] rval;
     integer mr_before, mw_before;
+    integer last_ack_cyc;
+
+    task do_read_timed;
+        input  [24:0] addr;
+        output [15:0] val;
+        output integer cycs;
+        begin
+            cycs = 1;
+            @(negedge clk);
+            req_valid = 1'b1;
+            req_write = 1'b0;
+            req_addr  = addr;
+            req_wstrb = 4'd0;
+            req_wdata = 16'd0;
+            req_is_wp = 1'b0;
+            @(posedge clk);
+            while (!req_ack) begin
+                cycs = cycs + 1;
+                @(posedge clk);
+            end
+            val = req_rdata;
+            @(negedge clk);
+            req_valid = 1'b0;
+        end
+    endtask
+
+    task do_write_timed;
+        input [24:0] addr;
+        input [3:0]  wstrb;
+        input [15:0] wdata;
+        input        wp;
+        output integer cycs;
+        begin
+            cycs = 1;
+            @(negedge clk);
+            req_valid = 1'b1;
+            req_write = 1'b1;
+            req_addr  = addr;
+            req_wstrb = wstrb;
+            req_wdata = wdata;
+            req_is_wp = wp;
+            @(posedge clk);
+            while (!req_ack) begin
+                cycs = cycs + 1;
+                @(posedge clk);
+            end
+            @(negedge clk);
+            req_valid = 1'b0;
+            req_is_wp = 1'b0;
+        end
+    endtask
 
     initial begin
         for (i = 0; i < 16384; i = i + 1)
@@ -216,21 +267,62 @@ module tb_mac_l1_cache;
         if (rval !== 16'hA000) begin $display("FAIL cold hi: %h", rval); $finish; end
         if (mem_reads !== mr_before + 1) begin $display("FAIL cold miss count"); $finish; end
 
-        // 2. Hit in same line should cause 0 extra LPDDR reads
+        // 2. Hit in same line should cause 0 extra LPDDR reads and <= 2 cycles
         mr_before = mem_reads;
-        do_read(25'h0001002, rval);
+        do_read_timed(25'h0001002, rval, last_ack_cyc);
         if (rval !== 16'h0400) begin $display("FAIL hit lo: %h", rval); $finish; end
+        if (last_ack_cyc > 2) begin $display("FAIL hit latency %0d > 2", last_ack_cyc); $finish; end
         do_read(25'h000100C, rval);
         if (rval !== 16'hA000) begin $display("FAIL hit word3 hi: %h", rval); $finish; end
         do_read(25'h000100E, rval);
         if (rval !== 16'h0403) begin $display("FAIL hit word3 lo: %h", rval); $finish; end
         if (mem_reads !== mr_before) begin $display("FAIL unexpected read on hit"); $finish; end
 
-        // 3. Conflict miss (+16 KB = 25'h0004000) replaces line cleanly
+        // 3. 2-way set-associative (+16 KB = 25'h0005000 stays resident with 0x0001000)
+        //    plus 3-way LRU eviction at +32 KB (25'h0009000)
         do_read(25'h0005002, rval);
-        if (rval !== 16'h1400) begin $display("FAIL conflict: %h", rval); $finish; end
+        if (rval !== 16'h1400) begin $display("FAIL way1 fill: %h", rval); $finish; end
+        mr_before = mem_reads;
+        do_read_timed(25'h0001002, rval, last_ack_cyc); // touches Way 0 -> Way 1 (0x5000) is now LRU
+        if (rval !== 16'h0400 || mem_reads !== mr_before || last_ack_cyc > 2) begin
+            $display("FAIL 2-way co-residency way0: %h mr=%0d cyc=%0d", rval, mem_reads - mr_before, last_ack_cyc);
+            $finish;
+        end
+        do_read_timed(25'h0005002, rval, last_ack_cyc); // touches Way 1 -> Way 0 (0x1000) is now LRU
+        if (rval !== 16'h1400 || mem_reads !== mr_before || last_ack_cyc > 2) begin
+            $display("FAIL 2-way co-residency way1: %h mr=%0d cyc=%0d", rval, mem_reads - mr_before, last_ack_cyc);
+            $finish;
+        end
+        // Re-touch 0x0001002 so 0x0005000 becomes LRU, then fill 3rd line 0x0009002 (+32 KB)
         do_read(25'h0001002, rval);
-        if (rval !== 16'h0400) begin $display("FAIL refill: %h", rval); $finish; end
+        do_read(25'h0009002, rval);
+        if (rval !== 16'h2400) begin $display("FAIL 3rd way fill: %h", rval); $finish; end
+        mr_before = mem_reads;
+        do_read(25'h0001002, rval); // must STILL hit
+        if (rval !== 16'h0400 || mem_reads !== mr_before) begin
+            $display("FAIL LRU evicted MRU way0"); $finish;
+        end
+        do_read(25'h0005002, rval); // was LRU -> must miss and reload (+1 mem_read)
+        if (rval !== 16'h1400 || mem_reads !== mr_before + 1) begin
+            $display("FAIL LRU way1 miss expected"); $finish;
+        end
+        // Re-load 0x0001002 (Way 0) while 0x0005002 is in Way 1, verify per-way write-hit isolation
+        do_read(25'h0001002, rval);
+        do_write_timed(25'h0005000, 4'b1100, 16'hBEE1, 1'b0, last_ack_cyc);
+        if (last_ack_cyc > 2) begin $display("FAIL write hit latency %0d > 2", last_ack_cyc); $finish; end
+        do_read(25'h0005000, rval);
+        if (rval !== 16'hBEE1) begin $display("FAIL way1 write hit readback: %h", rval); $finish; end
+        do_read(25'h0001000, rval);
+        if (rval !== 16'hA000) begin $display("FAIL way1 write corrupted way0: %h", rval); $finish; end
+        // Drain WCB so backing[0x1400] is updated, restore backing/cache before test 4
+        @(negedge clk); wcb_drain_req = 1'b1;
+        while (wcb_busy) @(posedge clk);
+        @(negedge clk); wcb_drain_req = 1'b0;
+        backing[14'h1400] = 32'hA000_1400;
+        do_write(25'h0005000, 4'b1100, 16'hA000, 1'b0);
+        @(negedge clk); wcb_drain_req = 1'b1;
+        while (wcb_busy) @(posedge clk);
+        @(negedge clk); wcb_drain_req = 1'b0;
 
         // 4. Write hit (posted WCB) + bypass read drains WCB before reading LPDDR
         mw_before = mem_writes;
@@ -321,9 +413,12 @@ module tb_mac_l1_cache;
             $display("FAIL wcb_drain should preserve L1 hit: %h mr=%0d", rval, mem_reads - mr_before); $finish;
         end
 
-        // 11. Snoop invalidate hook invalidates only targeted line without touching neighbors
-        do_read(25'h0001110, rval); // Neighbor line (index 0x111)
-        backing[14'h0440] = 32'h1357_2468; // Simulate external DMA write to index 0x110
+        // 11. Snoop invalidate hook invalidates BOTH ways of targeted set without touching neighbors
+        do_read(25'h0001100, rval); // Way 0 of set 0x110
+        do_read(25'h0005100, rval); // Way 1 of set 0x110
+        do_read(25'h0001110, rval); // Neighbor line (set 0x111)
+        backing[14'h0440] = 32'h1357_2468; // Simulate external DMA write to Way 0 address
+        backing[14'h1440] = 32'h9ABC_DEF0; // Simulate external DMA write to Way 1 address
         @(negedge clk);
         snoop_inv_index = 10'h110;
         snoop_inv_valid = 1'b1;
@@ -338,10 +433,14 @@ module tb_mac_l1_cache;
         end
         do_read(25'h0001100, rval);
         if (rval !== 16'h1357 || mem_reads !== mr_before + 1) begin
-            $display("FAIL snoop_inv did not reload target line: %h", rval); $finish;
+            $display("FAIL snoop_inv did not reload way0: %h", rval); $finish;
+        end
+        do_read(25'h0005100, rval);
+        if (rval !== 16'h9ABC || mem_reads !== mr_before + 2) begin
+            $display("FAIL snoop_inv did not reload way1: %h", rval); $finish;
         end
 
-        $display("PASS: tb_mac_l1_cache (BL=4 burst writes, 8x16b WCB coalescing, RAW, bypass, WCB drain, snoop inv)");
+        $display("PASS: tb_mac_l1_cache (32KB 2-way, 2-cycle hits, LRU, BL=4 burst writes, WCB coalescing, snoop inv)");
         $finish;
     end
 endmodule

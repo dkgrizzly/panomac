@@ -10,16 +10,16 @@ The Spartan-3E `XC3S1600E-5FGG320C` provides `36` 18 Kbit block RAMs (`RAMB16`, 
 
 Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC:
 
-- **Slice Flip-Flops:** `6,365 / 29,504` (`21%`)
-- **4-input LUTs:** `20,188 / 29,504` (`68%`, `21,162` / `71%` total including route-thru)
-- **Occupied Slices:** `11,857 / 14,752` (`80%`)
-- **RAMB16s:** `26 / 36` (`72%`)
+- **Slice Flip-Flops:** `6,369 / 29,504` (`21%`)
+- **4-input LUTs:** `20,077 / 29,504` (`68%`, `21,082` / `71%` total including route-thru)
+- **Occupied Slices:** `12,035 / 14,752` (`81%`)
+- **RAMB16s:** `35 / 36` (`97%`)
 - **MULT18X18SIOs:** `10 / 36` (`27%`)
-- **Timing (`trce`):** `0` errors (`55.013 ns` min period / `18.178 MHz` max CPU frequency at `16.67 MHz` target)
+- **Timing (`trce`):** `0` errors (`52.481 ns` min period / `19.055 MHz` max CPU frequency at `16.67 MHz` target)
 
 | Subsystem | Implementation | Status | `RAMB16` Usage |
 | :--- | :--- | :--- | :--- |
-| **TG68K.C CPU + L1 Cache** | TG68K.C (`CPU="11"`, 68020 32-bit addr / 16-bit bus @ `16.67 MHz` on G1, `25 MHz` sim) + `16 KB` direct-mapped write-through cache (`1024×16 B`) and `16 B` posted Write-Combining Buffer (`BL=4` burst writes) | Implemented | `9` (`8` data + `1` tag) |
+| **TG68K.C CPU + L1 Cache** | TG68K.C (`CPU="11"`, 68020 32-bit addr / 16-bit bus @ `16.67 MHz` on G1, `25 MHz` sim) + `32 KB` 2-way set-associative LRU cache (`1024×2×16 B`, 2-cycle hits) and `16 B` posted Write-Combining Buffer (`BL=4` burst writes) | Implemented | `18` (`16` data + `2` tag) |
 | **Boot ROM & Boot SRAM** | Internal `4 KB` Boot ROM BRAM + `2 KB` Boot SRAM (`$F000_0000–$F000_27FF`) | Implemented | `4` (`2` ROM + `2` SRAM) |
 | **RBV Slot `$0` Video + CLUT** | Single-BRAM scanline buffer (`512×32`) + dual-port `256×24` Ariel CLUT (`512×32`) | Implemented | `2` (`1` scanline + `1` CLUT) |
 | **Apple Sound Chip (`ASC`)** | Dual-port `2048×8` BRAM (dual `1 KB` stereo FIFOs / 4×512 B wavetable) -> `WM8750BL` I2S | Implemented | `1` |
@@ -27,15 +27,15 @@ Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC:
 | **NuBus Slot `$A` Ethernet (`KSZ8721BL`)** | `eth_mac.v` (`10/100` MII + MDIO, `8 RX / 1 TX` `dp_bram_8x32` BRAM slots, HW BE mode, DDP csum check, `BL=4` DMA) + `.ENET` Decl ROM | Implemented | `9` (`8` RX + `1` TX) |
 | **NuBus Slot `$C` QuickDraw Blitter** | `mac_blitter.v` (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`, `512×32` row BRAM, WCB drain + snoop inv) + `.PanoQD` Decl ROM | Implemented | `1` |
 | **VIA1 / RBV / MMU Stub / SPI / UART** | Registers & distributed logic (`256 B` PRAM shadow, `68030` PMMU stub, Z8530 SCC stub, SPI master, power/button FSM) | Implemented | `0` |
-| **Total G1 SoC Build** | | **Implemented** | **`26 / 36` (72%)** |
+| **Total G1 SoC Build** | | **Implemented** | **`35 / 36` (97%)** |
 
 ---
 
 ## 2. CPU, MMU Shim, and Clocking
 
-- **Processor & L1 Cache (`TG68K.C` + `mac_l1_cache.v`):** **TG68K.C** configured in **68020 mode** (`CPU = "11"`, full 32-bit address space, 16-bit external data bus, hardware `MULT18X18SIO` multiply/divide) paired with a `16 KB` direct-mapped write-through L1 cache (`1024×16 B`) and a `16 B` posted Write-Combining Buffer (`WCB`) that coalesces consecutive CPU writes into `BL=4` LPDDR burst writes (`lpddr_ctrl.v`). The cache exposes `wcb_drain_req`/`wcb_busy` and `snoop_inv_valid`/`snoop_inv_index` coherence hooks used by Slot `$C` blitter and Slot `$A` Ethernet DMA.
+- **Processor & L1 Cache (`TG68K.C` + `mac_l1_cache.v`):** **TG68K.C** configured in **68020 mode** (`CPU = "11"`, full 32-bit address space, 16-bit external data bus, hardware `MULT18X18SIO` multiply/divide) paired with a `32 KB` 2-way set-associative write-through L1 cache (`1024 sets × 2 ways × 16 B`, distributed LRU, 2-cycle read/write hits) and a `16 B` posted Write-Combining Buffer (`WCB`) that coalesces consecutive CPU writes into `BL=4` LPDDR burst writes (`lpddr_ctrl.v`). The cache exposes `wcb_drain_req`/`wcb_busy` and `snoop_inv_valid`/`snoop_inv_index` coherence hooks (invalidating both ways per set) used by Slot `$C` blitter and Slot `$A` Ethernet DMA.
 - **Clocking (`clock_reset_gen.v`):**
-  - System DCM (`DCM_SP`, `CLKIN_DIVIDE_BY_2="TRUE"` on the `100 MHz` oscillator) generates `50 MHz` controller clock (`CLK0`), `100 MHz` (`CLK2X`) LPDDR PHY clock, and the synchronous CPU/SoC clock: **`16.67 MHz`** on G1 (`CLKDV_DIV=3.0`, `60 ns` period; `trce` closes at `55.013 ns` / `18.178 MHz` with `0` timing errors) and `25 MHz` (`1:4`) in Verilator simulation.
+  - System DCM (`DCM_SP`, `CLKIN_DIVIDE_BY_2="TRUE"` on the `100 MHz` oscillator) generates `50 MHz` controller clock (`CLK0`), `100 MHz` (`CLK2X`) LPDDR PHY clock, and the synchronous CPU/SoC clock: **`16.67 MHz`** on G1 (`CLKDV_DIV=3.0`, `60 ns` period; `trce` closes at `52.481 ns` / `19.055 MHz` with `0` timing errors) and `25 MHz` (`1:4`) in Verilator simulation.
   - USB/IDT/Audio DCM generates **`24 MHz`** (`12/25 × 50 MHz`) for the `USB2513` hub (`uhub_clkin`), `IDT ICS307M` (`idt_iclk`), and `mac_asc` I2S logic, and divides by 2 in fabric (`clk_12_q`) to drive `12 MHz` to `ISP1760BE` (`usb_clkin`) and `WM8750BL` (`audio_mclk`).
   - Pixel clock (`pix_clk`) uses `BUFGMUX` between internal `25 MHz` (`640×480` fallback) and external `idt_clk1` (`25.175 MHz` for `640×480@60Hz` or `65.000 MHz` for `512×384` double-scanned to `1024×768@60Hz`).
 - **24-bit / 32-bit Address Translator (`mac_mmu_addr.v`) & 68030 PMMU Stub:**

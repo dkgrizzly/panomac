@@ -962,7 +962,7 @@ module panomac_soc #(
     );
 
     // -------------------------------------------------------------------------
-    // 16 KB L1 Cache & Video DMA Arbiter -> LPDDR Controller (9x RAMB16)
+    // 32 KB 2-Way L1 Cache & Video DMA Arbiter -> LPDDR Controller (18x RAMB16)
     // -------------------------------------------------------------------------
     wire        cache_ack;
     wire [15:0] cache_rdata;
