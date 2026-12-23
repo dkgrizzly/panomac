@@ -4,19 +4,19 @@
 
 ## What Works
 
-- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `16 KB` L1 cache, `68030` PMMU instruction stub, `24-bit` and `32-bit` addressing (`8 MB` RAM in `24-bit` mode, `24 MB` RAM in `32-bit` mode).
+- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `16 KB` L1 cache, `16 B` write-combining buffer (`BL=4` LPDDR burst writes), `68030` PMMU instruction stub, `68882` F-Line FPU emulator in `.PanoUSB9`, and `24-bit` (`8 MB`) / `32-bit` (`24 MB`) addressing.
 - **Macintosh IIci ROM and Operating Systems:** Boots an unpatched user-supplied `512 KB` Macintosh IIci ROM (`368CADFE`), Macintosh **System 6**, and Macintosh **System 7**.
-- **Video:** Native RBV Slot `$0` video and Ariel `256x24` color palette (`1-bit`, `2-bit`, `4-bit`, and `8-bit` color and grayscale) at `640x480` (`60 Hz`) and `512x384` doubled to `1024x768` (`60 Hz`).
+- **Video and 2D QuickDraw Acceleration:** Native RBV Slot `$0` video and Ariel `256x24` color palette (`1-bit`, `2-bit`, `4-bit`, and `8-bit` color and grayscale) at `640x480` (`60 Hz`) and `512x384` doubled to `1024x768` (`60 Hz`), plus a NuBus Slot `$C` hardware 2D QuickDraw blitter (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`) with the `.PanoQD` driver and Control Panel enable/disable toggle.
 - **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
 - **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
-- **USB Drives and 4 MB RAM/ROM Disk:** Supports USB flash drives (`_SCSIDispatch` and Drive Queue, with Blue read and Red write activity LEDs), USB floppy drives (read, write, format, read-ahead/write-back cache, and boot auto-mount), and an up to `4 MB` warm-persistent LPDDR RAM disk loaded on demand from SPI flash when you hold `'R'` at startup or press `'R'` at the `"Press R for ROM Disk"` prompt.
-- **Ethernet:** NuBus Slot `$A` `KSZ8721BL` `10/100` MII hardware mapping and `.ENET` driver (`EGetInfo`, `EWrite`, `ERead`, protocol handlers, multicast filtering, and MII loopback check).
-- **Power, Reset, Extensions, and Settings:** Supports Restart (keeping RAM disk contents), Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), persistent `256 B` PRAM in SPI flash, the `PanoRAM` system extension, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode and RAM disk control.
+- **USB Drives and 4 MB RAM/ROM Disk:** Supports USB flash drives (`_SCSIDispatch`, multi-partition Apple Partition Map support, DDM driver detection, and Blue read / Red write activity LEDs), USB floppy drives (read, write, format, `2 MB` read-ahead/write-back cache, and boot auto-mount), and an up to `4 MB` warm-persistent LPDDR RAM disk loaded on demand from SPI flash when you hold `'R'` at startup or press `'R'` at the `"Press R for ROM Disk"` prompt (with progress bar).
+- **Ethernet and AppleTalk:** NuBus Slot `$A` `KSZ8721BL` `10/100` MII controller (`8 RX / 1 TX` BRAM slots, hardware big-endian mode, DDP checksum check, and LPDDR burst DMA) and interrupt-driven `.ENET` driver (`EGetInfo`, `EWrite`, `ERead`, protocol handlers, multicast filters, and EtherTalk / AFP networking).
+- **Power, Reset, Extensions, and Settings:** Supports Restart (keeping RAM disk contents), Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), automatic persistent `256 B` PRAM in SPI flash, compile-time and PRAM-gated UART debug controls, the `PanoRAM` system extension, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for monitor mode, QuickDraw acceleration, UART debug, and RAM disk control.
 
 ## What Remains
 
-- **Hardware Audio and Network Checks:** Final G1 board verification of sound output and live network transfers.
-- **Optional Storage Feature:** Mounting `.hda`, `.dsk`, and `.img` disk image files from `FAT32` USB flash drives.
+- **CPU L1 Cache Upgrade:** `32 KB` 2-way set-associative L1 cache.
+- **Slot `$C` Graphics Upgrade:** `16-bit` RGB555 NuBus video (`640x480` and `800x600`), hardware `16x16` cursor overlay, multiplier-accelerated scaled `CopyBits` and color blending, and YUV-to-RGB color conversion.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for full roadmap status.
 
@@ -39,23 +39,23 @@ Install these tools on your build host:
 ### Build Instructions
 
 1. Copy your Macintosh IIci ROM to `build/mac_iici.rom`.
-2. *(Optional)* Copy a bootable HFS disk image to `build/macrd.dsk` (for System 6) or `build/macrd7.dsk` (for System 7).
+2. *(Optional)* Copy a bootable HFS disk image to `build/macrd6.dsk` (for System 6) or `build/macrd7.dsk` (for System 7); `build/macrd.dsk` is also supported.
 3. Run the build targets:
 
 ```sh
-make panomac-g1-bit slot9-decl slotA-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
+make panomac-g1-bit slot9-decl slotA-decl slotC-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
 ```
 
 This creates:
 
 - `build/panomac_g1_base.bin` (base flash image without ROM disk)
-- `build/panomac_g1_macrd.bin` / `build/panomac_g1_macrd7.bin` (flash images with ROM disk, if `.dsk` files exist)
+- `build/panomac_g1_macrd6.bin` / `build/panomac_g1_macrd7.bin` / `build/panomac_g1_macrd.bin` (flash images with ROM disk, if `.dsk` files exist)
 - `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash bridge bitstream)
 - `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, `build/PanoRAM.bin`, and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, and `PanoRAM` extension)
 
 ### Flash Instructions
 
-1. Flash the image to the Panologic G1 SPI flash (use `build/panomac_g1_base.bin`, `build/panomac_g1_macrd.bin`, or `build/panomac_g1_macrd7.bin`):
+1. Flash the image to the Panologic G1 SPI flash (use `build/panomac_g1_base.bin`, `build/panomac_g1_macrd6.bin`, `build/panomac_g1_macrd7.bin`, or `build/panomac_g1_macrd.bin`):
 
 ```sh
 openFPGALoader -c dirtyJtag -B build/spi_over_jtag_g1.bit -f --verify build/panomac_g1_base.bin
