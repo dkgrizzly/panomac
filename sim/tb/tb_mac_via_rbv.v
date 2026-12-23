@@ -536,6 +536,26 @@ module tb_mac_via_rbv;
         stub_rd(24'hF1_7C00, v);
         if (v !== 8'h97) begin $display("FAIL iwm mode=%h", v); $finish; end
 
+        // 6. VIA1 IFR simultaneous write/event race regression:
+        //    Clear VBL (bit 1) in IFR on the exact posedge clk where SR finishes.
+        via_wr(13'h1A00, 8'h7F); // Clear all IFR
+        via_wr(13'h1C00, 8'h86); // Enable SR (bit 2) and VBL (bit 1) in IER
+        via_wr(13'h1400, 8'hAA); // Start SR shift (sr_busy=1, sr_cnt=8)
+        while (!(u_via1.sr_busy && (u_via1.sr_cnt == 4'd0) && (u_via1.e_div == 5'd30)))
+            @(posedge clk);
+        @(negedge clk);
+        v_valid = 1'b1; v_write = 1'b1; v_addr = 13'h1A00;
+        v_we_hi = 1'b1; v_we_lo = 1'b0; v_wdata = 16'h0202;
+        @(posedge clk); while (!v_ack) @(posedge clk);
+        @(negedge clk); v_valid = 1'b0;
+        via_rd(13'h1A00, v);
+        if ((v & 8'h04) !== 8'h04 || via1_irq !== 1'b1) begin
+            $display("FAIL via1 ifr race ifr=%h irq=%b", v, via1_irq);
+            $finish;
+        end
+        via_wr(13'h1A00, 8'h7F);
+        via_wr(13'h1C00, 8'h7F);
+
         $display("PASS: tb_mac_via_rbv");
         $finish;
     end

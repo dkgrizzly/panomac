@@ -110,6 +110,29 @@ module mac_via1 #(
     wire       any_we  = req_write && (we_hi || we_lo);
     wire [7:0] wbyte   = we_hi ? wdata[15:8] : wdata[7:0];
 
+    wire       e_tick  = (e_div == 5'd31);
+    wire       cpu_acc = req_valid && !req_ack;
+    wire       cpu_wr  = cpu_acc && any_we;
+    wire       cpu_rd  = cpu_acc && !any_we;
+
+    wire [6:0] ifr_clr =
+        (cpu_wr  && reg_sel == 4'hD)                                                       ? wbyte[6:0] :
+        (cpu_acc && reg_sel == 4'h1)                                                       ? 7'b0000011 :
+        ((cpu_rd && reg_sel == 4'h4) || (cpu_wr && (reg_sel == 4'h5 || reg_sel == 4'h7))) ? 7'b1000000 :
+        ((cpu_rd && reg_sel == 4'h8) || (cpu_wr && reg_sel == 4'h9))                       ? 7'b0100000 :
+        (cpu_acc && reg_sel == 4'hA)                                                       ? 7'b0000100 :
+        7'b0000000;
+
+    wire [6:0] ifr_set = {
+        e_tick && (t1c == 16'd0) && t1_active && !(cpu_wr && reg_sel == 4'h5),
+        e_tick && !acr[5] && (t2c == 16'd0) && t2_active && !(cpu_wr && reg_sel == 4'h9),
+        1'b0,
+        1'b0,
+        e_tick && sr_busy && (sr_cnt == 4'd0) && !(cpu_wr && reg_sel == 4'hA),
+        e_tick && (vbl_cnt + 20'd1 >= VBL_PERIOD),
+        e_tick && (hz_cnt  + 20'd1 >= HZ_PERIOD)
+    };
+
     reg [7:0] reg_rd;
     always @(*) begin
         case (reg_sel)
@@ -171,6 +194,7 @@ module mac_via1 #(
         end else begin
             req_ack  <= 1'b0;
             hz_pulse <= 1'b0;
+            ifr      <= (ifr & ~ifr_clr) | ifr_set;
 
             if (adb_pwr_trig) begin
                 adb_pwr_press_pend <= 1'b1;
@@ -184,7 +208,6 @@ module mac_via1 #(
                 if (t1c == 16'd0) begin
                     t1c <= t1l;
                     if (t1_active) begin
-                        ifr[6] <= 1'b1;
                         if (!acr[6])
                             t1_active <= 1'b0;
                     end
@@ -197,7 +220,6 @@ module mac_via1 #(
                     if (t2c == 16'd0) begin
                         t2c <= 16'hFFFF;
                         if (t2_active) begin
-                            ifr[5]    <= 1'b1;
                             t2_active <= 1'b0;
                         end
                     end else begin
@@ -209,7 +231,6 @@ module mac_via1 #(
                 if (sr_busy) begin
                     if (sr_cnt == 4'd0) begin
                         sr_busy <= 1'b0;
-                        ifr[2]  <= 1'b1;
                         if (adb_st_cmd && acr[4]) begin
                             adb_byte_idx     <= 2'd0;
                             adb_listen_idx   <= 2'd0;
@@ -274,7 +295,6 @@ module mac_via1 #(
                 // VBL CA1 tick (IFR[1])
                 if (vbl_cnt + 20'd1 >= VBL_PERIOD) begin
                     vbl_cnt <= 20'd0;
-                    ifr[1]  <= 1'b1;
                 end else begin
                     vbl_cnt <= vbl_cnt + 20'd1;
                 end
@@ -282,7 +302,6 @@ module mac_via1 #(
                 // 1 Hz CA2 tick (IFR[0])
                 if (hz_cnt + 20'd1 >= HZ_PERIOD) begin
                     hz_cnt   <= 20'd0;
-                    ifr[0]   <= 1'b1;
                     hz_pulse <= 1'b1;
                 end else begin
                     hz_cnt <= hz_cnt + 20'd1;
@@ -307,10 +326,7 @@ module mac_via1 #(
                                 end
                             end
                         end
-                        4'h1: begin
-                            out_a    <= wbyte;
-                            ifr[1:0] <= 2'b00;
-                        end
+                        4'h1: out_a <= wbyte;
                         4'h2: dir_b <= wbyte;
                         4'h3: dir_a <= wbyte;
                         4'h4: t1l[7:0]  <= wbyte;
@@ -318,28 +334,22 @@ module mac_via1 #(
                             t1l[15:8] <= wbyte;
                             t1c       <= {wbyte, t1l[7:0]};
                             t1_active <= 1'b1;
-                            ifr[6]    <= 1'b0;
                         end
                         4'h6: t1l[7:0]  <= wbyte;
-                        4'h7: begin
-                            t1l[15:8] <= wbyte;
-                            ifr[6]    <= 1'b0;
-                        end
+                        4'h7: t1l[15:8] <= wbyte;
                         4'h8: t2l       <= wbyte;
                         4'h9: begin
                             t2c       <= {wbyte, t2l};
                             t2_active <= 1'b1;
-                            ifr[5]    <= 1'b0;
                         end
                         4'hA: begin
                             sr      <= wbyte;
-                            ifr[2]  <= 1'b0;
                             sr_busy <= 1'b1;
                             sr_cnt  <= 4'd8;
                         end
                         4'hB: acr <= wbyte;
                         4'hC: pcr <= wbyte;
-                        4'hD: ifr <= ifr & ~wbyte[6:0];
+                        4'hD: ; /* IFR cleared atomically via ifr_clr */
                         4'hE: begin
                             if (wbyte[7])
                                 ier <= ier | wbyte[6:0];
@@ -347,14 +357,6 @@ module mac_via1 #(
                                 ier <= ier & ~wbyte[6:0];
                         end
                         default: out_a <= wbyte;
-                    endcase
-                end else begin
-                    case (reg_sel)
-                        4'h1: ifr[1:0] <= 2'b00;
-                        4'h4: ifr[6]   <= 1'b0;
-                        4'h8: ifr[5]   <= 1'b0;
-                        4'hA: ifr[2]   <= 1'b0;
-                        default: ;
                     endcase
                 end
             end
