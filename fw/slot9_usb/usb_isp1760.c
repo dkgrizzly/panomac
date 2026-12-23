@@ -82,19 +82,18 @@ static void mem_zero(void *dst, uint32_t n)
 }
 
 #if PANOMAC_UART_DEBUG
+__attribute__((noinline))
+static uint8_t usb_dbg_on(void)
+{
+    return pm_dbg_enabled(usb9_sys_base());
+}
+
 static void usb_uart_putc_raw(char c)
 {
     uint32_t base = usb9_gpio_base();
     while ((*(volatile uint32_t *)(base + 0x14u)) & 1u) {
     }
     *(volatile uint32_t *)(base + 0x10u) = (uint32_t)(uint8_t)c;
-}
-
-static void usb_uart_putc(char c)
-{
-    if (!pm_dbg_enabled(usb9_sys_base()))
-        return;
-    usb_uart_putc_raw(c);
 }
 
 static void usb_uart_puts_local(const char *s)
@@ -110,7 +109,7 @@ void usb_delay_ms(uint32_t ms)
 
 void usb_uart_puts(const char *s)
 {
-    if (!pm_dbg_enabled(usb9_sys_base()))
+    if (!usb_dbg_on())
         return;
     usb_uart_puts_local(s);
 }
@@ -118,20 +117,20 @@ void usb_uart_puts(const char *s)
 void usb_uart_hex(uint32_t v, uint8_t digits)
 {
     static const char hex[] = "0123456789abcdef";
-    if (!pm_dbg_enabled(usb9_sys_base()))
+    if (!usb_dbg_on())
         return;
     for (int8_t i = (int8_t)(digits - 1u); i >= 0; i--)
-        usb_uart_putc(hex[(v >> ((uint8_t)i * 4u)) & 0x0Fu]);
+        usb_uart_putc_raw(hex[(v >> ((uint8_t)i * 4u)) & 0x0Fu]);
 }
 
 void usb_uart_dec(uint32_t v)
 {
     char buf[10];
     uint8_t n = 0u;
-    if (!pm_dbg_enabled(usb9_sys_base()))
+    if (!usb_dbg_on())
         return;
     if (v == 0u) {
-        usb_uart_putc('0');
+        usb_uart_putc_raw('0');
         return;
     }
     while (v > 0u && n < (uint8_t)sizeof(buf)) {
@@ -139,13 +138,13 @@ void usb_uart_dec(uint32_t v)
         v /= 10u;
     }
     while (n > 0u)
-        usb_uart_putc(buf[--n]);
+        usb_uart_putc_raw(buf[--n]);
 }
 
 static void usb_uart_dec2(uint8_t v)
 {
-    usb_uart_putc((char)('0' + (v / 10u) % 10u));
-    usb_uart_putc((char)('0' + (v % 10u)));
+    usb_uart_putc_raw((char)('0' + (v / 10u) % 10u));
+    usb_uart_putc_raw((char)('0' + (v % 10u)));
 }
 
 static void read_usb_string(usb9_state_t *st, const usb_device_t *dev,
@@ -181,22 +180,22 @@ static void log_usb_dev(const usb_device_t *dev, const char *mfg, const char *pr
 {
     const char *spd = (dev->speed == USB_SPEED_HIGH) ? "HS" :
                       (dev->speed == USB_SPEED_LOW)  ? "LS" : "FS";
-    usb_uart_puts("USB: Bus 001 Dev ");
+    usb_uart_puts_local("USB: Bus 001 Dev ");
     usb_uart_dec2(dev->addr);
-    usb_uart_puts(" (");
-    usb_uart_puts(spd);
-    usb_uart_puts(" p");
-    usb_uart_putc((char)('0' + (dev->parent_addr % 10u)));
-    usb_uart_putc('.');
-    usb_uart_putc((char)('0' + (dev->parent_port % 10u)));
-    usb_uart_puts("): ID ");
+    usb_uart_puts_local(" (");
+    usb_uart_puts_local(spd);
+    usb_uart_puts_local(" p");
+    usb_uart_putc_raw((char)('0' + (dev->parent_addr % 10u)));
+    usb_uart_putc_raw('.');
+    usb_uart_putc_raw((char)('0' + (dev->parent_port % 10u)));
+    usb_uart_puts_local("): ID ");
     usb_uart_hex(dev->vid, 4u);
-    usb_uart_putc(':');
+    usb_uart_putc_raw(':');
     usb_uart_hex(dev->pid, 4u);
     if (dev->is_hub) {
-        usb_uart_puts(" Hub(");
-        usb_uart_putc((char)('0' + (dev->hub_ports % 10u)));
-        usb_uart_puts(" ports)");
+        usb_uart_puts_local(" Hub(");
+        usb_uart_putc_raw((char)('0' + (dev->hub_ports % 10u)));
+        usb_uart_puts_local(" ports)");
     }
     if (dev->has_hid) {
         uint8_t has_kbd = 0u, has_mouse = 0u;
@@ -206,40 +205,40 @@ static void log_usb_dev(const usb_device_t *dev, const char *mfg, const char *pr
             else if (dev->hid_eps[e].subclass == 1u && dev->hid_eps[e].proto == 2u)
                 has_mouse = 1u;
         }
-        usb_uart_puts(" HID(");
+        usb_uart_puts_local(" HID(");
         if (has_kbd && has_mouse)
-            usb_uart_puts("Kbd+Mouse");
+            usb_uart_puts_local("Kbd+Mouse");
         else if (has_kbd)
-            usb_uart_puts("Kbd");
+            usb_uart_puts_local("Kbd");
         else if (has_mouse)
-            usb_uart_puts("Mouse");
+            usb_uart_puts_local("Mouse");
         else
-            usb_uart_puts("Dev");
-        usb_uart_putc(')');
+            usb_uart_puts_local("Dev");
+        usb_uart_putc_raw(')');
     }
     if (dev->has_msc) {
-        usb_uart_puts((dev->msc_subclass == 0x04u) ? " MSC(UFI)" : " MSC(BOT)");
+        usb_uart_puts_local((dev->msc_subclass == 0x04u) ? " MSC(UFI)" : " MSC(BOT)");
     }
     if (!dev->is_hub && !dev->has_hid && !dev->has_msc)
-        usb_uart_puts(" Dev");
+        usb_uart_puts_local(" Dev");
     if ((mfg && mfg[0]) || (prod && prod[0])) {
-        usb_uart_puts(" [");
+        usb_uart_puts_local(" [");
         if (mfg && mfg[0]) {
-            usb_uart_puts(mfg);
+            usb_uart_puts_local(mfg);
             if (prod && prod[0])
-                usb_uart_putc(' ');
+                usb_uart_putc_raw(' ');
         }
         if (prod && prod[0])
-            usb_uart_puts(prod);
-        usb_uart_putc(']');
+            usb_uart_puts_local(prod);
+        usb_uart_putc_raw(']');
     }
-    usb_uart_puts("\r\n");
+    usb_uart_puts_local("\r\n");
 }
 
 static void log_usb_device(usb9_state_t *st, const usb_device_t *dev,
                            uint8_t i_mfg, uint8_t i_prod)
 {
-    if (!pm_dbg_enabled(usb9_sys_base()))
+    if (!usb_dbg_on())
         return;
     char mfg_str[32], prod_str[32];
     read_usb_string(st, dev, i_mfg,  mfg_str,  (uint8_t)sizeof(mfg_str));
@@ -260,7 +259,6 @@ static inline void log_usb_device(usb9_state_t *st, const usb_device_t *dev,
     (void)i_mfg;
     (void)i_prod;
 }
-#define usb_uart_putc(c) ((void)0)
 #endif
 
 static void isp_ptd_write(const usb9_state_t *st, uint16_t off, const uint32_t *ptd, uint32_t nwords)
@@ -1030,11 +1028,15 @@ int usb_poll_hotplug(usb9_state_t *st)
         (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 16u, p, 0, 0u);
         (void)usb_ctrl_xfer(st, dev, 0x23u, 0x01u, 17u, p, 0, 0u);
         if (had) {
-            usb_uart_puts("USB: disconnect p");
-            usb_uart_putc((char)('0' + (dev->addr % 10u)));
-            usb_uart_putc('.');
-            usb_uart_putc((char)('0' + (p % 10u)));
-            usb_uart_puts("\r\n");
+#if PANOMAC_UART_DEBUG
+            if (usb_dbg_on()) {
+                usb_uart_puts_local("USB: disconnect p");
+                usb_uart_putc_raw((char)('0' + (dev->addr % 10u)));
+                usb_uart_putc_raw('.');
+                usb_uart_putc_raw((char)('0' + (p % 10u)));
+                usb_uart_puts_local("\r\n");
+            }
+#endif
             remove_port_subtree(&st->bus, dev->addr, p);
             changed = 1;
         }

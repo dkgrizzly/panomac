@@ -704,7 +704,7 @@ void usb9_ramdisk_vbl_prompt(usb9_state_t *st)
             if (fb_get_geom(&g)) {
                 render_prompt_box(&g, "Press R for ROM Disk", 24u);
                 st->rd_prompt_drawn = 1u;
-                usb_uart_puts("USB: '?' prompt shown\r\n");
+                usb_uart_puts("RD ?\r\n");
             }
         }
     } else if (st->rd_prompt_drawn && ++st->rd_idle_vbls >= 180u) {

@@ -591,7 +591,7 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
         p[0] = want;
         if (mac_pb_ctl_status(st->qd_ref_num, PANOMAC_CS_QD_SET, p, 1u) == 0) {
             st->qd_enabled = want;
-            st->pram_dirty = 1u;
+            st->pram_dirty = (mac_pb_ctl_status(st->ref_num, PANOMAC_CS_SAVE_PRAM, 0, 1u) == 0) ? 0u : 1u;
             refresh_qd_ui(st);
             update_idle_status(st);
             set_hint_cstr(st, want ? "QuickDraw accel ON." : "QuickDraw accel OFF.");
@@ -606,7 +606,7 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
         p[0] = want;
         if (mac_pb_ctl_status(st->ref_num, PANOMAC_CS_SET_DBG, p, 1u) == 0) {
             st->dbg_enabled = want;
-            st->pram_dirty  = 1u;
+            st->pram_dirty  = (mac_pb_ctl_status(st->ref_num, PANOMAC_CS_SAVE_PRAM, 0, 1u) == 0) ? 0u : 1u;
             refresh_dbg_ui(st);
             update_idle_status(st);
             set_hint_cstr(st, want ? "UART debug ON." : "UART debug OFF.");
@@ -618,6 +618,7 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
         set_hint_cstr(st, (rc == 0) ? "RAM Disk mounted." : "Mount failed!");
         refresh_ramdisk_ui(st);
     } else if (local_item == ITEM_RD_ERASE || local_item == ITEM_RD_RELOAD) {
+        (void)mac_rd_query_info(st->ref_num, &st->rd);
         if ((st->rd.flags & RD_FLG_IS_BOOT) != 0u) {
             set_hint_cstr(st, "Cannot modify Startup Volume.");
             mac_set_port(save_port);
@@ -625,7 +626,7 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
         }
         if ((st->rd.flags & RD_FLG_MOUNTED) != 0u && st->rd.drv_num > 0) {
             if (mac_unmount_vol(st->rd.drv_num) != 0) {
-                set_hint_cstr(st, "RAM Disk is busy.");
+                set_hint_cstr(st, "Drag RAM Disk to Trash first.");
                 mac_set_port(save_port);
                 return;
             }

@@ -25,11 +25,25 @@ drvr_open:
     move.l  %a2, -(%sp)             /* read_pkt_fn */
     lea     vbl_trampoline(%pc), %a2
     move.l  %a2, -(%sp)             /* vbl_fn */
+    lea     isr_trampoline(%pc), %a2
+    move.l  %a2, -(%sp)             /* isr_fn */
     move.l  %a1, -(%sp)             /* dce_ptr */
     move.l  %a0, -(%sp)             /* pb_ptr */
     bsr.w   enet_driver_open
-    lea     20(%sp), %sp
+    lea     24(%sp), %sp
     ext.l   %d0
+    movem.l (%sp)+, %d1-%d7/%a0-%a6
+    rts
+
+/* Mac IIci RBV Slot Interrupt Service Routine (_SIntInstall sqAddr).
+ * Input: A1 = sqParm (enet_state_t *st). Returns D0.w = 1 (serviced).
+ */
+isr_trampoline:
+    movem.l %d1-%d7/%a0-%a6, -(%sp)
+    move.l  %a1, -(%sp)
+    bsr.w   enet_rx_isr
+    addq.l  #4, %sp
+    moveq   #1, %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
     rts
 

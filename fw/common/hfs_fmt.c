@@ -111,27 +111,48 @@ int hfs_quick_format(uint32_t total_blocks, const char *vol_name,
 
     /* Catalog B-tree header (node 0) */
     uint32_t ct_sec = alblk_st + (uint32_t)xt_alblks * 2u;
-    init_btree_header(sec, 1u, 1u, 1u, 1u, 1u, 37u,
+    init_btree_header(sec, 1u, 1u, 2u, 1u, 1u, 37u,
                       (uint32_t)ct_alblks * 2u, (uint32_t)ct_alblks * 2u - 2u,
                       (uint32_t)ct_alblks * alblk_sz, 0xC0u);
     if (write_sec(ct_sec, sec, ctx) != 0) return -1;
 
-    /* Catalog root leaf node (node 1): Root directory thread record */
+    /* Catalog root leaf node (node 1): Root directory record + thread record */
     zero_sec(sec);
-    sec[8]  = 0xFFu; /* ndType = kBTLeafNode */
-    sec[9]  = 1u;    /* ndNHeight = 1 */
-    sec[11] = 1u;    /* ndNRecs = 1 */
-    /* Record 0 (+14): key = { klen=6, res=0, parID=2, nlen=0, pad=0 } (8 B) */
-    sec[14] = 6u;
-    wr_u32be(sec + 16u, 2u);
-    /* Thread value (+22): cdrType=3 (thdRec, 46 B) */
-    sec[22] = 3u;
-    wr_u32be(sec + 32u, 1u); /* thdParID = 1 */
-    sec[36] = nlen;
+    sec[8] = 0xFFu; /* ndType = kBTLeafNode */
+    sec[9] = 1u;    /* ndNHeight = 1 */
+    wr_u16be(sec + 10u, 2u); /* ndNRecs = 2 */
+
+    /* Record 0: Root Directory Record (parID = 1, name = vname) */
+    uint16_t r0_off = 14u;
+    uint8_t r0_klen = (uint8_t)(6u + nlen);
+    sec[r0_off + 0u] = r0_klen;
+    sec[r0_off + 1u] = 0u;
+    wr_u32be(sec + r0_off + 2u, 1u); /* ckrParID = 1 */
+    sec[r0_off + 6u] = nlen;
     for (uint8_t i = 0u; i < nlen; i++)
-        sec[37u + i] = (uint8_t)vname[i];
-    wr_u16be(sec + 508u, 68u); /* free offset = 14 + 8 + 46 */
-    wr_u16be(sec + 510u, 14u);
+        sec[r0_off + 7u + i] = (uint8_t)vname[i];
+    uint16_t r0_data = (uint16_t)(r0_off + (((1u + (uint32_t)r0_klen) + 1u) & ~1u));
+    sec[r0_data + 0u] = 1u; /* cdrType = cdrDirRec (70 B) */
+    wr_u32be(sec + r0_data + 6u, 2u); /* dirDirID = 2 */
+    wr_u32be(sec + r0_data + 10u, mac_time); /* dirCrDat */
+    wr_u32be(sec + r0_data + 14u, mac_time); /* dirMdDat */
+
+    /* Record 1: Root Directory Thread Record (parID = 2, name = "") */
+    uint16_t r1_off = (uint16_t)(r0_data + 70u);
+    sec[r1_off + 0u] = 7u; /* ckrKeyLen = 7 */
+    wr_u32be(sec + r1_off + 2u, 2u); /* ckrParID = 2 */
+    uint16_t r1_data = (uint16_t)(r1_off + 8u);
+    sec[r1_data + 0u] = 3u; /* cdrType = cdrThdRec (46 B) */
+    wr_u32be(sec + r1_data + 10u, 1u); /* thdParID = 1 */
+    sec[r1_data + 14u] = nlen;
+    for (uint8_t i = 0u; i < nlen; i++)
+        sec[r1_data + 15u + i] = (uint8_t)vname[i];
+
+    /* Reverse record offset table at end of node */
+    uint16_t free_off = (uint16_t)(r1_data + 46u);
+    wr_u16be(sec + 506u, free_off);
+    wr_u16be(sec + 508u, r1_off);
+    wr_u16be(sec + 510u, r0_off);
     if (write_sec(ct_sec + 1u, sec, ctx) != 0) return -1;
 
     zero_sec(sec);
@@ -157,9 +178,9 @@ int hfs_quick_format(uint32_t total_blocks, const char *vol_name,
     sec[36] = nlen;
     for (uint8_t i = 0u; i < nlen; i++)
         sec[37u + i] = (uint8_t)vname[i];
-    wr_u32be(sec + 72u, 1u); /* drWrCnt */
-    wr_u32be(sec + 76u, (uint32_t)xt_alblks * alblk_sz); /* drXTClpSiz */
-    wr_u32be(sec + 80u, (uint32_t)ct_alblks * alblk_sz); /* drCTClpSiz */
+    wr_u32be(sec + 70u, 1u); /* drWrCnt */
+    wr_u32be(sec + 74u, (uint32_t)xt_alblks * alblk_sz); /* drXTClpSiz */
+    wr_u32be(sec + 78u, (uint32_t)ct_alblks * alblk_sz); /* drCTClpSiz */
     wr_u32be(sec + 130u, (uint32_t)xt_alblks * alblk_sz); /* drXTFlSize */
     wr_u16be(sec + 134u, 0u);
     wr_u16be(sec + 136u, xt_alblks);

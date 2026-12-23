@@ -61,6 +61,12 @@ static void test_hfs_quick_format(void)
         fprintf(stderr, "FAIL: Volume name mismatch\n");
         exit(1);
     }
+    if (rd_u32be(mdb + 70u) != 1u || rd_u32be(mdb + 74u) != 16384u ||
+        rd_u32be(mdb + 78u) != 16384u || rd_u16be(mdb + 82u) != 0u ||
+        rd_u32be(mdb + 84u) != 0u || rd_u32be(mdb + 88u) != 0u) {
+        fprintf(stderr, "FAIL: MDB counts/clump offsets invalid\n");
+        exit(1);
+    }
 
     const uint8_t *vbm = img + 3u * 512u;
     if (vbm[0] != 0xFFu || vbm[1] != 0xFFu || vbm[2] != 0xFFu || vbm[3] != 0xFFu || vbm[4] != 0x00u) {
@@ -78,14 +84,33 @@ static void test_hfs_quick_format(void)
     const uint8_t *ct0 = img + 36u * 512u;
     const uint8_t *ct1 = img + 37u * 512u;
     if (ct0[8] != 0x01u || rd_u16be(ct0 + 14u) != 1u || rd_u32be(ct0 + 16u) != 1u ||
-        rd_u32be(ct0 + 20u) != 1u || rd_u16be(ct0 + 34u) != 37u || ct0[248] != 0xC0u) {
+        rd_u32be(ct0 + 20u) != 2u || rd_u16be(ct0 + 34u) != 37u || ct0[248] != 0xC0u) {
         fprintf(stderr, "FAIL: Catalog B-tree header invalid\n");
         exit(1);
     }
-    if (ct1[8] != 0xFFu || rd_u16be(ct1 + 10u) != 1u || rd_u16be(ct1 + 510u) != 14u ||
-        rd_u16be(ct1 + 508u) != 68u || ct1[14] != 6u || rd_u32be(ct1 + 16u) != 2u ||
-        ct1[22] != 3u || ct1[36] != 7u || memcmp(ct1 + 37, "PanoRAM", 7u) != 0) {
-        fprintf(stderr, "FAIL: Catalog root thread node invalid\n");
+    if (ct1[8] != 0xFFu || rd_u16be(ct1 + 10u) != 2u ||
+        rd_u16be(ct1 + 510u) != 14u || rd_u16be(ct1 + 508u) != 98u || rd_u16be(ct1 + 506u) != 152u ||
+        ct1[14] != 13u || rd_u32be(ct1 + 16u) != 1u || ct1[20] != 7u ||
+        memcmp(ct1 + 21u, "PanoRAM", 7u) != 0 || ct1[28] != 1u ||
+        rd_u32be(ct1 + 34u) != 2u || rd_u32be(ct1 + 38u) != 0xA8123456u ||
+        rd_u32be(ct1 + 42u) != 0xA8123456u ||
+        ct1[98] != 7u || rd_u32be(ct1 + 100u) != 2u || ct1[106] != 3u ||
+        rd_u32be(ct1 + 116u) != 1u || ct1[120] != 7u || memcmp(ct1 + 121u, "PanoRAM", 7u) != 0) {
+        fprintf(stderr, "FAIL: Catalog root leaf records invalid\n");
+        exit(1);
+    }
+
+    /* Even-length volume name key alignment check (nlen=6 -> 1+12=13 bytes padded to 14) */
+    memset(img, 0, blocks * 512u);
+    if (hfs_quick_format(blocks, "RAMDsk", 0xA8123456u, host_write_sec, &d) != 0) {
+        fprintf(stderr, "FAIL: hfs_quick_format(RAMDsk) returned error\n");
+        exit(1);
+    }
+    if (ct1[14] != 12u || rd_u16be(ct1 + 510u) != 14u ||
+        rd_u16be(ct1 + 508u) != 98u || rd_u16be(ct1 + 506u) != 152u ||
+        ct1[28] != 1u || ct1[98] != 7u || ct1[120] != 6u ||
+        memcmp(ct1 + 121u, "RAMDsk", 6u) != 0) {
+        fprintf(stderr, "FAIL: Even-length volume name catalog padding invalid\n");
         exit(1);
     }
 

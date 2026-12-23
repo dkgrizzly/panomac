@@ -63,11 +63,88 @@ module tb_slotA_eth;
         .hready_in (hreadyout)
     );
 
+    wire        inv_req;
+    wire [9:0]  inv_index;
+    reg         inv_busy_r = 1'b0;
+    wire        inv_ack    = inv_req && !inv_busy_r;
+    wire        dma_req;
+    wire        dma_we;
+    wire        dma_burst;
+    wire [24:2] dma_addr;
+    wire [31:0] dma_wdata0, dma_wdata1, dma_wdata2, dma_wdata3;
+    reg  [31:0] dma_rdata_r  = 32'd0;
+    reg         dma_rvalid_r = 1'b0;
+    reg         dma_done_r   = 1'b0;
+    reg         mem_busy_r   = 1'b0;
+    wire        dma_ack      = dma_req && !mem_busy_r;
+
+    reg [31:0]  sim_lpddr [0:2047];
+    reg         sim_we_r     = 1'b0;
+    reg [24:2]  sim_addr_r   = 23'd0;
+    reg [31:0]  sim_w [0:3];
+    reg [2:0]   sim_cnt_r    = 3'd0;
+    integer     inv_cnt      = 0;
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            inv_busy_r   <= 1'b0;
+            dma_rdata_r  <= 32'd0;
+            dma_rvalid_r <= 1'b0;
+            dma_done_r   <= 1'b0;
+            mem_busy_r   <= 1'b0;
+            sim_we_r     <= 1'b0;
+            sim_addr_r   <= 23'd0;
+            sim_cnt_r    <= 3'd0;
+            inv_cnt      <= 0;
+        end else begin
+            inv_busy_r   <= inv_ack;
+            if (inv_ack)
+                inv_cnt <= inv_cnt + 1;
+            dma_rvalid_r <= 1'b0;
+            dma_done_r   <= 1'b0;
+
+            if (!mem_busy_r) begin
+                if (dma_req) begin
+                    mem_busy_r <= 1'b1;
+                    sim_we_r   <= dma_we;
+                    sim_addr_r <= dma_addr;
+                    sim_w[0]   <= dma_wdata0;
+                    sim_w[1]   <= dma_wdata1;
+                    sim_w[2]   <= dma_wdata2;
+                    sim_w[3]   <= dma_wdata3;
+                    sim_cnt_r  <= 3'd0;
+                end
+            end else if (sim_we_r) begin
+                if (sim_cnt_r == 3'd2) begin
+                    sim_lpddr[sim_addr_r[12:2] + 11'd0] <= sim_w[0];
+                    sim_lpddr[sim_addr_r[12:2] + 11'd1] <= sim_w[1];
+                    sim_lpddr[sim_addr_r[12:2] + 11'd2] <= sim_w[2];
+                    sim_lpddr[sim_addr_r[12:2] + 11'd3] <= sim_w[3];
+                    mem_busy_r <= 1'b0;
+                    dma_done_r <= 1'b1;
+                end else begin
+                    sim_cnt_r <= sim_cnt_r + 3'd1;
+                end
+            end else begin
+                if (sim_cnt_r >= 3'd1 && sim_cnt_r <= 3'd4) begin
+                    dma_rvalid_r <= 1'b1;
+                    dma_rdata_r  <= sim_lpddr[sim_addr_r[12:2] + (sim_cnt_r - 3'd1)];
+                end
+                if (sim_cnt_r == 3'd4) begin
+                    mem_busy_r <= 1'b0;
+                    dma_done_r <= 1'b1;
+                end else begin
+                    sim_cnt_r <= sim_cnt_r + 3'd1;
+                end
+            end
+        end
+    end
+
     eth_mac #(
         .CLK_MHZ      (25),
         .SUPPORT_GMII (0),
         .RX_RING_BITS (3),
-        .TX_RING_BITS (2)
+        .TX_RING_BITS (0)
     ) u_eth (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -98,7 +175,28 @@ module tb_slotA_eth;
         .eth_col         (1'b0),
         .eth_crs         (1'b0),
         .eth_int_n       (1'b1),
-        .eth_link        (1'b1)
+        .eth_link        (1'b1),
+        .vram_32k        (5'd4),
+        .mmu_active      (1'b1),
+        .mmu_32bit       (1'b1),
+        .wcb_drain_req   (),
+        .wcb_busy        (1'b0),
+        .inv_req         (inv_req),
+        .inv_index       (inv_index),
+        .inv_ack         (inv_ack),
+        .inv_busy        (inv_busy_r),
+        .dma_req         (dma_req),
+        .dma_we          (dma_we),
+        .dma_burst       (dma_burst),
+        .dma_addr        (dma_addr),
+        .dma_wdata0      (dma_wdata0),
+        .dma_wdata1      (dma_wdata1),
+        .dma_wdata2      (dma_wdata2),
+        .dma_wdata3      (dma_wdata3),
+        .dma_rdata       (dma_rdata_r),
+        .dma_rvalid      (dma_rvalid_r),
+        .dma_ack         (dma_ack),
+        .dma_done        (dma_done_r)
     );
 
     // Clause-22 MDIO PHY responder (PHY addr 1, reg 0 rw, reg 2 = 0x0022 KSZ8721BL OUI)
@@ -211,6 +309,8 @@ module tb_slotA_eth;
     localparam [31:0] ETH_TX_PUSH   = 32'h0000_0010;
     localparam [31:0] ETH_MDIO_CMD  = 32'h0000_0014;
     localparam [31:0] ETH_MDIO_DATA = 32'h0000_0018;
+    localparam [31:0] ETH_DMA_ADDR  = 32'h0000_0028;
+    localparam [31:0] ETH_DMA_CMD   = 32'h0000_002C;
     localparam [31:0] ETH_BUF       = 32'h0000_0800;
 
     task wr16;
@@ -340,6 +440,10 @@ module tb_slotA_eth;
                 $display("FAIL: RX length mismatch got=%0d exp=%0d", rx_len, flen);
                 $fatal(1);
             end
+            if (rx_info[16] !== 1'b0) begin
+                $display("FAIL: non-DDP frame unexpectedly flagged ddp_ok=1 (info=0x%08x)", rx_info);
+                $fatal(1);
+            end
 
             for (i = 0; i < words; i = i + 1) begin
                 w = { (i*4+3 < flen) ? tx_bytes[i*4+3] : 8'h00,
@@ -363,20 +467,16 @@ module tb_slotA_eth;
         end
     endtask
 
-    task check_ring_8rx_4tx;
+    task check_ring_8rx_1tx;
         reg [31:0] st;
         reg [31:0] rx_info;
         reg [31:0] w;
         integer idx, i, poll;
         begin
             // Queue 8 distinct 60-byte loopback frames without popping RX;
-            // first 4 TX pushes must be accepted immediately into the 4-slot TX ring.
+            // wait for 1-slot TX readiness between pushes while all 8 queue in RX.
             for (idx = 0; idx < 8; idx = idx + 1) begin
                 rd32(BASE + ETH_STATUS, st);
-                if (idx < 4 && !st[1]) begin
-                    $display("FAIL: 4-slot TX ring not ready on burst push idx=%0d STATUS=0x%08x", idx, st);
-                    $fatal(1);
-                end
                 for (poll = 0; poll < 500 && !st[1]; poll = poll + 1) begin
                     repeat (10) @(posedge clk);
                     rd32(BASE + ETH_STATUS, st);
@@ -437,6 +537,197 @@ module tb_slotA_eth;
         end
     endtask
 
+    task build_ddp_frame_in_lpddr;
+        input integer base_word;
+        input integer flen;
+        input integer corrupt_cksum;
+        reg [7:0] pkt [0:1535];
+        reg [15:0] eth_len;
+        reg [15:0] ddp_len;
+        reg [15:0] sum;
+        integer i, words, sum_tmp;
+        begin
+            eth_len = flen - 14;
+            ddp_len = eth_len - 8;
+            pkt[0] = 8'h02; pkt[1] = 8'h50; pkt[2] = 8'h4D; pkt[3] = 8'h00; pkt[4] = 8'h00; pkt[5] = 8'h01;
+            pkt[6] = 8'h02; pkt[7] = 8'h50; pkt[8] = 8'h4D; pkt[9] = 8'h00; pkt[10] = 8'h00; pkt[11] = 8'h01;
+            pkt[12] = eth_len[15:8]; pkt[13] = eth_len[7:0];
+            pkt[14] = 8'hAA; pkt[15] = 8'hAA; pkt[16] = 8'h03; pkt[17] = 8'h08;
+            pkt[18] = 8'h00; pkt[19] = 8'h07; pkt[20] = 8'h80; pkt[21] = 8'h9B;
+            pkt[22] = {6'd0, ddp_len[9:8]};
+            pkt[23] = ddp_len[7:0];
+            pkt[24] = 8'h00; pkt[25] = 8'h00;
+            pkt[26] = 8'hFF; pkt[27] = 8'hF1; pkt[28] = 8'hFF; pkt[29] = 8'h00;
+            pkt[30] = 8'hEF; pkt[31] = 8'h80; pkt[32] = 8'h02; pkt[33] = 8'h03;
+            pkt[34] = 8'h03; // DDP type = ATP
+            for (i = 35; i < flen; i = i + 1)
+                pkt[i] = (i * 5 + 8'h11) & 8'hFF;
+            sum = 16'd0;
+            for (i = 26; i < flen; i = i + 1) begin
+                sum_tmp = sum + pkt[i];
+                sum = {sum_tmp[14:0], sum_tmp[15]};
+            end
+            if (sum == 16'd0) sum = 16'hFFFF;
+            if (corrupt_cksum) sum = sum ^ 16'h0001;
+            pkt[24] = sum[15:8];
+            pkt[25] = sum[7:0];
+
+            words = (flen + 3) / 4;
+            for (i = flen; i < ((words + 3) / 4) * 16; i = i + 1)
+                pkt[i] = 8'h00;
+            for (i = 0; i < words; i = i + 1) begin
+                sim_lpddr[base_word + i] = {pkt[i*4], pkt[i*4+1], pkt[i*4+2], pkt[i*4+3]};
+            end
+        end
+    endtask
+
+    task check_ddp_cksum_and_dma;
+        input integer flen;
+        input integer corrupt_cksum;
+        reg [31:0] st, rx_info, cmd_stat;
+        integer i, words, poll, prev_inv;
+        begin
+            build_ddp_frame_in_lpddr(0, flen, corrupt_cksum);
+            for (i = 0; i < 512; i = i + 1)
+                sim_lpddr[256 + i] = 32'hDEAD_BEEF;
+
+            rd32(BASE + ETH_STATUS, st);
+            for (poll = 0; poll < 500 && !st[1]; poll = poll + 1) begin
+                repeat (10) @(posedge clk);
+                rd32(BASE + ETH_STATUS, st);
+            end
+
+            wr32(BASE + ETH_DMA_ADDR, 32'h0000_0000);
+            wr32(BASE + ETH_DMA_CMD, 32'h0003_0000 | flen[10:0]); // TX | AUTO | flen
+            rd32(BASE + ETH_DMA_CMD, cmd_stat);
+            for (poll = 0; poll < 500 && cmd_stat[0]; poll = poll + 1) begin
+                repeat (4) @(posedge clk);
+                rd32(BASE + ETH_DMA_CMD, cmd_stat);
+            end
+            if (cmd_stat[0]) begin
+                $display("FAIL: TX DMA timeout flen=%0d", flen);
+                $fatal(1);
+            end
+
+            st = 32'd0;
+            for (poll = 0; poll < 2000 && !st[0]; poll = poll + 1) begin
+                repeat (10) @(posedge clk);
+                rd32(BASE + ETH_STATUS, st);
+            end
+            if (!st[0] || !eth_irq) begin
+                $display("FAIL: DMA RX timeout or missing irq flen=%0d", flen);
+                $fatal(1);
+            end
+            rd32(BASE + ETH_RX_INFO, rx_info);
+            if (rx_info[10:0] !== flen[10:0]) begin
+                $display("FAIL: DMA RX len got=%0d exp=%0d", rx_info[10:0], flen);
+                $fatal(1);
+            end
+            if (rx_info[16] !== (corrupt_cksum ? 1'b0 : 1'b1)) begin
+                $display("FAIL: DDP checksum flag got=%b exp=%b (info=0x%08x)", rx_info[16], !corrupt_cksum, rx_info);
+                $fatal(1);
+            end
+
+            prev_inv = inv_cnt;
+            wr32(BASE + ETH_DMA_ADDR, 32'h0000_0400); // word index 256
+            wr32(BASE + ETH_DMA_CMD, 32'h0002_0000 | flen[10:0]); // RX | AUTO | flen
+            rd32(BASE + ETH_DMA_CMD, cmd_stat);
+            for (poll = 0; poll < 500 && cmd_stat[0]; poll = poll + 1) begin
+                repeat (4) @(posedge clk);
+                rd32(BASE + ETH_DMA_CMD, cmd_stat);
+            end
+            if (cmd_stat[0]) begin
+                $display("FAIL: RX DMA timeout flen=%0d", flen);
+                $fatal(1);
+            end
+            if (inv_cnt !== prev_inv + ((flen + 15) / 16)) begin
+                $display("FAIL: RX DMA inv_cnt got=%0d exp=%0d", inv_cnt - prev_inv, (flen + 15) / 16);
+                $fatal(1);
+            end
+            rd32(BASE + ETH_STATUS, st);
+            if (st[0] || eth_irq) begin
+                $display("FAIL: RX DMA auto-pop failed (STATUS=0x%08x irq=%b)", st, eth_irq);
+                $fatal(1);
+            end
+
+            words = (flen + 3) / 4;
+            for (i = 0; i < words; i = i + 1) begin
+                if (sim_lpddr[256 + i] !== sim_lpddr[i]) begin
+                    $display("FAIL: DMA word[%0d] mismatch got=0x%08x exp=0x%08x (flen=%0d)",
+                             i, sim_lpddr[256 + i], sim_lpddr[i], flen);
+                    $fatal(1);
+                end
+            end
+        end
+    endtask
+
+    task check_be_buf_loopback;
+        reg [31:0] st;
+        reg [31:0] rx_info;
+        reg [31:0] w;
+        integer i, poll;
+        begin
+            wr32(BASE + ETH_CTRL, 32'h0000_0027); // RX_EN | TX_EN | RX_IRQ | BE_BUF
+            repeat (4) @(posedge clk);
+            rd32(BASE + ETH_CTRL, st);
+            if (st[5] !== 1'b1) begin
+                $display("FAIL: ETH_CTRL BE_BUF bit 5 readback got=0x%08x", st);
+                $fatal(1);
+            end
+
+            // Send 60-byte frame written as direct big-endian 32-bit words
+            wr32(BASE + ETH_BUF + 0,  32'h0250_4D00);
+            wr32(BASE + ETH_BUF + 4,  32'h0001_0250);
+            wr32(BASE + ETH_BUF + 8,  32'h4D00_0002);
+            wr32(BASE + ETH_BUF + 12, 32'h809B_5A01);
+            for (i = 4; i < 15; i = i + 1)
+                wr32(BASE + ETH_BUF + (i * 4), 32'hCAFE_0000 | i[15:0]);
+            wr32(BASE + ETH_TX_PUSH, 32'd60);
+
+            st = 32'd0;
+            for (poll = 0; poll < 400 && !st[0]; poll = poll + 1) begin
+                repeat (10) @(posedge clk);
+                rd32(BASE + ETH_STATUS, st);
+            end
+            if (!st[0] || !eth_irq) begin
+                $display("FAIL: BE_BUF RX timeout or missing irq (STATUS=0x%08x irq=%b)", st, eth_irq);
+                $fatal(1);
+            end
+            rd32(BASE + ETH_RX_INFO, rx_info);
+            if (rx_info[10:0] !== 11'd60) begin
+                $display("FAIL: BE_BUF RX len got=%0d exp=60", rx_info[10:0]);
+                $fatal(1);
+            end
+
+            rd32(BASE + ETH_BUF + 0, st);
+            if (st !== 32'h0250_4D00) begin
+                $display("FAIL: BE_BUF RX word0 got=0x%08x exp=0x02504d00", st);
+                $fatal(1);
+            end
+            rd32(BASE + ETH_BUF + 12, st);
+            if (st !== 32'h809B_5A01) begin
+                $display("FAIL: BE_BUF RX word3 got=0x%08x exp=0x809b5a01", st);
+                $fatal(1);
+            end
+            for (i = 4; i < 15; i = i + 1) begin
+                rd32(BASE + ETH_BUF + (i * 4), st);
+                w = 32'hCAFE_0000 | i[15:0];
+                if (st !== w) begin
+                    $display("FAIL: BE_BUF RX word[%0d] got=0x%08x exp=0x%08x", i, st, w);
+                    $fatal(1);
+                end
+            end
+
+            wr32(BASE + ETH_RX_POP, 32'd1);
+            repeat (2) @(posedge clk);
+            rd32(BASE + ETH_STATUS, st);
+            if (st[0] || eth_irq) begin
+                $display("FAIL: BE_BUF RX_POP did not clear STATUS/irq (st=0x%08x irq=%b)", st, eth_irq);
+                $fatal(1);
+            end
+        end
+    endtask
+
     reg [31:0] r;
     reg [15:0] mdio_val;
 
@@ -479,9 +770,13 @@ module tb_slotA_eth;
         // MII loopback test: 60-byte ARP (0x0806) & 64-byte EtherTalk/DDP (0x809B)
         check_loopback_frame(16'h0806, 60);
         check_loopback_frame(16'h809B, 64);
-        check_ring_8rx_4tx();
+        check_ring_8rx_1tx();
+        check_be_buf_loopback();
+        check_ddp_cksum_and_dma(60, 0);
+        check_ddp_cksum_and_dma(60, 1);
+        check_ddp_cksum_and_dma(620, 0);
 
-        $display("PASS: tb_slotA_eth (16-bit BE->AHB, MDIO 0x0022/0x1100, ARP/DDP loopback, 8RX/4TX burst, eth_irq)");
+        $display("PASS: tb_slotA_eth (16-bit BE->AHB, MDIO 0x0022/0x1100, ARP/DDP loopback, 8RX/1TX burst, BE_BUF, DDP cksum, TX/RX DMA, eth_irq)");
         $finish;
     end
 

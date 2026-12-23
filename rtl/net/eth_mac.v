@@ -44,7 +44,32 @@ module eth_mac #(
     input  wire        eth_col,
     input  wire        eth_crs,
     input  wire        eth_int_n,
-    input  wire        eth_link
+    input  wire        eth_link,
+
+    // SoC Configuration Readback & L1 Cache Coherence
+    input  wire [4:0]  vram_32k,
+    input  wire        mmu_active,
+    input  wire        mmu_32bit,
+    output wire        wcb_drain_req,
+    input  wire        wcb_busy,
+    output reg         inv_req,
+    output reg  [9:0]  inv_index,
+    input  wire        inv_ack,
+    input  wire        inv_busy,
+
+    // LPDDR BL=4 Burst DMA Master (clk_25)
+    output reg         dma_req,
+    output reg         dma_we,
+    output wire        dma_burst,
+    output reg  [24:2] dma_addr,
+    output reg  [31:0] dma_wdata0,
+    output reg  [31:0] dma_wdata1,
+    output reg  [31:0] dma_wdata2,
+    output reg  [31:0] dma_wdata3,
+    input  wire [31:0] dma_rdata,
+    input  wire        dma_rvalid,
+    input  wire        dma_ack,
+    input  wire        dma_done
 `ifdef VERILATOR
     ,
     input  wire        sim_mdio_i,
@@ -182,6 +207,7 @@ module eth_mac #(
     reg        ctrl_irq_rx   = 1'b0;
     reg        ctrl_irq_tx   = 1'b0;
     reg        ctrl_gmii_en  = 1'b0;
+    reg        ctrl_be_buf   = 1'b0;
     reg [4:0]  soft_rst_cnt  = 5'd0;
     wire       soft_rst_req  = (soft_rst_cnt != 5'd0);
     wire       mac_rst_n     = rst_n && !soft_rst_req;
@@ -290,6 +316,7 @@ module eth_mac #(
                                            (rx_wr_ptr_sys[RX_RING_BITS-1:0] == rx_rd_ptr_sys[RX_RING_BITS-1:0]);
 
     reg [10:0] rx_slot_len [0:RX_SLOTS-1];
+    reg [RX_SLOTS-1:0] rx_slot_ddp_ok = {RX_SLOTS{1'b0}};
     integer rx_init_i;
     initial begin
         for (rx_init_i = 0; rx_init_i < RX_SLOTS; rx_init_i = rx_init_i + 1)
@@ -334,6 +361,17 @@ module eth_mac #(
 
     reg        rx_ok_tog_rx  = 1'b0;
     reg        rx_drop_tog_rx = 1'b0;
+
+    // Wire-speed 802.3 SNAP AppleTalk Extended DDP checksum verifier (rx_clk)
+    reg        ddp_hdr_ok    = 1'b0;
+    reg [7:0]  eth_len_hi    = 8'd0;
+    reg [1:0]  ddp_len_hi    = 2'd0;
+    reg [10:0] ddp_end_byte  = 11'd0;
+    reg [15:0] ddp_hdr_sum   = 16'd0;
+    reg [15:0] ddp_calc_sum  = 16'd0;
+    wire [9:0]  ddp_len_w    = {ddp_len_hi, rx_we_data};
+    wire [15:0] ddp_add_w    = ddp_calc_sum + {8'd0, rx_we_data};
+    wire [15:0] ddp_final_w  = (ddp_calc_sum == 16'd0) ? 16'hFFFF : ddp_calc_sum;
 
     eth_crc32 u_rx_crc (
         .crc_in  (rx_crc_reg),
@@ -385,6 +423,12 @@ module eth_mac #(
             rx_rd_gray_s2  <= RX_PTR_ZERO;
             rx_ok_tog_rx   <= 1'b0;
             rx_drop_tog_rx <= 1'b0;
+            ddp_hdr_ok     <= 1'b0;
+            eth_len_hi     <= 8'd0;
+            ddp_len_hi     <= 2'd0;
+            ddp_end_byte   <= 11'd0;
+            ddp_hdr_sum    <= 16'd0;
+            ddp_calc_sum   <= 16'd0;
         end else begin
             rx_rd_gray_s1 <= rx_rd_gray_sys;
             rx_rd_gray_s2 <= rx_rd_gray_s1;
@@ -402,6 +446,33 @@ module eth_mac #(
             rx_er_s1      <= rx_er_s0;
             rx_we_pulse   <= 1'b0;
 
+            if (rx_we_pulse) begin
+                case (rx_we_addr)
+                    11'd12: eth_len_hi <= rx_we_data;
+                    11'd13: if ({eth_len_hi, rx_we_data} > 16'd1500) ddp_hdr_ok <= 1'b0;
+                    11'd14: if (rx_we_data != 8'hAA) ddp_hdr_ok <= 1'b0;
+                    11'd15: if (rx_we_data != 8'hAA) ddp_hdr_ok <= 1'b0;
+                    11'd16: if (rx_we_data != 8'h03) ddp_hdr_ok <= 1'b0;
+                    11'd17: if (rx_we_data != 8'h08) ddp_hdr_ok <= 1'b0;
+                    11'd18: if (rx_we_data != 8'h00) ddp_hdr_ok <= 1'b0;
+                    11'd19: if (rx_we_data != 8'h07) ddp_hdr_ok <= 1'b0;
+                    11'd20: if (rx_we_data != 8'h80) ddp_hdr_ok <= 1'b0;
+                    11'd21: if (rx_we_data != 8'h9B) ddp_hdr_ok <= 1'b0;
+                    11'd22: ddp_len_hi <= rx_we_data[1:0];
+                    11'd23: begin
+                        if (ddp_len_w < 10'd13)
+                            ddp_hdr_ok <= 1'b0;
+                        ddp_end_byte <= 11'd22 + {1'b0, ddp_len_w};
+                    end
+                    11'd24: ddp_hdr_sum[15:8] <= rx_we_data;
+                    11'd25: ddp_hdr_sum[7:0]  <= rx_we_data;
+                    default: begin
+                        if ((rx_we_addr >= 11'd26) && (rx_we_addr < ddp_end_byte))
+                            ddp_calc_sum <= {ddp_add_w[14:0], ddp_add_w[15]};
+                    end
+                endcase
+            end
+
             case (rx_state)
                 RX_IDLE: begin
                     if (rx_en_sync[1] && rx_dv_s1) begin
@@ -412,11 +483,17 @@ module eth_mac #(
                             if (rx_full_rx) begin
                                 rx_state <= RX_DROP;
                             end else begin
-                                rx_state    <= RX_DATA;
-                                rx_hi_nib   <= 1'b0;
-                                rx_byte_cnt <= 11'd0;
-                                rx_err_flag <= 1'b0;
-                                rx_crc_reg  <= 32'hFFFF_FFFF;
+                                rx_state     <= RX_DATA;
+                                rx_hi_nib    <= 1'b0;
+                                rx_byte_cnt  <= 11'd0;
+                                rx_err_flag  <= 1'b0;
+                                rx_crc_reg   <= 32'hFFFF_FFFF;
+                                ddp_hdr_ok   <= 1'b1;
+                                eth_len_hi   <= 8'd0;
+                                ddp_len_hi   <= 2'd0;
+                                ddp_end_byte <= 11'd0;
+                                ddp_hdr_sum  <= 16'd0;
+                                ddp_calc_sum <= 16'd0;
                             end
                         end
                     end
@@ -462,6 +539,9 @@ module eth_mac #(
                     // Frame end: check min/max length, no rxer, odd nibble (MII), valid FCS
                     if (rx_crc_ok && rx_len_ok) begin
                         rx_slot_len[rx_wr_ptr_rx[RX_RING_BITS-1:0]] <= rx_byte_cnt - 11'd4;
+                        rx_slot_ddp_ok[rx_wr_ptr_rx[RX_RING_BITS-1:0]] <=
+                            ddp_hdr_ok && (ddp_end_byte <= (rx_byte_cnt - 11'd4)) &&
+                            (ddp_hdr_sum != 16'd0) && (ddp_final_w == ddp_hdr_sum);
                         rx_wr_ptr_rx  <= rx_wr_ptr_rx + RX_PTR_ONE;
                         rx_wr_gray_rx <= bin2gray_rx(rx_wr_ptr_rx + RX_PTR_ONE);
                         rx_slot_oh_rx <= {rx_slot_oh_rx[RX_SLOTS-2:0], rx_slot_oh_rx[RX_SLOTS-1]};
@@ -484,8 +564,35 @@ module eth_mac #(
         end
     end
 
+    // DMA FSM State & Registers (defined ahead of RX/TX BRAM Port B muxes)
+    localparam [2:0]
+        DMA_IDLE       = 3'd0,
+        DMA_WCB_WAIT   = 3'd1,
+        DMA_RX_LOAD    = 3'd2,
+        DMA_RX_WR_REQ  = 3'd3,
+        DMA_RX_WR_WAIT = 3'd4,
+        DMA_TX_RD_REQ  = 3'd5,
+        DMA_TX_RD_WAIT = 3'd6;
+
+    reg [2:0]  dma_state      = DMA_IDLE;
+    reg [24:4] reg_dma_addr   = 21'd0;
+    reg [24:4] dma_line_addr  = 21'd0;
+    reg [8:0]  dma_bram_word  = 9'd0;
+    reg [6:0]  dma_bursts_rem = 7'd0;
+    reg [10:0] dma_len_bytes  = 11'd0;
+    reg        dma_dir_tx     = 1'b0;
+    reg        dma_auto       = 1'b0;
+    reg [2:0]  dma_load_step  = 3'd0;
+    reg [1:0]  dma_tx_lane    = 2'd0;
+    reg        dma_wr_done    = 1'b0;
+
+    wire       dma_busy       = (dma_state != DMA_IDLE);
+    assign     dma_burst      = 1'b1;
+    assign     wcb_drain_req  = (dma_state == DMA_WCB_WAIT);
+
     // Instantiate RX_SLOTS x 2 KB RX Dual-Port BRAMs
-    wire [8:0]  cpu_buf_waddr = (hsel && htrans[1] && hready_in) ? haddr[10:2] : 9'd0;
+    wire [8:0]  cpu_buf_waddr  = ((dma_state == DMA_RX_LOAD) ? (dma_bram_word + {7'd0, dma_load_step[1:0]}) :
+                                  ((hsel && htrans[1] && hready_in) ? haddr[10:2] : 9'd0));
     wire [31:0] rx_slot_dout [0:RX_SLOTS-1];
     genvar r;
     generate
@@ -785,14 +892,20 @@ module eth_mac #(
     reg [9:0]  dph_addr   = 10'd0; // haddr[11:2]
     reg [31:0] reg_rdata  = 32'd0;
 
-    wire       cpu_tx_we_now = dph_active && dph_write && dph_addr[9];
-    wire [7:0] tx_slot_dout [0:TX_SLOTS-1];
+    wire        cpu_tx_we_now = dph_active && dph_write && dph_addr[9];
+    wire [31:0] tx_din_be_swap= {hwdata[7:0], hwdata[15:8], hwdata[23:16], hwdata[31:24]};
+    wire [31:0] tx_din_cpu    = ctrl_be_buf ? tx_din_be_swap : hwdata;
+    wire        dma_tx_we_now = (dma_state == DMA_TX_RD_WAIT) && dma_rvalid;
+    wire [31:0] tx_din_dma    = {dma_rdata[7:0], dma_rdata[15:8], dma_rdata[23:16], dma_rdata[31:24]};
+    wire [8:0]  tx_addr_b_mux = dma_tx_we_now ? (dma_bram_word + {7'd0, dma_tx_lane}) : dph_addr[8:0];
+    wire [31:0] tx_din_b_mux  = dma_tx_we_now ? tx_din_dma : tx_din_cpu;
+    wire [7:0]  tx_slot_dout [0:TX_SLOTS-1];
     genvar t;
     generate
         for (t = 0; t < TX_SLOTS; t = t + 1) begin : gen_tx_bram
             localparam [TX_SLOT_W-1:0] T_IDX = t;
             wire        tx_slot_sel = (TX_RING_BITS == 0) ? 1'b1 : (tx_wr_slot == T_IDX);
-            wire        tx_slot_we  = cpu_tx_we_now && tx_ready_sys && tx_slot_sel;
+            wire        tx_slot_we  = tx_ready_sys && tx_slot_sel && (dma_tx_we_now || (!dma_busy && cpu_tx_we_now));
             wire [31:0] tx_dob_unused;
             dp_bram_8x32 u_tx_bram (
                 .clk_a  (tx_clk),
@@ -804,8 +917,8 @@ module eth_mac #(
                 .clk_b  (clk),
                 .en_b   (tx_slot_we),
                 .we_b   (tx_slot_we),
-                .addr_b (dph_addr[8:0]),
-                .din_b  (hwdata),
+                .addr_b (tx_addr_b_mux),
+                .din_b  (tx_din_b_mux),
                 .dout_b (tx_dob_unused)
             );
         end
@@ -828,9 +941,11 @@ module eth_mac #(
     assign eth_irq   = rx_irq_pend || tx_irq_pend;
 
     wire [10:0] head_rx_len = rx_avail_sys ? rx_slot_len[rx_rd_ptr_sys[RX_RING_BITS-1:0]] : 11'd0;
+    wire        head_ddp_ok = rx_avail_sys ? rx_slot_ddp_ok[rx_rd_ptr_sys[RX_RING_BITS-1:0]] : 1'b0;
 
     wire [31:0] status_word = {
-        14'd0,
+        13'd0,
+        dma_busy,
         tx_irq_pend,
         rx_irq_pend,
         2'd0,
@@ -847,13 +962,27 @@ module eth_mac #(
         rx_avail_sys
     };
 
+    wire [31:0] rx_word_le = rx_slot_dout[rx_rd_ptr_sys[RX_RING_BITS-1:0]];
+    wire [31:0] rx_word_be = {rx_word_le[7:0], rx_word_le[15:8], rx_word_le[23:16], rx_word_le[31:24]};
+
     always @(*) begin
         if (dph_addr[9]) begin
-            hrdata = rx_slot_dout[rx_rd_ptr_sys[RX_RING_BITS-1:0]];
+            hrdata = ctrl_be_buf ? rx_word_be : rx_word_le;
         end else begin
             hrdata = reg_rdata;
         end
     end
+
+    wire ahb_reg_wr_go = dph_active && dph_write && !dph_addr[9];
+    wire ahb_rx_pop    = ahb_reg_wr_go && (dph_addr[4:0] == 5'h03);
+    wire ahb_tx_push   = ahb_reg_wr_go && (dph_addr[4:0] == 5'h04) && (hwdata[10:0] != 11'd0);
+    wire dma_rx_pop    = (dma_state == DMA_RX_WR_WAIT) && (dma_wr_done || dma_done) &&
+                         !inv_req && !inv_busy && (dma_bursts_rem == 7'd1) && dma_auto;
+    wire dma_tx_push   = (dma_state == DMA_TX_RD_WAIT) && dma_rvalid &&
+                         (dma_tx_lane == 2'd3) && (dma_bursts_rem == 7'd1) && dma_auto;
+
+    wire [10:0] dma_cmd_clamped = (hwdata[10:0] > 11'd1536) ? 11'd1536 : hwdata[10:0];
+    wire [6:0]  dma_cmd_bursts  = ((dma_cmd_clamped - 11'd1) >> 4) + 7'd1;
 
     integer tx_i;
 
@@ -864,6 +993,7 @@ module eth_mac #(
             ctrl_irq_rx    <= 1'b0;
             ctrl_irq_tx    <= 1'b0;
             ctrl_gmii_en   <= 1'b0;
+            ctrl_be_buf    <= 1'b0;
             soft_rst_cnt   <= 5'd0;
             mdio_start     <= 1'b0;
             mdio_rw_r      <= 1'b0;
@@ -893,6 +1023,27 @@ module eth_mac #(
             rx_ok_cnt      <= 32'd0;
             rx_drop_cnt    <= 32'd0;
             tx_ok_cnt      <= 32'd0;
+
+            dma_state      <= DMA_IDLE;
+            reg_dma_addr   <= 21'd0;
+            dma_line_addr  <= 21'd0;
+            dma_bram_word  <= 9'd0;
+            dma_bursts_rem <= 7'd0;
+            dma_len_bytes  <= 11'd0;
+            dma_dir_tx     <= 1'b0;
+            dma_auto       <= 1'b0;
+            dma_load_step  <= 3'd0;
+            dma_tx_lane    <= 2'd0;
+            dma_wr_done    <= 1'b0;
+            inv_req        <= 1'b0;
+            inv_index      <= 10'd0;
+            dma_req        <= 1'b0;
+            dma_we         <= 1'b0;
+            dma_addr       <= 23'd0;
+            dma_wdata0     <= 32'd0;
+            dma_wdata1     <= 32'd0;
+            dma_wdata2     <= 32'd0;
+            dma_wdata3     <= 32'd0;
         end else begin
             mdio_start <= 1'b0;
 
@@ -921,10 +1072,142 @@ module eth_mac #(
                 rx_rd_gray_sys <= RX_PTR_ZERO;
                 tx_wr_ptr_sys  <= TX_PTR_ZERO;
                 tx_wr_gray_sys <= TX_PTR_ZERO;
+                dma_state      <= DMA_IDLE;
+                inv_req        <= 1'b0;
+                dma_req        <= 1'b0;
+                dma_we         <= 1'b0;
+                dma_wr_done    <= 1'b0;
+            end else begin
+                if (inv_req && inv_ack)
+                    inv_req <= 1'b0;
+
+                if ((ahb_rx_pop || dma_rx_pop) && rx_avail_sys) begin
+                    rx_rd_ptr_sys  <= rx_rd_ptr_sys + RX_PTR_ONE;
+                    rx_rd_gray_sys <= bin2gray_rx(rx_rd_ptr_sys + RX_PTR_ONE);
+                end
+
+                if ((ahb_tx_push || dma_tx_push) && tx_ready_sys) begin
+                    tx_slot_len[tx_wr_slot] <= dma_tx_push ? dma_len_bytes :
+                                               ((hwdata[10:0] > 11'd1536) ? 11'd1536 : hwdata[10:0]);
+                    tx_wr_ptr_sys  <= tx_wr_ptr_sys + TX_PTR_ONE;
+                    tx_wr_gray_sys <= bin2gray_tx(tx_wr_ptr_sys + TX_PTR_ONE);
+                end
+
+                case (dma_state)
+                    DMA_IDLE: begin
+                        dma_wr_done <= 1'b0;
+                        if (ahb_reg_wr_go && (dph_addr[4:0] == 5'h0B) && (hwdata[10:0] != 11'd0)) begin
+                            dma_line_addr  <= reg_dma_addr;
+                            dma_bram_word  <= 9'd0;
+                            dma_bursts_rem <= dma_cmd_bursts;
+                            dma_len_bytes  <= dma_cmd_clamped;
+                            dma_dir_tx     <= hwdata[16];
+                            dma_auto       <= hwdata[17];
+                            dma_state      <= DMA_WCB_WAIT;
+                        end
+                    end
+
+                    DMA_WCB_WAIT: begin
+                        if (!wcb_busy) begin
+                            if (dma_dir_tx) begin
+                                dma_req   <= 1'b1;
+                                dma_we    <= 1'b0;
+                                dma_addr  <= {dma_line_addr, 2'b00};
+                                dma_state <= DMA_TX_RD_REQ;
+                            end else begin
+                                dma_load_step <= 3'd0;
+                                dma_state     <= DMA_RX_LOAD;
+                            end
+                        end
+                    end
+
+                    DMA_RX_LOAD: begin
+                        case (dma_load_step)
+                            3'd0: dma_load_step <= 3'd1;
+                            3'd1: begin
+                                dma_wdata0    <= rx_word_be;
+                                dma_load_step <= 3'd2;
+                            end
+                            3'd2: begin
+                                dma_wdata1    <= rx_word_be;
+                                dma_load_step <= 3'd3;
+                            end
+                            3'd3: begin
+                                dma_wdata2    <= rx_word_be;
+                                dma_load_step <= 3'd4;
+                            end
+                            default: begin
+                                dma_wdata3  <= rx_word_be;
+                                dma_req     <= 1'b1;
+                                dma_we      <= 1'b1;
+                                dma_addr    <= {dma_line_addr, 2'b00};
+                                dma_wr_done <= 1'b0;
+                                dma_state   <= DMA_RX_WR_REQ;
+                            end
+                        endcase
+                    end
+
+                    DMA_RX_WR_REQ: begin
+                        if (dma_done)
+                            dma_wr_done <= 1'b1;
+                        if (dma_ack) begin
+                            dma_req   <= 1'b0;
+                            inv_req   <= 1'b1;
+                            inv_index <= dma_line_addr[13:4];
+                            dma_state <= DMA_RX_WR_WAIT;
+                        end
+                    end
+
+                    DMA_RX_WR_WAIT: begin
+                        if (dma_done)
+                            dma_wr_done <= 1'b1;
+                        if ((dma_wr_done || dma_done) && !inv_req && !inv_busy) begin
+                            if (dma_bursts_rem == 7'd1) begin
+                                dma_state <= DMA_IDLE;
+                            end else begin
+                                dma_line_addr  <= dma_line_addr + 21'd1;
+                                dma_bram_word  <= dma_bram_word + 9'd4;
+                                dma_bursts_rem <= dma_bursts_rem - 7'd1;
+                                dma_load_step  <= 3'd0;
+                                dma_state      <= DMA_RX_LOAD;
+                            end
+                        end
+                    end
+
+                    DMA_TX_RD_REQ: begin
+                        if (dma_ack) begin
+                            dma_req     <= 1'b0;
+                            dma_tx_lane <= 2'd0;
+                            dma_state   <= DMA_TX_RD_WAIT;
+                        end
+                    end
+
+                    DMA_TX_RD_WAIT: begin
+                        if (dma_rvalid) begin
+                            if (dma_tx_lane == 2'd3) begin
+                                if (dma_bursts_rem == 7'd1) begin
+                                    dma_state <= DMA_IDLE;
+                                end else begin
+                                    dma_line_addr  <= dma_line_addr + 21'd1;
+                                    dma_bram_word  <= dma_bram_word + 9'd4;
+                                    dma_bursts_rem <= dma_bursts_rem - 7'd1;
+                                    dma_req        <= 1'b1;
+                                    dma_we         <= 1'b0;
+                                    dma_addr       <= {dma_line_addr + 21'd1, 2'b00};
+                                    dma_state      <= DMA_TX_RD_REQ;
+                                end
+                            end else begin
+                                dma_tx_lane <= dma_tx_lane + 2'd1;
+                            end
+                        end
+                    end
+
+                    default: dma_state <= DMA_IDLE;
+                endcase
             end
 
-            // AHB-Lite Data Phase Writes (Registers 0x000..0x024)
-            if (dph_active && dph_write && !dph_addr[9]) begin
+            // AHB-Lite Data Phase Writes (Registers 0x000..0x02C)
+            if (ahb_reg_wr_go) begin
                 case (dph_addr[4:0])
                     5'h00: begin // ETH_CTRL
                         ctrl_rx_en   <= hwdata[0];
@@ -932,27 +1215,15 @@ module eth_mac #(
                         ctrl_irq_rx  <= hwdata[2];
                         ctrl_irq_tx  <= hwdata[3];
                         ctrl_gmii_en <= (SUPPORT_GMII != 0) ? hwdata[4] : 1'b0;
+                        ctrl_be_buf  <= hwdata[5];
                         if (hwdata[31]) begin
                             ctrl_rx_en   <= 1'b0;
                             ctrl_tx_en   <= 1'b0;
+                            ctrl_be_buf  <= 1'b0;
                             soft_rst_cnt <= 5'd20;
                             rx_ok_cnt    <= 32'd0;
                             rx_drop_cnt  <= 32'd0;
                             tx_ok_cnt    <= 32'd0;
-                        end
-                    end
-                    5'h03: begin // ETH_RX_POP
-                        if (rx_avail_sys) begin
-                            rx_rd_ptr_sys  <= rx_rd_ptr_sys + RX_PTR_ONE;
-                            rx_rd_gray_sys <= bin2gray_rx(rx_rd_ptr_sys + RX_PTR_ONE);
-                        end
-                    end
-                    5'h04: begin // ETH_TX_PUSH
-                        if (tx_ready_sys && (hwdata[10:0] != 11'd0)) begin
-                            tx_slot_len[tx_wr_slot] <= (hwdata[10:0] > 11'd1536) ?
-                                                       11'd1536 : hwdata[10:0];
-                            tx_wr_ptr_sys  <= tx_wr_ptr_sys + TX_PTR_ONE;
-                            tx_wr_gray_sys <= bin2gray_tx(tx_wr_ptr_sys + TX_PTR_ONE);
                         end
                     end
                     5'h05: begin // ETH_MDIO_CMD
@@ -963,6 +1234,10 @@ module eth_mac #(
                             mdio_wdata_r <= hwdata[31:16];
                             mdio_start   <= 1'b1;
                         end
+                    end
+                    5'h0A: begin // ETH_DMA_ADDR (16-byte aligned physical LPDDR address)
+                        if (!dma_busy)
+                            reg_dma_addr <= hwdata[24:4];
                     end
                     default: ;
                 endcase
@@ -976,14 +1251,16 @@ module eth_mac #(
 
                 if (hsel && htrans[1] && !hwrite && !haddr[11]) begin
                     case (haddr[6:2])
-                        5'h00: reg_rdata <= {27'd0, ctrl_gmii_en, ctrl_irq_tx, ctrl_irq_rx, ctrl_tx_en, ctrl_rx_en};
+                        5'h00: reg_rdata <= {26'd0, ctrl_be_buf, ctrl_gmii_en, ctrl_irq_tx, ctrl_irq_rx, ctrl_tx_en, ctrl_rx_en};
                         5'h01: reg_rdata <= status_word;
-                        5'h02: reg_rdata <= {rx_avail_sys, 20'd0, head_rx_len};
+                        5'h02: reg_rdata <= {rx_avail_sys, 14'd0, head_ddp_ok, 5'd0, head_rx_len};
                         5'h05: reg_rdata <= {mdio_wdata_r, 5'd0, mdio_rw_r, mdio_phy_r, mdio_reg_r};
                         5'h06: reg_rdata <= {15'd0, mdio_busy_eff, mdio_rdata};
                         5'h07: reg_rdata <= rx_drop_cnt;
                         5'h08: reg_rdata <= tx_ok_cnt;
                         5'h09: reg_rdata <= rx_ok_cnt;
+                        5'h0A: reg_rdata <= {7'd0, reg_dma_addr, 4'd0};
+                        5'h0B: reg_rdata <= {13'd0, mmu_32bit, mmu_active, vram_32k, 11'd0, dma_busy};
                         default: reg_rdata <= 32'd0;
                     endcase
                 end

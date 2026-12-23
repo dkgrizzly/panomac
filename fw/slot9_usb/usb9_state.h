@@ -266,6 +266,8 @@ typedef struct usb9_state {
     uint32_t         scsi_boot_misses;
     uint32_t         last_scsi_misses;
     uint32_t         pram_save_tick;
+    uint8_t          in_gne;
+    uint8_t          pram_sw_dirty;
     uint32_t         orig_gne;
     uint16_t         gne_stub[6];
     uint16_t         sd_stub[6];
@@ -293,29 +295,26 @@ static inline uint32_t usb9_slot_base(uint8_t slot)
                         : ((uint32_t)slot << 20);
 }
 
+#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
+uint32_t usb9_sys_base(void);
+uint32_t usb9_gpio_base(void);
+uint8_t  usb9_vol_mounted(void);
+#else
 static inline uint32_t usb9_sys_base(void)
 {
-    return usb9_mmu32() ? 0x50FF0000U : 0x00FF0000U;
+    return 0U;
 }
 
 static inline uint32_t usb9_gpio_base(void)
 {
-    return usb9_mmu32() ? 0x50FF1000U : 0x00FF1000U;
+    return 0U;
 }
 
 static inline uint8_t usb9_vol_mounted(void)
 {
-#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
-    uint32_t vcb = *(volatile uint32_t *)0x0358U; /* VCBQHdr.qHead */
-    if (vcb == 0U || vcb == 0xFFFFFFFFU)
-        return 0U;
-    if ((*(volatile uint16_t *)0x03F6U) == 0xFFFFU) /* FSFCBLen before _InitFS */
-        return 0U;
-    return ((vcb & 0x00FFFFFFU) != 0U) ? 1U : 0U;
-#else
     return 0U;
-#endif
 }
+#endif
 
 #define USB9_SCSI_LED_HOLD_TICKS 15U /* >= 0.25 s at 60.15 Hz VBL */
 

@@ -292,7 +292,8 @@ SLOT9_DRVR_OBJS := \
 	$(BUILD_DIR)/slot9_usb_mac_shim.o
 
 SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
-	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer --param=min-pagesize=0 \
+	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer \
+	-ffunction-sections -fdata-sections --param=min-pagesize=0 \
 	-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror
 
 $(BUILD_DIR)/slot9_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
@@ -305,7 +306,7 @@ $(BUILD_DIR)/slot9_fpu_emu.o: fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h | $(
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slot9_drvr.elf: $(SLOT9_DRVR_OBJS) fw/slot9_usb/slot9_drvr.ld
-	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slot9_usb/slot9_drvr.ld $(SLOT9_DRVR_OBJS) -lgcc -o $@
+	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slot9_usb/slot9_drvr.ld -Wl,--gc-sections $(SLOT9_DRVR_OBJS) -lgcc -o $@
 	$(M68K_SIZE) $@
 
 $(BUILD_DIR)/slot9_drvr.bin: $(BUILD_DIR)/slot9_drvr.elf
@@ -610,6 +611,10 @@ panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_dec
 	@if [ -f $(BUILD_DIR)/macrd.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
 			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --romdisk $(BUILD_DIR)/macrd.dsk -o $(BUILD_DIR)/panomac_g1_macrd.bin; \
+	fi
+	@if [ -f $(BUILD_DIR)/macrd6.dsk ]; then \
+		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --romdisk $(BUILD_DIR)/macrd6.dsk -o $(BUILD_DIR)/panomac_g1_macrd6.bin; \
 	fi
 	@if [ -f $(BUILD_DIR)/macrd7.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \

@@ -74,6 +74,26 @@ extern void usb9_scsi_install(usb9_state_t *st, void *tramp_fn);
 extern void usb9_scsi_ensure_trap(usb9_state_t *st);
 extern void usb9_scsi_uninstall(usb9_state_t *st);
 
+uint32_t usb9_sys_base(void)
+{
+    return usb9_mmu32() ? 0x50FF0000u : 0x00FF0000u;
+}
+
+uint32_t usb9_gpio_base(void)
+{
+    return usb9_sys_base() + 0x1000u;
+}
+
+uint8_t usb9_vol_mounted(void)
+{
+    uint32_t vcb = MAC_VCB_QHDR_HEAD;
+    if (vcb == 0u || vcb == 0xFFFFFFFFu)
+        return 0u;
+    if ((*(volatile uint16_t *)0x03F6u) == 0xFFFFu) /* FSFCBLen before _InitFS */
+        return 0u;
+    return ((vcb & 0x00FFFFFFu) != 0u) ? 1u : 0u;
+}
+
 static inline void *clean_mac_ptr(void *p)
 {
     uintptr_t a = (uintptr_t)p;
@@ -230,7 +250,7 @@ static void spi_wait_idle(void)
     }
 }
 
-static uint8_t spi_xfer8(uint8_t v)
+uint8_t usb9_spi_xfer8(uint8_t v)
 {
     spi_wait_idle();
     SPI_XFER8_REG = (uint32_t)v;
@@ -238,7 +258,7 @@ static uint8_t spi_xfer8(uint8_t v)
     return (uint8_t)(SPI_XFER8_REG & 0xFFu);
 }
 
-static uint32_t spi_xfer32(uint32_t v)
+uint32_t usb9_spi_xfer32(uint32_t v)
 {
     spi_wait_idle();
     SPI_XFER32_REG = v;
@@ -246,14 +266,15 @@ static uint32_t spi_xfer32(uint32_t v)
     return SPI_XFER32_REG;
 }
 
-static uint8_t spi_read_jedec_4mb(void)
+uint8_t usb9_spi_read_jedec_4mb(void)
 {
-    SPI_CTRL_REG = 0x0101u; /* CS asserted, clk_div=1 */
-    spi_xfer8(0x9Fu);
-    uint8_t mfr = spi_xfer8(0x00u);
-    (void)spi_xfer8(0x00u);
-    uint8_t cap = spi_xfer8(0x00u);
-    SPI_CTRL_REG = 0x0100u;
+    volatile uint32_t *spi_ctrl = &SPI_CTRL_REG;
+    *spi_ctrl = 0x0101u; /* CS asserted, clk_div=1 */
+    usb9_spi_xfer8(0x9Fu);
+    uint8_t mfr = usb9_spi_xfer8(0x00u);
+    (void)usb9_spi_xfer8(0x00u);
+    uint8_t cap = usb9_spi_xfer8(0x00u);
+    *spi_ctrl = 0x0100u;
     return (mfr != 0x00u && mfr != 0xFFu && cap >= 0x16u && cap != 0xFFu) ? 1u : 0u;
 }
 
@@ -267,46 +288,29 @@ static uint32_t spi_cfg_checksum(const uint32_t *w)
     return sum;
 }
 
-static void spi_read_words(uint32_t flash_off, uint32_t *dst, uint32_t nwords)
-{
-    SPI_CTRL_REG = 0x0101u;
-    (void)spi_xfer32((0x03u << 24) | (flash_off & 0x00FFFFFFu));
-    for (uint32_t i = 0u; i < nwords; i++)
-        dst[i] = spi_xfer32(0xFFFFFFFFu);
-    SPI_CTRL_REG = 0x0100u;
-}
-
-uint8_t usb9_spi_xfer8(uint8_t v)
-{
-    return spi_xfer8(v);
-}
-
-uint32_t usb9_spi_xfer32(uint32_t v)
-{
-    return spi_xfer32(v);
-}
-
-uint8_t usb9_spi_read_jedec_4mb(void)
-{
-    return spi_read_jedec_4mb();
-}
-
 void usb9_spi_read_words(uint32_t flash_off, uint32_t *dst, uint32_t nwords)
 {
-    spi_read_words(flash_off, dst, nwords);
+    volatile uint32_t *spi_ctrl = &SPI_CTRL_REG;
+    *spi_ctrl = 0x0101u;
+    (void)usb9_spi_xfer32((0x03u << 24) | (flash_off & 0x00FFFFFFu));
+    for (uint32_t i = 0u; i < nwords; i++)
+        dst[i] = usb9_spi_xfer32(0xFFFFFFFFu);
+    *spi_ctrl = 0x0100u;
 }
 
 static int spi_wait_wip(uint32_t timeout_us)
 {
-    uint32_t t0 = SYS_TIME_US_REG;
+    volatile uint32_t *spi_ctrl = &SPI_CTRL_REG;
+    volatile uint32_t *time_us  = &SYS_TIME_US_REG;
+    uint32_t t0 = *time_us;
     for (;;) {
-        SPI_CTRL_REG = 0x0101u;
-        spi_xfer8(0x05u);
-        uint8_t sr = spi_xfer8(0x00u);
-        SPI_CTRL_REG = 0x0100u;
+        *spi_ctrl = 0x0101u;
+        usb9_spi_xfer8(0x05u);
+        uint8_t sr = usb9_spi_xfer8(0x00u);
+        *spi_ctrl = 0x0100u;
         if ((sr & 1u) == 0u)
             return 0;
-        if ((SYS_TIME_US_REG - t0) >= timeout_us)
+        if ((*time_us - t0) >= timeout_us)
             return -1;
     }
 }
@@ -316,9 +320,9 @@ static void spi_cfg_read(usb9_state_t *st, uint8_t *saved_sense, uint8_t *has_cf
     uint32_t buf[68];
     uint8_t active = (uint8_t)(SYS_VIDEO_REG & 7u);
     st->in_poll = 1u;
-    uint8_t flash_ok = spi_read_jedec_4mb();
+    uint8_t flash_ok = usb9_spi_read_jedec_4mb();
     if (flash_ok)
-        spi_read_words(FLASH_CFG_OFF_4MB, buf, 68u);
+        usb9_spi_read_words(FLASH_CFG_OFF_4MB, buf, 68u);
     st->in_poll = 0u;
 
     if (flash_ok && buf[0] == PTCF_MAGIC && (buf[1] == 2u || buf[1] == 6u) &&
@@ -335,17 +339,29 @@ static int spi_cfg_write(usb9_state_t *st, uint8_t sense)
 {
     uint32_t buf[68];
     uint8_t *pram = (uint8_t *)(&buf[4]);
+    volatile uint32_t *spi_ctrl  = &SPI_CTRL_REG;
+    volatile uint32_t *pram_addr = &SYS_PRAM_ADDR;
+    volatile uint32_t *pram_data = &SYS_PRAM_DATA;
 
     st->in_poll = 1u;
-    if (!spi_read_jedec_4mb()) {
+    if (!usb9_spi_read_jedec_4mb()) {
         st->in_poll = 0u;
         return -20;
     }
 
+    uint16_t sr;
+    __asm__ volatile (
+        "move.w %%sr, %0\n\t"
+        "ori.w  #0x0700, %%sr"
+        : "=d"(sr)
+        :
+        : "cc", "memory"
+    );
     for (uint32_t i = 0u; i < 256u; i++) {
-        SYS_PRAM_ADDR = i;
-        pram[i] = (uint8_t)(SYS_PRAM_DATA & 0xFFu);
+        *pram_addr = i;
+        pram[i] = (uint8_t)(*pram_data & 0xFFu);
     }
+    __asm__ volatile ("move.w %0, %%sr" : : "d"(sr) : "cc", "memory");
 
     buf[0] = PTCF_MAGIC;
     buf[1] = (uint32_t)sense;
@@ -353,13 +369,13 @@ static int spi_cfg_write(usb9_state_t *st, uint8_t sense)
     buf[3] = spi_cfg_checksum(buf);
 
     /* WREN + 64 KB sector erase at 0x3F0000 */
-    SPI_CTRL_REG = 0x0101u;
-    spi_xfer8(0x06u);
-    SPI_CTRL_REG = 0x0100u;
+    *spi_ctrl = 0x0101u;
+    usb9_spi_xfer8(0x06u);
+    *spi_ctrl = 0x0100u;
 
-    SPI_CTRL_REG = 0x0101u;
-    (void)spi_xfer32((0xD8u << 24) | FLASH_CFG_OFF_4MB);
-    SPI_CTRL_REG = 0x0100u;
+    *spi_ctrl = 0x0101u;
+    (void)usb9_spi_xfer32((0xD8u << 24) | FLASH_CFG_OFF_4MB);
+    *spi_ctrl = 0x0100u;
     if (spi_wait_wip(3000000u) != 0) {
         st->in_poll = 0u;
         return -20;
@@ -368,15 +384,15 @@ static int spi_cfg_write(usb9_state_t *st, uint8_t sense)
     /* Program page 0 (64 words = 256 B) and page 1 (4 words = 16 B) */
     for (uint32_t off = 0u; off < 68u; off += 64u) {
         uint32_t chunk = (68u - off > 64u) ? 64u : (68u - off);
-        SPI_CTRL_REG = 0x0101u;
-        spi_xfer8(0x06u);
-        SPI_CTRL_REG = 0x0100u;
+        *spi_ctrl = 0x0101u;
+        usb9_spi_xfer8(0x06u);
+        *spi_ctrl = 0x0100u;
 
-        SPI_CTRL_REG = 0x0101u;
-        (void)spi_xfer32((0x02u << 24) | (FLASH_CFG_OFF_4MB + (off << 2)));
+        *spi_ctrl = 0x0101u;
+        (void)usb9_spi_xfer32((0x02u << 24) | (FLASH_CFG_OFF_4MB + (off << 2)));
         for (uint32_t w = 0u; w < chunk; w++)
-            (void)spi_xfer32(buf[off + w]);
-        SPI_CTRL_REG = 0x0100u;
+            (void)usb9_spi_xfer32(buf[off + w]);
+        *spi_ctrl = 0x0100u;
         if (spi_wait_wip(50000u) != 0) {
             st->in_poll = 0u;
             return -20;
@@ -385,16 +401,18 @@ static int spi_cfg_write(usb9_state_t *st, uint8_t sense)
 
     /* Readback verify */
     int mismatch = 0;
-    SPI_CTRL_REG = 0x0101u;
-    (void)spi_xfer32((0x03u << 24) | FLASH_CFG_OFF_4MB);
+    *spi_ctrl = 0x0101u;
+    (void)usb9_spi_xfer32((0x03u << 24) | FLASH_CFG_OFF_4MB);
     for (uint32_t i = 0u; i < 68u; i++) {
-        if (spi_xfer32(0xFFFFFFFFu) != buf[i])
+        if (usb9_spi_xfer32(0xFFFFFFFFu) != buf[i])
             mismatch = 1;
     }
-    SPI_CTRL_REG = 0x0100u;
+    *spi_ctrl = 0x0100u;
 
-    if (!mismatch)
-        SYS_PRAM_ADDR = (1u << 16); /* clear pram_dirty */
+    if (!mismatch) {
+        *pram_addr = (1u << 16); /* clear pram_dirty */
+        st->pram_sw_dirty = 0u;
+    }
     st->in_poll = 0u;
     return mismatch ? -20 : 0;
 }
@@ -412,11 +430,33 @@ static int spi_cfg_save_pram(usb9_state_t *st)
 
 static void usb9_pram_auto_save(usb9_state_t *st)
 {
-    if ((SYS_PRAM_ADDR & (1u << 16)) == 0u) {
+    if (((SYS_PRAM_ADDR & (1u << 16)) == 0u) && !st->pram_sw_dirty) {
         st->pram_save_tick = 0u;
         return;
     }
-    (void)spi_cfg_save_pram(st);
+    int rc = spi_cfg_save_pram(st);
+    if (rc != 0) {
+        st->pram_save_tick = st->poll_count + 300u;
+        usb_uart_puts("PRAM err\r\n");
+    } else {
+        usb_uart_puts("PRAM ok\r\n");
+    }
+}
+
+static void usb9_gne_ensure_filter(usb9_state_t *st)
+{
+    if (!st || st->gne_stub[0] == 0u)
+        return;
+    uint32_t stub = (uint32_t)(uintptr_t)&st->gne_stub[0];
+    uint32_t cur  = MAC_JGNE_FILTER;
+    if (cur == stub)
+        return;
+    if (cur == 0u || cur == 0xFFFFFFFFu ||
+        (cur >= 0x40800000u && cur < 0x40900000u) ||
+        (st->orig_gne != 0u && cur == st->orig_gne)) {
+        st->orig_gne    = (cur == 0xFFFFFFFFu) ? 0u : cur;
+        MAC_JGNE_FILTER = stub;
+    }
 }
 
 static void get_screen_bounds(int16_t *min_x, int16_t *min_y, int16_t *max_x, int16_t *max_y)
@@ -531,7 +571,7 @@ static int drive_is_mounted(int16_t drv_num)
         v = (const uint8_t *)clean_mac_ptr((void *)(uintptr_t)v);
         if (!v)
             break;
-        int16_t vdrv = *(const int16_t *)(v + 64u);
+        int16_t vdrv = *(const int16_t *)(v + 72u); /* vcbDrvNum @ +0x48 */
         if (vdrv == drv_num)
             return 1;
         v = (const uint8_t *)(uintptr_t)(*(const uint32_t *)v);
@@ -1014,8 +1054,10 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
 
 uint32_t usb9_gne_poll(usb9_state_t *st)
 {
-    if (!st || st->magic != USB9_STATE_MAGIC)
+    if (!st || st->magic != USB9_STATE_MAGIC || st->in_gne)
         return 0u;
+
+    st->in_gne       = 1u;
 
     usb9_fpu_ensure_vector(&st->fpu);
     usb9_scsi_ensure_trap(st);
@@ -1040,7 +1082,7 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
         }
     }
 
-    if ((SYS_PRAM_ADDR & (1u << 16)) != 0u) {
+    if (((SYS_PRAM_ADDR & (1u << 16)) != 0u) || st->pram_sw_dirty) {
         if (st->pram_save_tick == 0u) {
             st->pram_save_tick = st->poll_count + 300u;
         } else if ((int32_t)(st->poll_count - st->pram_save_tick) >= 0 &&
@@ -1050,7 +1092,12 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
     } else {
         st->pram_save_tick = 0u;
     }
-    return st->orig_gne;
+
+    uint32_t next = st->orig_gne;
+    if (next == (uint32_t)(uintptr_t)&st->gne_stub[0])
+        next = 0u;
+    st->in_gne = 0u;
+    return next;
 }
 
 static void poll_hid_reports(usb9_state_t *st, uint8_t mouse_only)
@@ -1109,6 +1156,7 @@ void usb9_vbl_poll(usb9_state_t *st)
     st->poll_count++;
     usb9_fpu_ensure_vector(&st->fpu);
     usb9_scsi_ensure_trap(st);
+    usb9_gne_ensure_filter(st);
 
     if (st->scsi_led_ticks > 0u) {
         if (--st->scsi_led_ticks == 0u) {
@@ -1321,7 +1369,7 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
         err = -56; /* nsDrvErr */
     } else if (!drv->media_present) {
         err = -65; /* offLinErr */
-    } else if (!buf || (req & 511u) != 0u || (pos & 511u) != 0u) {
+    } else if ((!buf && !rd_verify) || (req & 511u) != 0u || (pos & 511u) != 0u) {
         err = -50; /* paramErr */
     } else if (is_write && drv->write_prot) {
         err = -44; /* wPrErr */
@@ -1333,7 +1381,7 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
         if (rd_verify) {
             for (uint32_t b = 0u; b < blocks && xrc == 0; b++) {
                 xrc = prime_xfer_blocks(st, drv, lba + b, 1u, st->sec_buf, 0u);
-                if (xrc == 0) {
+                if (xrc == 0 && buf) {
                     const uint8_t *cmp = buf + (b << 9);
                     for (uint32_t k = 0u; k < 512u; k++) {
                         if (st->sec_buf[k] != cmp[k]) {
@@ -1398,6 +1446,7 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
     if (cs == PANOMAC_CS_SET_DBG) {
 #if PANOMAC_UART_DEBUG
         pm_dbg_set(usb9_sys_base(), pb[28] ? 1u : 0u);
+        st->pram_sw_dirty = 1u;
         return 0;
 #else
         return -17;
@@ -1428,6 +1477,18 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
             (void)usb9_fcache_flush(st, drv, 0u);
             usb9_fcache_invalidate(st, 0u);
             st->in_poll = 0u;
+        } else if (drv && drv->is_romdisk) {
+            uint32_t sys_base = usb9_sys_base();
+            uint32_t pages = (drv->part_blocks + 63u) >> 6;
+            for (uint32_t p = 0u; p < pages; p++) {
+                *(volatile uint32_t *)(sys_base + 0x0024u) = p;
+                volatile uint32_t *w32 = (volatile uint32_t *)(sys_base + 0x8000u);
+                uint32_t rem = drv->part_blocks - (p << 6);
+                uint32_t words = (rem >= 64u) ? 8192u : (rem << 7);
+                for (uint32_t w = 0u; w < words; w++)
+                    w32[w] = 0u;
+            }
+            *(volatile uint32_t *)(sys_base + 0x0024u) = 0u;
         }
         return 0;
     case 7u:  /* Eject */
@@ -1470,13 +1531,14 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
         uint8_t has_cfg = 0u;
         spi_cfg_read(st, &saved_sense, &has_cfg);
         st->in_poll = 1u;
-        uint8_t flash_ok = spi_read_jedec_4mb();
+        uint8_t flash_ok = usb9_spi_read_jedec_4mb();
         st->in_poll = 0u;
 
         *(uint32_t *)(pb + 28u) = PMCF_MAGIC;
         pb[32] = (uint8_t)(SYS_VIDEO_REG & 7u);
         pb[33] = saved_sense;
-        pb[34] = (uint8_t)((*(volatile uint32_t *)(usb9_sys_base() + 0x0010u) >> 16) & 1u);
+        pb[34] = (uint8_t)((((*(volatile uint32_t *)(usb9_sys_base() + 0x0010u) >> 16) & 1u) != 0u) ||
+                           st->pram_sw_dirty);
         pb[35] = flash_ok;
         *(uint32_t *)(pb + 36u) = (1u << 6) | (1u << 2);
         pb[40] = has_cfg;
@@ -1500,15 +1562,14 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
         return 0;
     }
 
-    if (cs == 6u) { /* ReturnFormatList */
+    if (cs == 6u && drv->is_ufi) { /* ReturnFormatList (floppy only) */
         uint16_t req_cnt = *(uint16_t *)(pb + 28u);
         uint32_t *flist  = (uint32_t *)(uintptr_t)(*(uint32_t *)(pb + 30u));
         if (!flist || req_cnt == 0u)
             return -50;
         *(uint16_t *)(pb + 28u) = 1u;
         flist[0] = drv->part_blocks;
-        flist[1] = drv->is_ufi ? ((drv->part_blocks >= 2880u) ? 0xD2000000u : 0x92000000u)
-                               : 0x00000000u;
+        flist[1] = (drv->part_blocks >= 2880u) ? 0xD2000000u : 0x92000000u;
         return 0;
     }
 

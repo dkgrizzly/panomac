@@ -12,7 +12,7 @@ SECTIONS
     . = 0x00000000;
 
     .text : {
-        *(.text.drvr_hdr)
+        KEEP(*(.text.drvr_hdr))
         *slot9_drvr_s.o(.text .text.* .rodata .rodata.*)
         *slot9_usb_isp1760.o(.text .text.* .rodata .rodata.*)
         *slot9_usb_hid.o(.text .text.* .rodata .rodata.*)

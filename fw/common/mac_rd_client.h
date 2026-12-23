@@ -138,10 +138,26 @@ static inline int16_t mac_mount_vol(int16_t drv_num)
 
 static inline int16_t mac_unmount_vol(int16_t drv_num)
 {
+    int16_t vref = drv_num;
+    uint8_t mmu32 = (*(volatile uint8_t *)0x0CB2u) != 0u;
+    uintptr_t q = (uintptr_t)(*(volatile uint32_t *)0x0358u);
+    for (uint32_t steps = 0u; steps < 32u; steps++) {
+        if (!mmu32)
+            q &= 0x00FFFFFFu;
+        if (q == 0u || q == 0x00FFFFFFu)
+            break;
+        const uint8_t *v = (const uint8_t *)q;
+        if (*(const int16_t *)(v + 72u) == drv_num) {
+            vref = *(const int16_t *)(v + 78u);
+            break;
+        }
+        q = (uintptr_t)(*(const uint32_t *)v);
+    }
+
     uint8_t pb[52];
     for (uint32_t i = 0u; i < 52u; i++)
         pb[i] = 0u;
-    *(int16_t *)(pb + 22u) = drv_num;
+    *(int16_t *)(pb + 22u) = vref;
     register uint32_t a0 __asm__("a0") = (uint32_t)(uintptr_t)pb;
     register uint32_t d0 __asm__("d0");
     __asm__ volatile (
