@@ -263,23 +263,36 @@ static inline void mac_call_void_trap(uint32_t addr)
     );
 }
 
+static uint16_t rgb_to_rgb555(const qd_rgb_t *rgb)
+{
+    uint16_t r = (uint16_t)(rgb->red >> 11) & 0x1Fu;
+    uint16_t g = (uint16_t)(rgb->green >> 11) & 0x1Fu;
+    uint16_t b = (uint16_t)(rgb->blue >> 11) & 0x1Fu;
+    return (uint16_t)((r << 10) | (g << 5) | b);
+}
+
 static uint32_t expand_pixel(uint32_t pix, uint8_t depth_log2)
 {
     switch (depth_log2) {
     case 0u: return (pix & 1u) ? 0xFFFFFFFFu : 0x00000000u;
     case 1u: return (pix & 3u) * 0x55555555u;
     case 2u: return (pix & 0xFu) * 0x11111111u;
-    default: return (pix & 0xFFu) * 0x01010101u;
+    case 3u: return (pix & 0xFFu) * 0x01010101u;
+    default: {
+        uint32_t p = pix & 0x7FFFu;
+        return (p << 16) | p;
+    }
     }
 }
 
 static int depth_to_log2(int16_t pixel_size, uint8_t *out)
 {
     switch (pixel_size) {
-    case 1: *out = 0u; return 1;
-    case 2: *out = 1u; return 1;
-    case 4: *out = 2u; return 1;
-    case 8: *out = 3u; return 1;
+    case 1:  *out = 0u; return 1;
+    case 2:  *out = 1u; return 1;
+    case 4:  *out = 2u; return 1;
+    case 8:  *out = 3u; return 1;
+    case 16: *out = 4u; return 1;
     default: return 0;
     }
 }
@@ -386,6 +399,31 @@ static int qd_translate_span(uint32_t log_addr, uint32_t span_bytes,
     return 0;
 }
 
+static int qd_pixmap_ok(const qd_pixmap_t *pm, uint8_t *depth_log2_out, int32_t *ct_seed_out)
+{
+    if (!pm)
+        return 0;
+    if (pm->pixelType == 16) {
+        if (pm->pixelSize != 16 || pm->cmpCount != 3 || pm->cmpSize != 5)
+            return 0;
+        *depth_log2_out = 4u;
+        *ct_seed_out    = 0;
+        return 1;
+    }
+    if (pm->pixelType != 0 || pm->cmpCount != 1)
+        return 0;
+    if (!depth_to_log2(pm->pixelSize, depth_log2_out))
+        return 0;
+    if (pm->pixelSize > 1) {
+        qd_ctab_t **ct_h = (qd_ctab_t **)qd_clean_ptr((void *)pm->pmTable);
+        qd_ctab_t *ct = ct_h ? (qd_ctab_t *)qd_clean_ptr(*ct_h) : 0;
+        *ct_seed_out = ct ? ct->ctSeed : -1;
+    } else {
+        *ct_seed_out = 0;
+    }
+    return 1;
+}
+
 /* Extract PixMap or BitMap metadata cleanly (handling PixMapHandle if portBits/portPixMap) */
 static int qd_decode_bits(const qd_bitmap_t *bm_or_portbits, uint32_t *base_out,
                           uint16_t *stride_out, qd_rect_t *bounds_out,
@@ -399,40 +437,22 @@ static int qd_decode_bits(const qd_bitmap_t *bm_or_portbits, uint32_t *base_out,
         if (!pm_h)
             return 0;
         const qd_pixmap_t *pm = (const qd_pixmap_t *)qd_clean_ptr(*pm_h);
-        if (!pm || pm->pixelType != 0 || pm->cmpCount != 1)
-            return 0;
-        if (!depth_to_log2(pm->pixelSize, depth_log2_out))
+        if (!qd_pixmap_ok(pm, depth_log2_out, ct_seed_out))
             return 0;
         *base_out   = qd_clean_addr(pm->baseAddr);
         *stride_out = pm->rowBytes & 0x3FFFu;
         *bounds_out = pm->bounds;
-        if (pm->pixelSize > 1) {
-            qd_ctab_t **ct_h = (qd_ctab_t **)qd_clean_ptr((void *)pm->pmTable);
-            qd_ctab_t *ct = ct_h ? (qd_ctab_t *)qd_clean_ptr(*ct_h) : 0;
-            *ct_seed_out = ct ? ct->ctSeed : -1;
-        } else {
-            *ct_seed_out = 0;
-        }
         return ((*stride_out & 3u) == 0u && *stride_out != 0u);
     }
 
     if ((rb & 0x8000u) != 0u) {
         /* Direct PixMap */
         const qd_pixmap_t *pm = (const qd_pixmap_t *)bm_or_portbits;
-        if (pm->pixelType != 0 || pm->cmpCount != 1)
-            return 0;
-        if (!depth_to_log2(pm->pixelSize, depth_log2_out))
+        if (!qd_pixmap_ok(pm, depth_log2_out, ct_seed_out))
             return 0;
         *base_out   = qd_clean_addr(pm->baseAddr);
         *stride_out = pm->rowBytes & 0x3FFFu;
         *bounds_out = pm->bounds;
-        if (pm->pixelSize > 1) {
-            qd_ctab_t **ct_h = (qd_ctab_t **)qd_clean_ptr((void *)pm->pmTable);
-            qd_ctab_t *ct = ct_h ? (qd_ctab_t *)qd_clean_ptr(*ct_h) : 0;
-            *ct_seed_out = ct ? ct->ctSeed : -1;
-        } else {
-            *ct_seed_out = 0;
-        }
         return ((*stride_out & 3u) == 0u && *stride_out != 0u);
     }
 
@@ -501,7 +521,7 @@ static int qd_is_screen_dev(uint32_t base, uint8_t depth_log2, int32_t ct_seed)
     uint32_t scrn = qd_clean_addr(*(volatile uint32_t *)0x0824u); /* ScrnBase */
     if (base != scrn)
         return 0;
-    if (depth_log2 == 0u)
+    if (depth_log2 == 0u || depth_log2 == 4u)
         return 1;
 
     void **gd_h = *(void ***)0x0CC8u; /* TheGDevice */
@@ -528,7 +548,10 @@ static int qd_resolve_port_colors(const uint8_t *port, uint8_t is_cport,
                                   uint32_t *fg_out, uint32_t *bg_out)
 {
     if (is_cport) {
-        if (depth_log2 > 0u) {
+        if (depth_log2 == 4u) {
+            *fg_out = expand_pixel(rgb_to_rgb555((const qd_rgb_t *)(port + 36u)), 4u);
+            *bg_out = expand_pixel(rgb_to_rgb555((const qd_rgb_t *)(port + 42u)), 4u);
+        } else if (depth_log2 > 0u) {
             if (!qd_is_screen_dev(dst_base, depth_log2, ct_seed))
                 return 0;
             uint32_t fg = (uint32_t)mac_color2index((const qd_rgb_t *)(port + 36u));
@@ -553,6 +576,11 @@ static int qd_resolve_port_colors(const uint8_t *port, uint8_t is_cport,
     if (depth_log2 == 0u) {
         *fg_out = 0xFFFFFFFFu;
         *bg_out = 0x00000000u;
+        return 1;
+    }
+    if (depth_log2 == 4u) {
+        *fg_out = 0x00000000u;
+        *bg_out = 0x7FFF7FFFu;
         return 1;
     }
     if (!qd_is_screen_dev(dst_base, depth_log2, ct_seed))
@@ -695,8 +723,10 @@ static int qd_exec_rect_fill(qd_state_t *st, const qd_rect_t *r_in, const uint8_
                 trans_bg   = 0u;
                 rop        = BLT_ROP_COPY;
             } else {
-                /* Rotate pattern rows horizontally for non-zero bounds.left and check 8bpp phys alignment */
+                /* Rotate pattern rows horizontally for non-zero bounds.left and check 8/16bpp phys alignment */
                 if (depth_log2 == 3u && ((phys_row0 & 7u) != 0u || (dst_stride & 7u) != 0u))
+                    return 0;
+                if (depth_log2 == 4u && ((phys_row0 & 15u) != 0u || (dst_stride & 15u) != 0u))
                     return 0;
                 uint8_t rot = (uint8_t)((-((int32_t)dst_bounds.left)) & 7);
                 uint8_t rp[8];
@@ -743,8 +773,8 @@ static int qd_exec_rect_fill(qd_state_t *st, const qd_rect_t *r_in, const uint8_
     blt_wr32(mmio, BLT_PAT_HI,     pat_hi);
     blt_wr32(mmio, BLT_CMD,
              ((uint32_t)pat_y0 << 10) | ((uint32_t)pat_solid << 9) |
-             ((uint32_t)trans_bg << 8) | ((uint32_t)depth_log2 << 6) |
-             ((uint32_t)invert_src << 4) | ((uint32_t)rop << 2) | BLT_OP_FILL);
+             ((uint32_t)trans_bg << 8) | BLT_CMD_DEPTH(depth_log2) |
+             ((uint32_t)invert_src << 4) | ((uint32_t)rop << 2) | BLT_CMD_OP(BLT_OP_FILL));
     qd_wait_idle(mmio);
 
     if (need_shield)
@@ -880,12 +910,59 @@ uint32_t qd_handle_fill_rect(qd_state_t *st, const uint8_t *args)
     return 1u;
 }
 
+static int qd_port_op_color(const uint8_t *port, uint16_t *op_col_out)
+{
+    if (!port || ((*(const uint16_t *)(port + 6u) & 0xC000u) != 0xC000u))
+        return 0;
+    void **gv_h = (void **)qd_clean_ptr(*(void *const *)(port + 8u));
+    if (!gv_h)
+        return 0;
+    const uint8_t *gv = (const uint8_t *)qd_clean_ptr(*gv_h);
+    if (!gv)
+        return 0;
+    *op_col_out = rgb_to_rgb555((const qd_rgb_t *)(gv + 0u));
+    return 1;
+}
+
+static uint8_t qd_shield_begin(qd_state_t *st, uint32_t blt_stat,
+                               uint32_t phys_dst0, const qd_rect_t *dr, const qd_rect_t *dst_bounds,
+                               uint32_t phys_src0, const qd_rect_t *sr, const qd_rect_t *src_bounds,
+                               uint8_t has_src)
+{
+    uint8_t dst_on_scr = qd_is_screen_phys(phys_dst0, blt_stat) ? 1u : 0u;
+    uint8_t src_on_scr = (has_src && qd_is_screen_phys(phys_src0, blt_stat)) ? 1u : 0u;
+    uint8_t need_shield = ((dst_on_scr || src_on_scr) && !st->hwcur_active) ? 1u : 0u;
+
+    st->in_blit = 1u;
+    if (need_shield) {
+        qd_rect_t shield_r;
+        const qd_rect_t *r_use = dst_on_scr ? dr : sr;
+        const qd_rect_t *b_use = dst_on_scr ? dst_bounds : src_bounds;
+        shield_r.top    = (int16_t)(r_use->top - b_use->top);
+        shield_r.left   = (int16_t)(r_use->left - b_use->left);
+        shield_r.bottom = (int16_t)(r_use->bottom - b_use->top);
+        shield_r.right  = (int16_t)(r_use->right - b_use->left);
+        if (dst_on_scr && src_on_scr) {
+            int16_t st2 = (int16_t)(sr->top - src_bounds->top);
+            int16_t sl2 = (int16_t)(sr->left - src_bounds->left);
+            int16_t sb2 = (int16_t)(sr->bottom - src_bounds->top);
+            int16_t sr2 = (int16_t)(sr->right - src_bounds->left);
+            if (st2 < shield_r.top) shield_r.top = st2;
+            if (sl2 < shield_r.left) shield_r.left = sl2;
+            if (sb2 > shield_r.bottom) shield_r.bottom = sb2;
+            if (sr2 > shield_r.right) shield_r.right = sr2;
+        }
+        mac_shield_cursor(&shield_r, 0u);
+    }
+    return need_shield;
+}
+
 static int qd_exec_copy_hw(qd_state_t *st,
                            uint32_t src_base, uint16_t src_stride, const qd_rect_t *src_bounds, uint8_t src_dlog2,
                            uint32_t dst_base, uint16_t dst_stride, const qd_rect_t *dst_bounds, uint8_t dst_dlog2,
                            const qd_rect_t *sr, const qd_rect_t *dr,
                            uint8_t op, uint8_t rop, uint8_t invert_src, uint8_t trans_bg,
-                           uint32_t fg, uint32_t bg)
+                           uint32_t fg, uint32_t bg, uint8_t arith, uint16_t op_color)
 {
     uint32_t w = (uint32_t)(uint16_t)(dr->right - dr->left);
     uint32_t h = (uint32_t)(uint16_t)(dr->bottom - dr->top);
@@ -952,31 +1029,8 @@ static int qd_exec_copy_hw(qd_state_t *st,
         src_info = (dst_pix_off << 16) | (src_boff << 10) | src_words;
     }
 
-    uint8_t dst_on_scr = qd_is_screen_phys(phys_dst0, blt_stat) ? 1u : 0u;
-    uint8_t src_on_scr = qd_is_screen_phys(phys_src0, blt_stat) ? 1u : 0u;
-    uint8_t need_shield = ((dst_on_scr || src_on_scr) && !st->hwcur_active) ? 1u : 0u;
-
-    st->in_blit = 1u;
-    if (need_shield) {
-        qd_rect_t shield_r;
-        const qd_rect_t *r_use = dst_on_scr ? dr : sr;
-        const qd_rect_t *b_use = dst_on_scr ? dst_bounds : src_bounds;
-        shield_r.top    = (int16_t)(r_use->top - b_use->top);
-        shield_r.left   = (int16_t)(r_use->left - b_use->left);
-        shield_r.bottom = (int16_t)(r_use->bottom - b_use->top);
-        shield_r.right  = (int16_t)(r_use->right - b_use->left);
-        if (dst_on_scr && src_on_scr) {
-            int16_t st2 = (int16_t)(sr->top - src_bounds->top);
-            int16_t sl2 = (int16_t)(sr->left - src_bounds->left);
-            int16_t sb2 = (int16_t)(sr->bottom - src_bounds->top);
-            int16_t sr2 = (int16_t)(sr->right - src_bounds->left);
-            if (st2 < shield_r.top) shield_r.top = st2;
-            if (sl2 < shield_r.left) shield_r.left = sl2;
-            if (sb2 > shield_r.bottom) shield_r.bottom = sb2;
-            if (sr2 > shield_r.right) shield_r.right = sr2;
-        }
-        mac_shield_cursor(&shield_r, 0u);
-    }
+    uint8_t need_shield = qd_shield_begin(st, blt_stat, phys_dst0, dr, dst_bounds,
+                                          phys_src0, sr, src_bounds, 1u);
 
     blt_wr32(mmio, BLT_DST_ADDR,   dst_word);
     blt_wr32(mmio, BLT_SRC_ADDR,   src_word);
@@ -987,10 +1041,12 @@ static int qd_exec_copy_hw(qd_state_t *st,
     blt_wr32(mmio, BLT_LAST_MASK,  last_mask);
     blt_wr32(mmio, BLT_FG_COLOR,   fg);
     blt_wr32(mmio, BLT_BG_COLOR,   bg);
+    if (arith != BLT_ARITH_NONE)
+        blt_wr32(mmio, BLT_OP_COLOR, (uint32_t)op_color);
     blt_wr32(mmio, BLT_CMD,
-             ((uint32_t)trans_bg << 8) | ((uint32_t)dst_dlog2 << 6) |
-             ((uint32_t)dir_up << 5) | ((uint32_t)invert_src << 4) |
-             ((uint32_t)rop << 2) | (uint32_t)op);
+             ((uint32_t)arith << 13) | ((uint32_t)trans_bg << 8) |
+             BLT_CMD_DEPTH(dst_dlog2) | ((uint32_t)dir_up << 5) |
+             ((uint32_t)invert_src << 4) | ((uint32_t)rop << 2) | BLT_CMD_OP(op));
     qd_wait_idle(mmio);
 
     if (need_shield)
@@ -1000,6 +1056,108 @@ static int qd_exec_copy_hw(qd_state_t *st,
         st->ops_blit++;
     else
         st->ops_expand++;
+    if (arith != BLT_ARITH_NONE)
+        st->ops_arith++;
+    return 1;
+}
+
+static int qd_exec_scale_hw(qd_state_t *st,
+                            uint32_t src_base, uint16_t src_stride, const qd_rect_t *src_bounds,
+                            uint32_t dst_base, uint16_t dst_stride, const qd_rect_t *dst_bounds,
+                            uint8_t dlog2, const qd_rect_t *sr_orig, const qd_rect_t *dr_orig,
+                            const qd_rect_t *dr_clip, uint8_t arith, uint16_t op_color)
+{
+    uint32_t sw = (uint32_t)(uint16_t)(sr_orig->right - sr_orig->left);
+    uint32_t sh = (uint32_t)(uint16_t)(sr_orig->bottom - sr_orig->top);
+    uint32_t dw = (uint32_t)(uint16_t)(dr_orig->right - dr_orig->left);
+    uint32_t dh = (uint32_t)(uint16_t)(dr_orig->bottom - dr_orig->top);
+    uint32_t cw = (uint32_t)(uint16_t)(dr_clip->right - dr_clip->left);
+    uint32_t ch = (uint32_t)(uint16_t)(dr_clip->bottom - dr_clip->top);
+
+    if ((cw * ch) < QD_MIN_PIXELS || sw == 0u || sh == 0u || dw == 0u || dh == 0u ||
+        sw > 1024u || sh > 1024u || ch > 1024u)
+        return 0;
+    if (sr_orig->left < src_bounds->left || sr_orig->top < src_bounds->top ||
+        sr_orig->right > src_bounds->right || sr_orig->bottom > src_bounds->bottom)
+        return 0;
+
+    uint32_t mmio = qd_slot_base(st->slot);
+    uint32_t blt_stat = blt_rd32(mmio, BLT_STATUS);
+    if ((blt_stat & 1u) ||
+        !qd_bits_depth_safe(src_base, dlog2, blt_stat, mmio) ||
+        !qd_bits_depth_safe(dst_base, dlog2, blt_stat, mmio))
+        return 0;
+
+    uint32_t dst_bit = (uint32_t)(uint16_t)(dr_clip->left - dst_bounds->left) << dlog2;
+    uint32_t src_bit = (uint32_t)(uint16_t)(sr_orig->left - src_bounds->left) << dlog2;
+    uint32_t dst_wb  = cw << dlog2;
+    uint32_t src_wb  = sw << dlog2;
+    uint32_t dst_span = (ch - 1u) * dst_stride + ((dst_bit + dst_wb + 7u) >> 3);
+    uint32_t src_span = (sh - 1u) * src_stride + ((src_bit + src_wb + 7u) >> 3);
+
+    uint32_t phys_dst0 = 0u, phys_src0 = 0u;
+    if (!qd_translate_span(dst_base + (uint32_t)(uint16_t)(dr_clip->top - dst_bounds->top) * dst_stride,
+                           dst_span, blt_stat, st->slot, 1u, &phys_dst0) ||
+        !qd_translate_span(src_base + (uint32_t)(uint16_t)(sr_orig->top - src_bounds->top) * src_stride,
+                           src_span, blt_stat, st->slot, 0u, &phys_src0))
+        return 0;
+
+    if (!((phys_dst0 + dst_span) <= phys_src0 || (phys_src0 + src_span) <= phys_dst0))
+        return 0;
+
+    dst_bit += (phys_dst0 & 3u) << 3;
+    src_bit += (phys_src0 & 3u) << 3;
+
+    uint32_t dst_word = (phys_dst0 & ~3u) + ((dst_bit >> 5) << 2);
+    uint32_t src_word = (phys_src0 & ~3u) + ((src_bit >> 5) << 2);
+    uint32_t dst_boff = dst_bit & 31u;
+    uint32_t src_boff = src_bit & 31u;
+
+    uint32_t dst_end   = dst_boff + dst_wb;
+    uint32_t dst_words = (dst_end + 31u) >> 5;
+    uint32_t src_words = (src_boff + src_wb + 31u) >> 5;
+    if (dst_words == 0u || dst_words > 512u || src_words == 0u || src_words > 512u)
+        return 0;
+
+    uint32_t first_mask = 0xFFFFFFFFu >> dst_boff;
+    uint32_t rem_end = dst_end & 31u;
+    uint32_t last_mask = (rem_end == 0u) ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32u - rem_end));
+    if (dst_words == 1u)
+        first_mask &= last_mask;
+
+    uint32_t dx = (sw << 16) / dw;
+    uint32_t dy = (sh << 16) / dh;
+    uint32_t px_off_in_w = src_boff >> dlog2;
+    uint32_t x0 = (px_off_in_w << 16) + ((uint32_t)(uint16_t)(dr_clip->left - dr_orig->left) * dx);
+    uint32_t y0 = (uint32_t)(uint16_t)(dr_clip->top - dr_orig->top) * dy;
+
+    uint8_t need_shield = qd_shield_begin(st, blt_stat, phys_dst0, dr_clip, dst_bounds,
+                                          phys_src0, sr_orig, src_bounds, 1u);
+
+    blt_wr32(mmio, BLT_DST_ADDR,   dst_word);
+    blt_wr32(mmio, BLT_SRC_ADDR,   src_word);
+    blt_wr32(mmio, BLT_STRIDE,     ((uint32_t)src_stride << 16) | (uint32_t)dst_stride);
+    blt_wr32(mmio, BLT_SIZE,       (ch << 16) | dst_words);
+    blt_wr32(mmio, BLT_SRC_INFO,   src_words);
+    blt_wr32(mmio, BLT_FIRST_MASK, first_mask);
+    blt_wr32(mmio, BLT_LAST_MASK,  last_mask);
+    blt_wr32(mmio, BLT_SCALE_DX,   dx);
+    blt_wr32(mmio, BLT_SCALE_DY,   dy);
+    blt_wr32(mmio, BLT_SCALE_X0,   x0);
+    blt_wr32(mmio, BLT_SCALE_Y0,   y0);
+    if (arith != BLT_ARITH_NONE)
+        blt_wr32(mmio, BLT_OP_COLOR, (uint32_t)op_color);
+    blt_wr32(mmio, BLT_CMD,
+             ((uint32_t)arith << 13) | BLT_CMD_DEPTH(dlog2) |
+             BLT_CMD_OP(BLT_OP_SCALE));
+    qd_wait_idle(mmio);
+
+    if (need_shield)
+        mac_show_cursor();
+    st->in_blit = 0u;
+    st->ops_scale++;
+    if (arith != BLT_ARITH_NONE)
+        st->ops_arith++;
     return 1;
 }
 
@@ -1122,7 +1280,8 @@ uint32_t qd_handle_scroll_rect(qd_state_t *st, const uint8_t *args)
         if (!qd_exec_copy_hw(st, base, stride, &bounds, dlog2,
                              base, stride, &bounds, dlog2,
                              &copy_sr, &copy_dr,
-                             BLT_OP_BLIT, BLT_ROP_COPY, 0u, 0u, 0u, 0u)) {
+                             BLT_OP_BLIT, BLT_ROP_COPY, 0u, 0u, 0u, 0u,
+                             BLT_ARITH_NONE, 0u)) {
             st->ops_fallback++;
             return 0u;
         }
@@ -1148,7 +1307,17 @@ uint32_t qd_handle_copy_bits(qd_state_t *st, const uint8_t *args)
     const qd_bitmap_t *dst_bm = *(const qd_bitmap_t *const *)(args + 14u);
     const qd_bitmap_t *src_bm = *(const qd_bitmap_t *const *)(args + 18u);
 
-    if (mask_rgn != 0 || (uint16_t)mode >= 8u)
+    if (mask_rgn != 0)
+        return 0u;
+
+    uint8_t arith = BLT_ARITH_NONE;
+    if (mode == 32)
+        arith = BLT_ARITH_BLEND;
+    else if (mode == 33)
+        arith = BLT_ARITH_ADDPIN;
+    else if (mode == 35)
+        arith = BLT_ARITH_SUBPIN;
+    else if ((uint16_t)mode >= 8u)
         return 0u;
 
     dr_in  = (const qd_rect_t *)qd_clean_ptr((void *)dr_in);
@@ -1162,8 +1331,8 @@ uint32_t qd_handle_copy_bits(qd_state_t *st, const uint8_t *args)
     int16_t sh = (int16_t)(sr_in->bottom - sr_in->top);
     int16_t dw = (int16_t)(dr_in->right - dr_in->left);
     int16_t dh = (int16_t)(dr_in->bottom - dr_in->top);
-    if (sw <= 0 || sh <= 0 || sw != dw || sh != dh)
-        return 0u; /* Scaling falls back to ROM / Option 3 */
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+        return 0u;
 
     uint32_t src_base = 0u, dst_base = 0u;
     uint16_t src_stride = 0u, dst_stride = 0u;
@@ -1175,22 +1344,21 @@ uint32_t qd_handle_copy_bits(qd_state_t *st, const uint8_t *args)
         !qd_decode_bits(dst_bm, &dst_base, &dst_stride, &dst_bounds, &dst_dlog2, &dst_seed))
         return 0u;
 
-    /* Supported depth combinations: same depth (1/2/4/8bpp) or 1bpp->2/4/8bpp expand */
+    /* Supported depth combinations: same depth (1/2/4/8/16bpp) or 1bpp->2/4/8/16bpp expand */
     if (src_dlog2 != dst_dlog2 && src_dlog2 != 0u)
         return 0u;
     if (src_dlog2 == dst_dlog2 && src_dlog2 > 0u && src_seed != dst_seed)
         return 0u;
+    if (arith != BLT_ARITH_NONE && dst_dlog2 != 4u)
+        return 0u;
 
-    /* Clip against current port's clipRgn/visRgn/portRect ONLY if dst_bm belongs to thePort! */
-    qd_rect_t sr = *sr_in;
-    qd_rect_t dr = *dr_in;
-
+    qd_rect_t clip_rect = *dr_in;
+    uint8_t has_clip = 0u;
     uint8_t *port = 0;
     mac_get_port((void **)&port);
     port = (uint8_t *)qd_clean_ptr(port);
     if (port) {
         uint8_t is_cport = 0u;
-        qd_rect_t clip;
         uint32_t p_base = 0u;
         uint16_t p_stride = 0u;
         qd_rect_t p_bounds;
@@ -1198,13 +1366,50 @@ uint32_t qd_handle_copy_bits(qd_state_t *st, const uint8_t *args)
         int32_t p_seed = 0;
         if (qd_decode_bits((const qd_bitmap_t *)(port + 2u), &p_base, &p_stride,
                            &p_bounds, &p_dlog2, &p_seed) && p_base == dst_base) {
-            if (!qd_port_ok(port, &is_cport, &clip))
+            if (!qd_port_ok(port, &is_cport, &clip_rect))
                 return 0u;
-            if (dr.top < clip.top) { sr.top += (clip.top - dr.top); dr.top = clip.top; }
-            if (dr.left < clip.left) { sr.left += (clip.left - dr.left); dr.left = clip.left; }
-            if (dr.bottom > clip.bottom) { sr.bottom -= (dr.bottom - clip.bottom); dr.bottom = clip.bottom; }
-            if (dr.right > clip.right) { sr.right -= (dr.right - clip.right); dr.right = clip.right; }
+            has_clip = 1u;
         }
+    }
+
+    uint16_t op_color = 0u;
+    if (arith != BLT_ARITH_NONE && !qd_port_op_color(port, &op_color))
+        return 0u;
+
+    if (sw != dw || sh != dh) {
+        if (src_dlog2 != dst_dlog2 || dst_dlog2 < 3u)
+            return 0u;
+        qd_rect_t dr = *dr_in;
+        if (has_clip) {
+            if (dr.top < clip_rect.top) dr.top = clip_rect.top;
+            if (dr.left < clip_rect.left) dr.left = clip_rect.left;
+            if (dr.bottom > clip_rect.bottom) dr.bottom = clip_rect.bottom;
+            if (dr.right > clip_rect.right) dr.right = clip_rect.right;
+        }
+        if (dr.top < dst_bounds.top) dr.top = dst_bounds.top;
+        if (dr.left < dst_bounds.left) dr.left = dst_bounds.left;
+        if (dr.bottom > dst_bounds.bottom) dr.bottom = dst_bounds.bottom;
+        if (dr.right > dst_bounds.right) dr.right = dst_bounds.right;
+        if (dr.bottom <= dr.top || dr.right <= dr.left)
+            return 1u;
+        if (!qd_exec_scale_hw(st, src_base, src_stride, &src_bounds,
+                              dst_base, dst_stride, &dst_bounds, dst_dlog2,
+                              sr_in, dr_in, &dr, arith, op_color)) {
+            st->ops_fallback++;
+            return 0u;
+        }
+        return 1u;
+    }
+
+    /* 1:1 Clip against port clipRect (if destination is thePort), dst_bounds, src_bounds */
+    qd_rect_t sr = *sr_in;
+    qd_rect_t dr = *dr_in;
+
+    if (has_clip) {
+        if (dr.top < clip_rect.top) { sr.top += (clip_rect.top - dr.top); dr.top = clip_rect.top; }
+        if (dr.left < clip_rect.left) { sr.left += (clip_rect.left - dr.left); dr.left = clip_rect.left; }
+        if (dr.bottom > clip_rect.bottom) { sr.bottom -= (dr.bottom - clip_rect.bottom); dr.bottom = clip_rect.bottom; }
+        if (dr.right > clip_rect.right) { sr.right -= (dr.right - clip_rect.right); dr.right = clip_rect.right; }
     }
 
     if (dr.top < dst_bounds.top) { sr.top += (dst_bounds.top - dr.top); dr.top = dst_bounds.top; }
@@ -1225,20 +1430,20 @@ uint32_t qd_handle_copy_bits(qd_state_t *st, const uint8_t *args)
     uint8_t m2 = (uint8_t)(m & 3u);
 
     if (src_dlog2 == dst_dlog2) {
-        /* Note: srcBic/notSrc* modes on >1bpp match hardware bitops only for 1bpp unless srcCopy */
-        if (dst_dlog2 > 0u && m != 0u)
+        if (dst_dlog2 > 0u && arith == BLT_ARITH_NONE && m != 0u)
             return 0u;
         if (!qd_exec_copy_hw(st, src_base, src_stride, &src_bounds, src_dlog2,
                              dst_base, dst_stride, &dst_bounds, dst_dlog2,
-                             &sr, &dr, BLT_OP_BLIT, m2, inv, 0u, 0u, 0u)) {
+                             &sr, &dr, BLT_OP_BLIT, m2, inv, 0u, 0u, 0u,
+                             arith, op_color)) {
             st->ops_fallback++;
             return 0u;
         }
         return 1u;
     }
 
-    /* 1bpp -> 2/4/8bpp OP_EXPAND */
-    if (m2 == 2u) /* srcXor/notSrcXor */
+    /* 1bpp -> 2/4/8/16bpp OP_EXPAND */
+    if (arith == BLT_ARITH_NONE && m2 == 2u) /* srcXor/notSrcXor */
         return 0u;
 
     uint32_t fg = 0xFFFFFFFFu, bg = 0u;
@@ -1248,11 +1453,12 @@ uint32_t qd_handle_copy_bits(qd_state_t *st, const uint8_t *args)
     if (!qd_resolve_port_colors(port, is_cport, dst_dlog2, dst_base, dst_seed, &fg, &bg))
         return 0u;
 
-    uint8_t trans_bg = (m2 == 0u) ? 0u : 1u;
-    uint32_t use_fg = (m2 == 3u) ? bg : fg; /* srcBic paints bkColor on active bits */
+    uint8_t trans_bg = (arith != BLT_ARITH_NONE || m2 == 0u) ? 0u : 1u;
+    uint32_t use_fg = (arith == BLT_ARITH_NONE && m2 == 3u) ? bg : fg;
     if (!qd_exec_copy_hw(st, src_base, src_stride, &src_bounds, src_dlog2,
                          dst_base, dst_stride, &dst_bounds, dst_dlog2,
-                         &sr, &dr, BLT_OP_EXPAND, BLT_ROP_COPY, inv, trans_bg, use_fg, bg)) {
+                         &sr, &dr, BLT_OP_EXPAND, BLT_ROP_COPY, inv, trans_bg,
+                         use_fg, bg, arith, op_color)) {
         st->ops_fallback++;
         return 0u;
     }
@@ -1548,6 +1754,62 @@ int16_t qd_driver_open(uint8_t *pb, uint8_t *dce, void *vbl_fn, void *jcrsr_fn,
     return ERR_NO_ERR;
 }
 
+typedef struct __attribute__((packed)) {
+    uint32_t srcAddr;
+    uint32_t dstAddr;
+    uint16_t srcStride;
+    uint16_t dstStride;
+    uint16_t width;
+    uint16_t height;
+} qd_yuv_req_t;
+
+static int qd_exec_yuv2rgb_hw(qd_state_t *st, const qd_yuv_req_t *req)
+{
+    if (!req || (req->width & 1u) != 0u || req->width < 2u || req->width > 1024u ||
+        req->height == 0u || req->height > 1024u ||
+        (req->srcStride & 3u) != 0u || (req->dstStride & 3u) != 0u ||
+        req->srcStride < (uint16_t)(req->width << 1) ||
+        req->dstStride < (uint16_t)(req->width << 1))
+        return 0;
+
+    uint32_t mmio = qd_slot_base(st->slot);
+    uint32_t blt_stat = blt_rd32(mmio, BLT_STATUS);
+    if (blt_stat & 1u)
+        return 0;
+
+    uint32_t src_span = (uint32_t)(req->height - 1u) * req->srcStride + ((uint32_t)req->width << 1);
+    uint32_t dst_span = (uint32_t)(req->height - 1u) * req->dstStride + ((uint32_t)req->width << 1);
+    uint32_t phys_src0 = 0u, phys_dst0 = 0u;
+    if (!qd_translate_span(qd_clean_addr(req->srcAddr), src_span, blt_stat, st->slot, 0u, &phys_src0) ||
+        !qd_translate_span(qd_clean_addr(req->dstAddr), dst_span, blt_stat, st->slot, 1u, &phys_dst0))
+        return 0;
+    if ((phys_src0 & 3u) != 0u || (phys_dst0 & 3u) != 0u)
+        return 0;
+    if (!((phys_dst0 + dst_span) <= phys_src0 || (phys_src0 + src_span) <= phys_dst0))
+        return 0;
+
+    uint32_t words = (uint32_t)req->width >> 1;
+    qd_rect_t yr = { 0, 0, (int16_t)req->height, (int16_t)req->width };
+    uint8_t need_shield = qd_shield_begin(st, blt_stat, phys_dst0, &yr, &yr,
+                                          phys_src0, &yr, &yr, 1u);
+
+    blt_wr32(mmio, BLT_DST_ADDR,   phys_dst0);
+    blt_wr32(mmio, BLT_SRC_ADDR,   phys_src0);
+    blt_wr32(mmio, BLT_STRIDE,     ((uint32_t)req->srcStride << 16) | (uint32_t)req->dstStride);
+    blt_wr32(mmio, BLT_SIZE,       ((uint32_t)req->height << 16) | words);
+    blt_wr32(mmio, BLT_SRC_INFO,   words);
+    blt_wr32(mmio, BLT_FIRST_MASK, 0xFFFFFFFFu);
+    blt_wr32(mmio, BLT_LAST_MASK,  0xFFFFFFFFu);
+    blt_wr32(mmio, BLT_CMD,        BLT_CMD_DEPTH(4u) | BLT_CMD_OP(BLT_OP_YUV2RGB));
+    qd_wait_idle(mmio);
+
+    if (need_shield)
+        mac_show_cursor();
+    st->in_blit = 0u;
+    st->ops_yuv++;
+    return 1;
+}
+
 int16_t qd_driver_ctl(uint8_t *pb, uint8_t *dce)
 {
     uint16_t cs_code = *(const uint16_t *)(pb + 26u);
@@ -1570,6 +1832,10 @@ int16_t qd_driver_ctl(uint8_t *pb, uint8_t *dce)
         qd_ensure_traps(st);
         qd_hwcur_apply(st, st->hwcur_enabled);
         return ERR_NO_ERR;
+    }
+    if (cs_code == PANOMAC_CS_QD_YUV2RGB) {
+        const qd_yuv_req_t *req = (const qd_yuv_req_t *)(pb + 28u);
+        return qd_exec_yuv2rgb_hw(st, req) ? ERR_NO_ERR : ERR_CONTROL;
     }
     return ERR_CONTROL;
 }

@@ -1,6 +1,6 @@
 # PanoMac Architecture
 
-**PanoMac** implements a **Macintosh IIci** (`68020` / 24-bit and 32-bit clean, RBV onboard video, Apple Sound Chip I2S audio, VIA1/RBV, persistent PRAM, power management, and NuBus Slot `$9` USB + Slot `$A` Ethernet + Slot `$C` 2D QuickDraw blitter expansion) on a **Panologic G1** zero client (`XC3S1600E-5FGG320C`) upgraded with a `4 MB` SPI flash. It replaces the RISC-V processor used in PanoTune, PanoVNC, and PanoBSD with **TG68K.C** in 68020 mode, while reusing proven G1 hardware controllers for LPDDR SDRAM, SPI flash, clocks, USB, audio codec control, and Ethernet.
+**PanoMac** implements a **Macintosh IIci** (`68020` / 24-bit and 32-bit clean, RBV onboard video, Apple Sound Chip I2S audio, VIA1/RBV, persistent PRAM, power management, and NuBus Slot `$9` USB + Slot `$A` Ethernet + Slot `$C` `16-bit` RGB555 video / hardware cursor / 2D QuickDraw blitter expansion) on a **Panologic G1** zero client (`XC3S1600E-5FGG320C`) upgraded with a `4 MB` SPI flash. It replaces the RISC-V processor used in PanoTune, PanoVNC, and PanoBSD with **TG68K.C** in 68020 mode, while reusing proven G1 hardware controllers for LPDDR SDRAM, SPI flash, clocks, USB, audio codec control, and Ethernet.
 
 ---
 
@@ -10,24 +10,24 @@ The Spartan-3E `XC3S1600E-5FGG320C` provides `36` 18 Kbit block RAMs (`RAMB16`, 
 
 Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC:
 
-- **Slice Flip-Flops:** `6,369 / 29,504` (`21%`)
-- **4-input LUTs:** `20,077 / 29,504` (`68%`, `21,082` / `71%` total including route-thru)
-- **Occupied Slices:** `12,035 / 14,752` (`81%`)
-- **RAMB16s:** `35 / 36` (`97%`)
-- **MULT18X18SIOs:** `10 / 36` (`27%`)
-- **Timing (`trce`):** `0` errors (`52.481 ns` min period / `19.055 MHz` max CPU frequency at `16.67 MHz` target)
+- **Slice Flip-Flops:** `7,543 / 29,504` (`25%`)
+- **4-input LUTs:** `23,500 / 29,504` (`79%`, `24,428` / `82%` total including route-thru)
+- **Occupied Slices:** `13,260 / 14,752` (`89%`)
+- **RAMB16s:** `36 / 36` (`100%`)
+- **MULT18X18SIOs:** `18 / 36` (`50%`)
+- **Timing (`trce`):** `0` errors (`52.951 ns` min period / `18.885 MHz` max CPU frequency at `16.67 MHz` target)
 
 | Subsystem | Implementation | Status | `RAMB16` Usage |
 | :--- | :--- | :--- | :--- |
 | **TG68K.C CPU + L1 Cache** | TG68K.C (`CPU="11"`, 68020 32-bit addr / 16-bit bus @ `16.67 MHz` on G1, `25 MHz` sim) + `32 KB` 2-way set-associative LRU cache (`1024×2×16 B`, 2-cycle hits) and `16 B` posted Write-Combining Buffer (`BL=4` burst writes) | Implemented | `18` (`16` data + `2` tag) |
 | **Boot ROM & Boot SRAM** | Internal `4 KB` Boot ROM BRAM + `2 KB` Boot SRAM (`$F000_0000–$F000_27FF`) | Implemented | `4` (`2` ROM + `2` SRAM) |
-| **RBV Slot `$0` Video + CLUT** | Single-BRAM scanline buffer (`512×32`) + dual-port `256×24` Ariel CLUT (`512×32`) | Implemented | `2` (`1` scanline + `1` CLUT) |
+| **RBV Slot `$0` + Slot `$C` Video / CLUT / HW Cursor** | Single-BRAM scanline buffer (`512×32`) + dual-port `256×24` shared Ariel/Slot `$C` CLUT (`512×32`) + `16×16` hardware cursor BRAM (`dp_bram_512x32` reused for Slot `$C` pixel stream + cursor overlay) | Implemented | `2` (`1` scanline + `1` dual-port CLUT) |
 | **Apple Sound Chip (`ASC`)** | Dual-port `2048×8` BRAM (dual `1 KB` stereo FIFOs / 4×512 B wavetable) -> `WM8750BL` I2S | Implemented | `1` |
 | **NuBus Slot `$9` USB (`ISP1760`)** | `isp1760_bridge.v` + `USB2513` I2C init in NuBus slot space; Decl ROM resides in LPDDR | Implemented | `0` |
 | **NuBus Slot `$A` Ethernet (`KSZ8721BL`)** | `eth_mac.v` (`10/100` MII + MDIO, `8 RX / 1 TX` `dp_bram_8x32` BRAM slots, HW BE mode, DDP csum check, `BL=4` DMA) + `.ENET` Decl ROM | Implemented | `9` (`8` RX + `1` TX) |
-| **NuBus Slot `$C` QuickDraw Blitter** | `mac_blitter.v` (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`, `512×32` row BRAM, WCB drain + snoop inv) + `.PanoQD` Decl ROM | Implemented | `1` |
+| **NuBus Slot `$C` QuickDraw Blitter** | `mac_blitter.v` (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`, `OP_SCALE`, `OP_YUV2RGB`, `16-bpp` `addPin`/`subPin`/`blend`, `512×32` row BRAM, WCB drain + snoop inv, 8× `MULT18X18SIO`) + `.PanoQD` Decl ROM | Implemented | `1` (+`1` shared cursor/palette BRAM above -> `3` total video+blitter BRAMs) |
 | **VIA1 / RBV / MMU Stub / SPI / UART** | Registers & distributed logic (`256 B` PRAM shadow, `68030` PMMU stub, Z8530 SCC stub, SPI master, power/button FSM) | Implemented | `0` |
-| **Total G1 SoC Build** | | **Implemented** | **`35 / 36` (97%)** |
+| **Total G1 SoC Build** | | **Implemented** | **`36 / 36` (100%)** |
 
 ---
 
@@ -35,13 +35,13 @@ Actual Xilinx ISE 14.7 `map` utilization of the current G1 SoC:
 
 - **Processor & L1 Cache (`TG68K.C` + `mac_l1_cache.v`):** **TG68K.C** configured in **68020 mode** (`CPU = "11"`, full 32-bit address space, 16-bit external data bus, hardware `MULT18X18SIO` multiply/divide) paired with a `32 KB` 2-way set-associative write-through L1 cache (`1024 sets × 2 ways × 16 B`, distributed LRU, 2-cycle read/write hits) and a `16 B` posted Write-Combining Buffer (`WCB`) that coalesces consecutive CPU writes into `BL=4` LPDDR burst writes (`lpddr_ctrl.v`). The cache exposes `wcb_drain_req`/`wcb_busy` and `snoop_inv_valid`/`snoop_inv_index` coherence hooks (invalidating both ways per set) used by Slot `$C` blitter and Slot `$A` Ethernet DMA.
 - **Clocking (`clock_reset_gen.v`):**
-  - System DCM (`DCM_SP`, `CLKIN_DIVIDE_BY_2="TRUE"` on the `100 MHz` oscillator) generates `50 MHz` controller clock (`CLK0`), `100 MHz` (`CLK2X`) LPDDR PHY clock, and the synchronous CPU/SoC clock: **`16.67 MHz`** on G1 (`CLKDV_DIV=3.0`, `60 ns` period; `trce` closes at `52.481 ns` / `19.055 MHz` with `0` timing errors) and `25 MHz` (`1:4`) in Verilator simulation.
+  - System DCM (`DCM_SP`, `CLKIN_DIVIDE_BY_2="TRUE"` on the `100 MHz` oscillator) generates `50 MHz` controller clock (`CLK0`), `100 MHz` (`CLK2X`) LPDDR PHY clock, and the synchronous CPU/SoC clock: **`16.67 MHz`** on G1 (`CLKDV_DIV=3.0`, `60 ns` period; `trce` closes at `52.951 ns` / `18.885 MHz` with `0` timing errors) and `25 MHz` (`1:4`) in Verilator simulation.
   - USB/IDT/Audio DCM generates **`24 MHz`** (`12/25 × 50 MHz`) for the `USB2513` hub (`uhub_clkin`), `IDT ICS307M` (`idt_iclk`), and `mac_asc` I2S logic, and divides by 2 in fabric (`clk_12_q`) to drive `12 MHz` to `ISP1760BE` (`usb_clkin`) and `WM8750BL` (`audio_mclk`).
-  - Pixel clock (`pix_clk`) uses `BUFGMUX` between internal `25 MHz` (`640×480` fallback) and external `idt_clk1` (`25.175 MHz` for `640×480@60Hz` or `65.000 MHz` for `512×384` double-scanned to `1024×768@60Hz`).
+  - Pixel clock (`pix_clk`) uses `BUFGMUX` between internal `25 MHz` (`640×480` fallback) and external `idt_clk1` (`25.175 MHz` for `640×480@60Hz`, `40.000 MHz` for `800×600@60Hz`, or `65.000 MHz` for `512×384` double-scanned to `1024×768@60Hz`).
 - **24-bit / 32-bit Address Translator (`mac_mmu_addr.v`) & 68030 PMMU Stub:**
   - Intercepts `68030` PMMU opcodes (`PMOVE`, `PFLUSH`, `PTEST`) via `mac_pmmu_stub.v` so unpatched Mac IIci ROM probes pass without a full hardware page-table walker.
-  - Translates VIA1/MMU `SwapMMUMode` (`24-bit` for System 6 / `32-bit` for System 7) and models Mac IIci post-`SetupMMU` logical RAM/VRAM layout (Bank B mapped before Bank A above RBV VRAM, onboard RBV VRAM at `$FBB0_8000` -> LPDDR `0x0000_0000`).
-  - Maps `$F000_0000–$F001_FFFF` (and `$50FF_0xxx–$50FF_3xxx` in Mac I/O space) to PanoMac system/board registers (`SYS_CTRL`, `SYS_PWR`, `GPIO/UART`, `SPI`, `IDT`), and maps `$50FF_8000–$50FF_FFFF` (`$FF_8000–$FF_FFFF` in 24-bit mode) to a **`32 KB` paged window** into the decompressed `PMRD` ROM disk in upper LPDDR.
+  - Translates VIA1/MMU `SwapMMUMode` (`24-bit` for System 6 / `32-bit` for System 7) and models Mac IIci post-`SetupMMU` logical RAM/VRAM layout: when onboard RBV video is active (`vram_32k > 0`), Bank B maps before Bank A above RBV VRAM (`$FBB0_8000` -> LPDDR `0x0000_0000`); when onboard RBV video is absent (`vram_32k == 0`, monitor sense `7` in Slot `$C` primary video modes), `SetupMMU` skips the swap so logical RAM maps linearly (`$0000_0000–$017F_FFFF` -> LPDDR `0x000_0000–0x17F_FFFF`). The DMA translators in `enet_mac.c` and `qd_accel.c` mirror both layouts identically.
+  - Maps `$F000_0000–$F001_FFFF` (and `$50FF_0xxx–$50FF_3xxx` in Mac I/O space) to PanoMac system/board registers (`SYS_CTRL`, `SYS_PWR`, `GPIO/UART`, `SPI`, `IDT`), maps `$50FF_8000–$50FF_FFFF` (`$FF_8000–$FF_FFFF` in 24-bit mode) to a **`32 KB` paged window** into the decompressed `PMRD` ROM disk in upper LPDDR, and maps Slot `$C` `1 MB` VRAM (`$FC00_8000–$FC10_7FFF` / 24-bit `$00C0_8000–$00CF_7FFF`) to LPDDR `0x01F0_0000–0x01FF_FFFF`.
 
 ---
 
@@ -57,7 +57,7 @@ Reuses `lpddr_ctrl.v` (`50 MHz` controller / `100 MHz` PHY, `32 MB` contiguous):
 | `0x0188_0000 – 0x018F_FFFF` | `512 KB` | `$F9FF_0000` (Slot `$9`) / `$FAFF_0000` (Slot `$A`) / `$FCFF_0000` (Slot `$C`) | NuBus Decl ROM shadows (write-protected after boot load) |
 | `0x0190_0000 – 0x01CF_FFFF` | `4 MB` | `$50FF_8000` (`32 KB` `SYS_RD_PAGE` window) | Writable up to `4 MB` (`8192`-sector) warm-persistent RAM disk (optionally prefilled at cold boot from `PMRD` in SPI flash) |
 | `0x01D0_0000 – 0x01EF_FFFF` | `2 MB` | `$F908_0000` (24-bit `$98_0000`, `256 KB` `USB_CACHE_PAGE` `+0x4000C` window) | Slot `$9` paged LPDDR cache (full-disk floppy read-ahead / write-back cache, shared with boot-time SPI LZ4 staging) |
-| `0x01F0_0000 – 0x01FF_FFFF` | `1 MB` | Boot / calibration scratch | LPDDR calibration buffer (`0x01F0_0000`) |
+| `0x01F0_0000 – 0x01FF_FFFF` | `1 MB` | `$FC00_8000 – $FC10_7FFF` (24-bit `$00C0_8000`) | Slot `$C` framebuffer VRAM (`640×480` & `800×600` up to 16-bpp RGB555; also used at boot for `calibrate_lpddr`) |
 
 Onboard RBV video uses physical Bank A base RAM (`0x0000_0000`), avoiding dedicated VRAM BRAMs.
 
@@ -72,7 +72,7 @@ Panologic G1 targets use a `4 MB` (`32 Mbit`) SPI flash organized by `tools/pack
 | `0x00_0000 – 0x0B_FFFF` | `768 KB` | Uncompressed `XC3S1600E` FPGA configuration bitstream (`~746 KB`) |
 | `0x0C_0000 – 0x11_BFFF` | `368 KB` | `PMRM` header + LZ4-compressed `512 KB` `368CADFE` Mac IIci ROM |
 | `0x11_C000 – 0x12_9FFF` | `56 KB` | `PMDR` header + LZ4-compressed Slot `$9`, Slot `$A`, and Slot `$C` (`PMC1`) Decl ROMs |
-| `0x12_A000 – 0x12_FFFF` | `24 KB` | Build-time `PTCF` header (default monitor sense: `6` = `640×480`, `2` = `512×384`) |
+| `0x12_A000 – 0x12_FFFF` | `24 KB` | Build-time `PTCF` header (default mode: `6` = `640×480` RBV, `2` = `512×384` RBV, `10` = `640×480` Slot `$C`, `11` = `800×600` Slot `$C`) |
 | `0x13_0000 – 0x3E_FFFF` | `2.75 MB` | Optional `PMRD` header + LZ4-compressed HFS ROM disk (`macrd.dsk` / `macrd6.dsk` / `macrd7.dsk`) |
 | `0x3F_0000 – 0x3F_FFFF` | `64 KB` | Persistent runtime `PTCF` monitor sense + `PRAM` (`256 B` Mac PRAM + checksum) sector |
 
@@ -80,16 +80,17 @@ At power-on or hard reset, the `4 KB` internal Boot ROM calibrates LPDDR (`calib
 
 ---
 
-## 5. Native RBV Slot `$0` Video + Single-BRAM Scanline Buffer
+## 5. Native RBV Slot `$0` & NuBus Slot `$C` Video (`mac_rbv_video.v`)
 
-PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `256×24` CLUT DAC** (`$50F24000`), allowing Apple's built-in Slot `$0` QuickDraw video driver inside `368CADFE` to drive all depths natively:
+PanoMac drives G1's `TI THS8135` 8-bit triple VGA DAC from a unified display scanout engine (`mac_rbv_video.v`) supporting both the Mac IIci's built-in **RBV Slot `$0`** display (`368CADFE` ROM driver) and **NuBus Slot `$C` `.Display_Video_Pano`**:
 
-- **Resolutions & Clocks (`IDT ICS307M-02LF` + `TI THS8135` 8-bit triple DAC):**
-  - **512×384 (Apple 12" RGB, monitor sense `2`):** Line-doubled and column-doubled in hardware to **`1024×768@60Hz`** (`65.000 MHz` pixel clock).
-  - **640×480 (Apple 13" RGB, monitor sense `6`):** Native **`640×480@60Hz`** (`25.175 MHz` pixel clock).
+- **Resolutions & Clocks (`IDT ICS307M-02LF` + `TI THS8135`):**
+  - **512×384 (RBV, PTCF `2`):** Line-doubled and column-doubled in hardware to **`1024×768@60Hz`** (`65.000 MHz` pixel clock), `1/2/4/8-bpp`.
+  - **640×480 (RBV, PTCF `6`):** Native **`640×480@60Hz`** (`25.175 MHz` pixel clock), `1/2/4/8-bpp`.
+  - **640×480 (Slot `$C`, PTCF `10`):** Native **`640×480@60Hz`** (`25.175 MHz` pixel clock, RBV `mon_sense = 7`), `1/2/4/8/16-bpp` (`RGBDirect` RGB555) + `16×16` hardware cursor overlay (`CUR_CTRL`/`CUR_POS`/`CUR_DATA0..7`/`CUR_MASK0..7`) + Slot `$C` VBL IRQ (`rbv_slot_irq[3]`).
+  - **800×600 (Slot `$C`, PTCF `11`):** Native **`800×600@60Hz`** (`40.000 MHz` pixel clock, RBV `mon_sense = 7`), `1/2/4/8/16-bpp` (`RGBDirect` RGB555) + `16×16` hardware cursor overlay + Slot `$C` VBL IRQ.
   - **Runtime Mode Selection:** Switched in Mac OS via the **`PanoMac` Control Panel (`cdev`)** or standalone System 7+ **`PanoMac App` (`APPL`)**, saved to the persistent `0x3F_0000` SPI config sector, and applied on reboot.
-- **Color Depths:** `1-bit` B&W, `2-bit`, `4-bit` (16 grayscale/color), and `8-bit` (256 grayscale/color) via Ariel CLUT.
-- **Single-BRAM Scanline Buffer (`1 RAMB16`):** Holds one full Mac scanline (`512×32`). In `512×384` doubled `1024×768` mode, each physical Mac scanline is fetched **once** into BRAM during the even line and **replayed directly from BRAM on the odd line with zero LPDDR DMA reads**, halving video memory bandwidth.
+- **BRAM Organization (`3 RAMB16` total for Video + Blitter):** `mac_rbv_video.v` uses `1` scanline buffer (`dp_bram_512x32`), `1` dual-port `256×24` CLUT RAM (`dp_bram_512x32`, shared between Ariel `$50F24000` and Slot `$C` `VID_CLUT_*`), and `1` cursor/pixel BRAM; in `512×384` doubled `1024×768` mode, each physical Mac scanline is fetched once into BRAM and replayed on the odd line with **zero LPDDR reads**.
 - **Standby Blanking:** When `_PowerOff` enters standby (`power_off`), `mac_rbv_video.v` drives VGA DPMS Off (`vga_hsync=0`, `vga_vsync=0`, `vga_blank_n=0`) and `panomac_g1_top.v` gates `vga_clk` via `ODDR2`.
 
 ---
@@ -109,9 +110,11 @@ PanoMac implements the Mac IIci's built-in **RBV** (`$50F26000`) and **Ariel `25
 - **Hardware:** `eth_mac.v` (`10/100` MII + MDIO, `8 RX / 1 TX` `dp_bram_8x32` BRAM slots, `9 RAMB16`, `eth_refclk` `25 MHz` via `ODDR2`, hardware big-endian mode `ETH_CTRL[5]`, wire-speed 802.3 SNAP DDP checksum verifier, and `BL=4` LPDDR DMA `OWN_ETH`) mapped at NuBus Slot `$A` (`$FA00_0000`, 24-bit `$00A0_0000`) with RX interrupts routed to `mac_rbv` slot IRQ bit `1` and a `$FAFF_0000` Decl ROM shadow.
 - **68k `.ENET` Driver (`fw/slotA_enet/`):** PIC zero-`.data`/`.bss` driver using Level 2 `_SIntInstall` interrupt-driven RX + an 8-slot SW RX ring + 32-bit word copies, supporting `EGetInfo` (`csCode 242`), `EWrite` WDS (`244`), `ERead` (`243`), `EAttachPH`/`EDetachPH` (`245`/`246` with `ReadPacket`/`ReadRest` `A4` trampolines and VBL/ISR dispatch), `EAddMulti`/`EDelMulti` (`247`/`248`), `ERdCancel` (`249`), `ESetGeneral` (`250`), and boot-time MII loopback self-test (`'PMAR'`).
 
-### Slot `$C`: Hardware 2D QuickDraw Blitter (`mac_blitter.v`)
-- **Hardware:** `mac_blitter.v` mapped at NuBus Slot `$C` (`$FC00_0000`, 24-bit `$00C0_0000`) with a `$FCFF_0000` Decl ROM shadow. Uses a single synchronous `512×32` row staging BRAM (`1 RAMB16`) and `BL=4` LPDDR DMA (`OWN_BLT`) to accelerate `1/2/4/8-bpp` `OP_FILL` (solid & `8×8` pattern), `OP_BLIT` (bit-shifted arbitrary alignment, overlap-safe row copies), and `OP_EXPAND` (`1-bpp` glyph/bitmap expansion with foreground/background colors or transparency), keeping coherent with `mac_l1_cache` via WCB drain and per-burst tag snoop invalidation.
-- **68k `.PanoQD` Driver (`fw/slotC_qd/`):** PIC zero-`.data`/`.bss` Decl ROM patching QuickDraw Bottleneck/trap paths (`StdRect`, `StdRgn`, `StdBits`, `CopyBits`, `FillRect`, `EraseRect`, `InvertRect`) with a runtime `PRAM[0x96]` enable/disable toggle controlled from `PanoMac` / `PanoMac App`.
+### Slot `$C`: NuBus Video, Hardware Cursor & 2D QuickDraw Blitter (`mac_rbv_video.v`, `mac_blitter.v`)
+- **Hardware:** Mapped at NuBus Slot `$C` (`$FC00_0000`, 24-bit `$00C0_0000`) with `1 MB` Slot `$C` VRAM at `$FC00_8000` -> LPDDR `0x01F0_0000` and a `$FCFF_0000` multi-function Decl ROM shadow (`0x01` Board, `0x80` 640×480 Video, `0x81` 800×600 Video, `0x82` `.PanoQD`).
+  - `m_haddr[8] == 1` (`+0x100..+0x15C`): Slot `$C` `VID_CTRL`, `VID_STAT` (W1C VBL IRQ), `VID_CLUT_IDX`/`VID_CLUT_RGB`, and hardware `16×16` cursor (`CUR_CTRL`, `CUR_POS`, `CUR_DATA0..7`, `CUR_MASK0..7`).
+  - `m_haddr[8] == 0` (`+0x00..+0x48`): `mac_blitter.v` uses a single synchronous `512×32` row staging BRAM (`1 RAMB16`), `BL=4` LPDDR DMA (`OWN_BLT`), and `8` `MULT18X18SIO` multipliers to accelerate `1/2/4/8/16-bpp` `OP_FILL`, `OP_BLIT`, `OP_EXPAND`, cached-row `8/16-bpp` `OP_SCALE`, `16-bpp` RGB555 `addPin`/`subPin`/`blend` arithmetic modes, and BT.601 YUYV `OP_YUV2RGB` conversion, keeping coherent with `mac_l1_cache` via WCB drain and per-burst tag snoop invalidation.
+- **68k `.Display_Video_Pano` & `.PanoQD` Drivers (`fw/slotC_qd/`):** PIC zero-`.data`/`.bss` multi-function Decl ROM (`slotC_decl.bin`). `PrimaryInit` (`slotC_primary.S`) checks `SYS_VIDEO[9:8]` and prunes inactive video sResources (`_SDeleteSRTRec`), `.Display_Video_Pano` (`vid_drvr.c`) implements Apple Video `Control` (`0..9`) / `Status` (`2..12`) csCodes (`0x80..0x84` `VPBlock`, `sGammaDir`, Level 4 `_SIntInstall` VBL queue), and `.PanoQD` (`qd_accel.c`) patches QuickDraw bottleneck/trap paths (`EraseRect`, `PaintRect`, `InvertRect`, `FillRect`, `ScrollRect`, `CopyBits` 1–16bpp / `addPin` / `subPin` / `blend` / scaled, `PANOMAC_CS_QD_YUV2RGB` `0x5014`) plus `16×16` hardware cursor hooks (`InitCursor`, `SetCursor`, `HideCursor`, `ShowCursor`, `ShieldCursor`, `ObscureCursor`, `jCrsrTask`) with `PanoMac` / `PanoMac App` toggles (`PRAM[0x96]` / `PRAM[0x98]`).
 
 ### Slot-Independence & Physical NuBus / PDS Portability Rule
 - Neither Decl ROM hard-codes its own NuBus slot MMIO address (`$Fs00_0000` / `$00s0_0000`): `PrimaryInit` derives it from `SEBlock.seSlot` (`0(%a0)`), `sRsrcBootRec` reads `seSlot`, and `.DRVR` `Open` reads `AuxDCE.dCtlSlot` (`40(%a1)`) and computes the 24-bit (`slot << 20`) or 32-bit (`0xF0000000 | (slot << 24)`) slot base dynamically per `MMU32Bit` (`0x0CB2`).

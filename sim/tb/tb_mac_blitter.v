@@ -154,14 +154,14 @@ module tb_mac_blitter;
     end
 
     task ahb_write;
-        input [5:0]  off;
+        input [6:0]  off;
         input [31:0] val;
         begin
             @(negedge clk);
             hsel   = 1'b1;
             htrans = 2'b10;
             hwrite = 1'b1;
-            haddr  = {26'd0, off};
+            haddr  = {25'd0, off};
             hwdata = val;
             @(posedge clk);
             @(negedge clk);
@@ -173,14 +173,14 @@ module tb_mac_blitter;
     endtask
 
     task ahb_read;
-        input  [5:0]  off;
+        input  [6:0]  off;
         output [31:0] val;
         begin
             @(negedge clk);
             hsel   = 1'b1;
             htrans = 2'b10;
             hwrite = 1'b0;
-            haddr  = {26'd0, off};
+            haddr  = {25'd0, off};
             @(posedge clk);
             val = hrdata;
             @(negedge clk);
@@ -244,8 +244,64 @@ module tb_mac_blitter;
         end
     endtask
 
+    function [15:0] ref_arith16;
+        input [15:0] s_px;
+        input [15:0] d_px;
+        input [15:0] op_px;
+        input [1:0]  amode;
+        integer c;
+        reg [4:0] s5, d5, o5, res5;
+        reg [5:0] add_s, weff;
+        integer s_i, d_i, o_i, sub_d, prod, acc;
+        begin
+            ref_arith16 = 16'd0;
+            for (c = 0; c < 3; c = c + 1) begin
+                s5 = s_px[c*5 +: 5];
+                d5 = d_px[c*5 +: 5];
+                o5 = op_px[c*5 +: 5];
+                s_i = s5; d_i = d5; o_i = o5;
+                if (amode == 2'd1) begin
+                    add_s = {1'b0, d5} + {1'b0, s5};
+                    res5 = (add_s > {1'b0, o5}) ? o5 : add_s[4:0];
+                end else if (amode == 2'd2) begin
+                    sub_d = d_i - s_i;
+                    res5 = (sub_d < o_i) ? o5 : sub_d[4:0];
+                end else begin
+                    weff = {1'b0, o5} + {5'd0, o5[4]};
+                    prod = (s_i - d_i) * weff;
+                    acc  = (d_i * 32) + prod + 16;
+                    res5 = acc >> 5;
+                end
+                ref_arith16[c*5 +: 5] = res5;
+            end
+        end
+    endfunction
+
+    function [15:0] ref_yuv_to_rgb555;
+        input [7:0] yy;
+        input [7:0] uu;
+        input [7:0] vv;
+        integer cc, dd, ee, rr, gg, bb;
+        reg [4:0] r5, g5, b5;
+        begin
+            cc = (yy > 8'd16) ? (yy - 16) : 0;
+            dd = uu - 128;
+            ee = vv - 128;
+            rr = (298 * cc + 409 * ee + 128) >>> 8;
+            gg = (298 * cc - 100 * dd - 208 * ee + 128) >>> 8;
+            bb = (298 * cc + 516 * dd + 128) >>> 8;
+            r5 = (rr < 0) ? 5'd0 : ((rr > 255) ? 5'd31 : rr[7:3]);
+            g5 = (gg < 0) ? 5'd0 : ((gg > 255) ? 5'd31 : gg[7:3]);
+            b5 = (bb < 0) ? 5'd0 : ((bb > 255) ? 5'd31 : bb[7:3]);
+            ref_yuv_to_rgb555 = {1'b0, r5, g5, b5};
+        end
+    endfunction
+
     reg [31:0] tmp;
     integer x, y, i, dr_before;
+    integer sx, sy, w_i;
+    reg [15:0] px0, px1;
+    reg [31:0] sc_src_w, yuv_w;
 
     initial begin
         for (i = 0; i < 16384; i = i + 1) begin
@@ -256,11 +312,11 @@ module tb_mac_blitter;
         repeat (4) @(posedge clk);
         rst_n = 1'b1;
 
-        // 0. Check ID and STATUS
+        // 0. Check ID and STATUS (version 2)
         ahb_read(6'h00, tmp);
         if (tmp !== 32'h504D_5144) begin $display("FAIL ID: %08x", tmp); $finish; end
         ahb_read(6'h04, tmp);
-        if (tmp[16:12] !== 5'd10 || tmp[18] !== 1'b1 || tmp[0] !== 1'b0) begin
+        if (tmp[16:12] !== 5'd10 || tmp[18] !== 1'b1 || tmp[11:8] !== 4'd2 || tmp[0] !== 1'b0) begin
             $display("FAIL STATUS: %08x", tmp); $finish;
         end
 
@@ -462,11 +518,258 @@ module tb_mac_blitter;
         wait_idle;
         verify_region("OP_FILL 8bpp 8x8 pattern", 16'h2000, 64);
 
+        // 9. 16bpp OP_FILL (solid zero-read fast path + 8x8 pattern across 4-word burst)
+        dr_before = dma_reads;
+        for (y = 0; y < 3; y = y + 1) begin
+            golden[(32'h9004 + y*64) >> 2][15:0] = 16'h7C1F;
+            golden[((32'h9004 + y*64) >> 2) + 1] = 32'h7C1F_7C1F;
+            golden[((32'h9004 + y*64) >> 2) + 2][31:16] = 16'h7C1F;
+        end
+        ahb_write(6'h0C, 32'h0000_9004);
+        ahb_write(6'h14, 32'h0000_0040);
+        ahb_write(6'h18, {16'd3, 16'd3});
+        ahb_write(6'h20, 32'h0000_FFFF);
+        ahb_write(6'h24, 32'hFFFF_0000);
+        ahb_write(6'h28, 32'h7C1F_7C1F);
+        ahb_write(6'h08, (1 << 16) | (1 << 9) | (0 << 6) | 0); // depth=4 (16bpp), pat_solid, OP_FILL
+        wait_idle;
+        if (dma_reads !== dr_before) begin
+            $display("FAIL solid 16bpp fill did %0d DMA reads", dma_reads - dr_before); $finish;
+        end
+        verify_region("16bpp solid fill", 16'h2400, 64);
+
+        for (y = 0; y < 2; y = y + 1) begin
+            reg [7:0] pbyte;
+            pbyte = (y == 0) ? 8'hA5 : 8'h3C;
+            for (x = 0; x < 8; x = x + 1) begin
+                w_i = ((32'h9400 + y*64) >> 2) + (x >> 1);
+                px0 = pbyte[7 - (x & 7)] ? 16'h5A5A : 16'h1234;
+                if ((x & 1) == 0) golden[w_i][31:16] = px0;
+                else              golden[w_i][15:0]  = px0;
+            end
+        end
+        ahb_write(6'h0C, 32'h0000_9400);
+        ahb_write(6'h14, 32'h0000_0040);
+        ahb_write(6'h18, {16'd2, 16'd4});
+        ahb_write(6'h20, 32'hFFFF_FFFF);
+        ahb_write(6'h24, 32'hFFFF_FFFF);
+        ahb_write(6'h28, 32'h5A5A_5A5A);
+        ahb_write(6'h2C, 32'h1234_1234);
+        ahb_write(6'h30, 32'hA53C_0000);
+        ahb_write(6'h34, 32'h0000_0000);
+        ahb_write(6'h08, (1 << 16) | 0); // depth=4 (16bpp) patCopy
+        wait_idle;
+        verify_region("16bpp 8x8 pattern fill", 16'h2500, 48);
+
+        // 10. 16bpp OP_BLIT (sh_amt=16, preload=1) & 1bpp -> 16bpp OP_EXPAND (transparent)
+        for (y = 0; y < 2; y = y + 1) begin
+            for (x = 0; x < 3; x = x + 1) begin
+                // src at 0x9800 starting at halfword 1 -> shifted to 0x9A00 starting at halfword 0
+                w_i = ((32'h9800 + y*64) >> 2) + ((1 + x) >> 1);
+                px0 = ((1 + x) & 1) ? golden[w_i][15:0] : golden[w_i][31:16];
+                w_i = ((32'h9A00 + y*64) >> 2) + (x >> 1);
+                if ((x & 1) == 0) golden[w_i][31:16] = px0;
+                else              golden[w_i][15:0]  = px0;
+            end
+        end
+        ahb_write(6'h0C, 32'h0000_9A00);
+        ahb_write(6'h10, 32'h0000_9800);
+        ahb_write(6'h14, {16'd64, 16'd64});
+        ahb_write(6'h18, {16'd2, 16'd2});
+        ahb_write(6'h1C, {11'd0, 5'd0, 1'b1, 5'd16, 10'd2}); // preload=1, sh=16
+        ahb_write(6'h20, 32'hFFFF_FFFF);
+        ahb_write(6'h24, 32'hFFFF_0000);
+        ahb_write(6'h08, (1 << 16) | 1); // 16bpp OP_BLIT COPY
+        wait_idle;
+        verify_region("16bpp OP_BLIT sh=16", 16'h2680, 48);
+
+        for (y = 0; y < 2; y = y + 1) begin
+            for (x = 0; x < 5; x = x + 1) begin
+                if (get_bit_ram(32'h4004, 16, 3 + x, y)) begin
+                    w_i = ((32'h9C00 + y*64) >> 2) + ((1 + x) >> 1);
+                    if ((1 + x) & 1) golden[w_i][15:0]  = 16'h639C;
+                    else             golden[w_i][31:16] = 16'h639C;
+                end
+            end
+        end
+        ahb_write(6'h0C, 32'h0000_9C00);
+        ahb_write(6'h10, 32'h0000_4004);
+        ahb_write(6'h14, {16'd16, 16'd64});
+        ahb_write(6'h18, {16'd2, 16'd3}); // 1+5=6 halfwords -> 3 dst words
+        ahb_write(6'h1C, {11'd0, 5'd1, 1'b0, 5'd3, 10'd1}); // dst_pix_off=1, src_bit=3
+        ahb_write(6'h20, 32'h0000_FFFF);
+        ahb_write(6'h24, 32'hFFFF_FFFF);
+        ahb_write(6'h28, 32'h639C_639C);
+        ahb_write(6'h08, (1 << 16) | (1 << 8) | 2); // 16bpp trans OP_EXPAND
+        wait_idle;
+        verify_region("1bpp->16bpp OP_EXPAND trans", 16'h2700, 48);
+
+        // 11. 16bpp Arithmetic Modes (addPin, subPin, blend) using MULT18X18SIO
+        // Seed dst=0xA000 and src=0xA200 (2 rows x 4 words = 8 px/row)
+        for (y = 0; y < 2; y = y + 1) begin
+            for (i = 0; i < 4; i = i + 1) begin
+                ram[((32'hA000 + y*64) >> 2) + i]    = 32'h7C00_03E0 ^ (y * 32'h1042_0821) ^ (i * 32'h0421_0842);
+                golden[((32'hA000 + y*64) >> 2) + i] = ram[((32'hA000 + y*64) >> 2) + i];
+                ram[((32'hA200 + y*64) >> 2) + i]    = 32'h294A_5294 ^ (y * 32'h0821_1042) ^ (i * 32'h0842_0421);
+                golden[((32'hA200 + y*64) >> 2) + i] = ram[((32'hA200 + y*64) >> 2) + i];
+            end
+        end
+        // 11a. blend (opColor = R:16, G:31, B:0 -> 0x43E0) with masked edges
+        for (y = 0; y < 2; y = y + 1) begin
+            for (x = 1; x < 7; x = x + 1) begin
+                w_i = ((32'hA000 + y*64) >> 2) + (x >> 1);
+                px0 = (x & 1) ? golden[((32'hA200 + y*64) >> 2) + (x >> 1)][15:0]
+                              : golden[((32'hA200 + y*64) >> 2) + (x >> 1)][31:16];
+                px1 = (x & 1) ? golden[w_i][15:0] : golden[w_i][31:16];
+                px1 = ref_arith16(px0, px1, 16'h43E0, 2'd3);
+                if (x & 1) golden[w_i][15:0]  = px1;
+                else       golden[w_i][31:16] = px1;
+            end
+        end
+        ahb_write(6'h0C, 32'h0000_A000);
+        ahb_write(6'h10, 32'h0000_A200);
+        ahb_write(6'h14, {16'd64, 16'd64});
+        ahb_write(6'h18, {16'd2, 16'd4});
+        ahb_write(6'h1C, 32'd4);
+        ahb_write(6'h20, 32'h0000_FFFF);
+        ahb_write(6'h24, 32'hFFFF_0000);
+        ahb_write(6'h38, 32'h0000_43E0);
+        ahb_write(6'h08, (1 << 16) | (3 << 13) | 1); // 16bpp, ARITH_BLEND, OP_BLIT
+        wait_idle;
+        verify_region("16bpp ARITH_BLEND", 16'h2800, 48);
+
+        // 11b. addPin (opColor = 0x5294 -> max R:20, G:20, B:20) & subPin (opColor = 0x14A5)
+        for (y = 0; y < 2; y = y + 1) begin
+            for (x = 0; x < 4; x = x + 1) begin
+                w_i = ((32'hA000 + y*64) >> 2) + x;
+                golden[w_i][31:16] = ref_arith16(golden[((32'hA200 + y*64) >> 2) + x][31:16], golden[w_i][31:16], 16'h5294, 2'd1);
+                golden[w_i][15:0]  = ref_arith16(golden[((32'hA200 + y*64) >> 2) + x][15:0],  golden[w_i][15:0],  16'h5294, 2'd1);
+            end
+        end
+        ahb_write(6'h20, 32'hFFFF_FFFF);
+        ahb_write(6'h24, 32'hFFFF_FFFF);
+        ahb_write(6'h38, 32'h0000_5294);
+        ahb_write(6'h08, (1 << 16) | (1 << 13) | 1); // ARITH_ADDPIN
+        wait_idle;
+        verify_region("16bpp ARITH_ADDPIN", 16'h2800, 48);
+
+        for (y = 0; y < 2; y = y + 1) begin
+            for (x = 0; x < 4; x = x + 1) begin
+                w_i = ((32'hA000 + y*64) >> 2) + x;
+                golden[w_i][31:16] = ref_arith16(golden[((32'hA200 + y*64) >> 2) + x][31:16], golden[w_i][31:16], 16'h14A5, 2'd2);
+                golden[w_i][15:0]  = ref_arith16(golden[((32'hA200 + y*64) >> 2) + x][15:0],  golden[w_i][15:0],  16'h14A5, 2'd2);
+            end
+        end
+        ahb_write(6'h38, 32'h0000_14A5);
+        ahb_write(6'h08, (1 << 16) | (2 << 13) | 1); // ARITH_SUBPIN
+        wait_idle;
+        verify_region("16bpp ARITH_SUBPIN", 16'h2800, 48);
+
+        // 12. OP_SCALE (8bpp 2x upscale asserting cached row reuse + 16bpp downscale w/ blend)
+        for (y = 0; y < 3; y = y + 1) begin
+            ram[(32'hB000 + y*64) >> 2]       = 32'h1020_3040 ^ (y * 32'h0101_0101);
+            golden[(32'hB000 + y*64) >> 2]    = ram[(32'hB000 + y*64) >> 2];
+            ram[((32'hB000 + y*64) >> 2) + 1] = 32'h5060_7080 ^ (y * 32'h0202_0202);
+            golden[((32'hB000 + y*64) >> 2) + 1] = ram[((32'hB000 + y*64) >> 2) + 1];
+        end
+        // 2x upscale from src x0=1.0 (pixels 1..4 -> 8 output px into bytes 1..8 of dst=0xB200)
+        for (y = 0; y < 6; y = y + 1) begin
+            sy = (y * 32'h8000) >> 16;
+            for (x = 0; x < 8; x = x + 1) begin
+                sx = 1 + ((x * 32'h8000) >> 16);
+                sc_src_w = golden[((32'hB000 + sy*64) >> 2) + (sx >> 2)];
+                w_i = ((32'hB200 + y*64) >> 2) + ((1 + x) >> 2);
+                golden[w_i][(3 - ((1 + x) & 3))*8 +: 8] = sc_src_w[(3 - (sx & 3))*8 +: 8];
+            end
+        end
+        dr_before = dma_reads;
+        ahb_write(6'h0C, 32'h0000_B200);
+        ahb_write(6'h10, 32'h0000_B000);
+        ahb_write(6'h14, {16'd64, 16'd64});
+        ahb_write(6'h18, {16'd6, 16'd3}); // 1+8=9 bytes -> 3 dst words
+        ahb_write(6'h1C, 32'd2);          // 2 src words
+        ahb_write(6'h20, 32'h00FF_FFFF);  // skip byte 0
+        ahb_write(6'h24, 32'hFF00_0000);  // byte 8 (word 2 top byte)
+        ahb_write(7'h3C, 32'h0000_8000);  // dx = 0.5
+        ahb_write(7'h40, 32'h0000_8000);  // dy = 0.5
+        ahb_write(7'h44, 32'h0001_0000);  // x0 = 1.0
+        ahb_write(7'h48, 32'h0000_0000);  // y0 = 0.0
+        ahb_write(6'h08, (3 << 6) | 3);   // 8bpp OP_SCALE COPY
+        wait_idle;
+        // Cached row reuse must read 3 src rows instead of 6, and byte-clean masks need 0 dst reads
+        if ((dma_reads - dr_before) !== 3) begin
+            $display("FAIL OP_SCALE row cache read count=%0d (expected 3)", dma_reads - dr_before); $finish;
+        end
+        verify_region("OP_SCALE 8bpp 2x upscale cached", 16'h2C80, 96);
+
+        // 12b. OP_SCALE 16bpp downscale + ARITH_BLEND (6x4 -> 4x2, dx=1.5, dy=2.0)
+        for (y = 0; y < 4; y = y + 1) begin
+            for (x = 0; x < 3; x = x + 1) begin
+                ram[((32'hC000 + y*64) >> 2) + x]    = 32'h7C00_03E0 ^ (y * 32'h0421_0842) ^ (x * 32'h1042_001F);
+                golden[((32'hC000 + y*64) >> 2) + x] = ram[((32'hC000 + y*64) >> 2) + x];
+            end
+        end
+        for (y = 0; y < 2; y = y + 1) begin
+            sy = (y * 32'h20000) >> 16;
+            for (x = 0; x < 4; x = x + 1) begin
+                sx = (x * 32'h18000) >> 16;
+                sc_src_w = golden[((32'hC000 + sy*64) >> 2) + (sx >> 1)];
+                px0 = (sx & 1) ? sc_src_w[15:0] : sc_src_w[31:16];
+                w_i = ((32'hC400 + y*64) >> 2) + (x >> 1);
+                px1 = (x & 1) ? golden[w_i][15:0] : golden[w_i][31:16];
+                px1 = ref_arith16(px0, px1, 16'h3DEF, 2'd3);
+                if (x & 1) golden[w_i][15:0]  = px1;
+                else       golden[w_i][31:16] = px1;
+            end
+        end
+        ahb_write(6'h0C, 32'h0000_C400);
+        ahb_write(6'h10, 32'h0000_C000);
+        ahb_write(6'h14, {16'd64, 16'd64});
+        ahb_write(6'h18, {16'd2, 16'd2});
+        ahb_write(6'h1C, 32'd3);
+        ahb_write(6'h20, 32'hFFFF_FFFF);
+        ahb_write(6'h24, 32'hFFFF_FFFF);
+        ahb_write(7'h38, 32'h0000_3DEF);
+        ahb_write(7'h3C, 32'h0001_8000);
+        ahb_write(7'h40, 32'h0002_0000);
+        ahb_write(7'h44, 32'h0000_0000);
+        ahb_write(7'h48, 32'h0000_0000);
+        ahb_write(6'h08, (1 << 16) | (3 << 13) | 3); // 16bpp, ARITH_BLEND, OP_SCALE
+        wait_idle;
+        verify_region("OP_SCALE 16bpp blend", 16'h3100, 32);
+
+        // 13. OP_YUV2RGB (BT.601 YUYV 4:2:2 -> RGB555 via 4x MULT18X18SIO, zero dest reads!)
+        // Word 0: black+white (16,128,235,128); Word 1: red+red (81,90,81,240);
+        // Word 2: green+green (145,54,145,34); Word 3: blue+clamp (41,240,0,110 -> wait row1 test clamp!)
+        ram[(32'hD000 + 0) >> 2] = 32'h1080_EB80; // black(0x0000) + white(0x7FFF)
+        ram[(32'hD000 + 4) >> 2] = 32'h515A_51F0; // red(0x7C00) + red(0x7C00)
+        ram[(32'hD000 + 64) >> 2] = 32'h9136_9122; // green(0x03E0) + green(0x03E0)
+        ram[(32'hD000 + 68) >> 2] = 32'h29F0_006E; // blue(0x001F) + low-clamp(Y=0)
+        golden[(32'hD400 + 0) >> 2]  = {16'h0000, 16'h7FFF};
+        golden[(32'hD400 + 4) >> 2]  = {16'h7C00, 16'h7C00};
+        golden[(32'hD400 + 64) >> 2] = {16'h03E0, 16'h03E0};
+        golden[(32'hD400 + 68) >> 2] = {ref_yuv_to_rgb555(8'd41, 8'd240, 8'd110),
+                                        ref_yuv_to_rgb555(8'd0,  8'd240, 8'd110)};
+        dr_before = dma_reads;
+        ahb_write(6'h0C, 32'h0000_D400);
+        ahb_write(6'h10, 32'h0000_D000);
+        ahb_write(6'h14, {16'd64, 16'd64});
+        ahb_write(6'h18, {16'd2, 16'd2});
+        ahb_write(6'h1C, 32'd2);
+        ahb_write(6'h20, 32'hFFFF_FFFF);
+        ahb_write(6'h24, 32'hFFFF_FFFF);
+        ahb_write(6'h08, (1 << 16) | (1 << 15) | 0); // 16bpp, OP_YUV2RGB (cmd_op=4)
+        wait_idle;
+        if ((dma_reads - dr_before) !== 2) begin
+            $display("FAIL OP_YUV2RGB read count=%0d (expected 2 src-only bursts)", dma_reads - dr_before); $finish;
+        end
+        verify_region("OP_YUV2RGB BT.601", 16'h3500, 32);
+
         if (inv_pulses == 0) begin
             $display("FAIL no cache invalidate pulses emitted"); $finish;
         end
 
-        $display("PASS: tb_mac_blitter (all 6 blitter modes, 1/4/8bpp, zero-read fast path, RMW, overlaps, %0d inv pulses)", inv_pulses);
+        $display("PASS: tb_mac_blitter (all 13 tests: 1/2/4/8/16bpp, arith addPin/subPin/blend, cached scale, YUV2RGB, %0d inv pulses)", inv_pulses);
         $finish;
     end
 endmodule
