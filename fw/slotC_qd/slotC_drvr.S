@@ -19,24 +19,24 @@ _drvr_start:
 
 drvr_open:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
-    lea     qd_trap_copy_bits(%pc), %a2
-    move.l  %a2, -(%sp)
-    lea     qd_trap_scroll_rect(%pc), %a2
-    move.l  %a2, -(%sp)
-    lea     qd_trap_fill_rect(%pc), %a2
-    move.l  %a2, -(%sp)
-    lea     qd_trap_invert_rect(%pc), %a2
-    move.l  %a2, -(%sp)
-    lea     qd_trap_paint_rect(%pc), %a2
-    move.l  %a2, -(%sp)
-    lea     qd_trap_erase_rect(%pc), %a2
-    move.l  %a2, -(%sp)
-    lea     vbl_trampoline(%pc), %a2
-    move.l  %a2, -(%sp)             /* vbl_fn */
+    pea     qd_trap_obscure_cursor(%pc)
+    pea     qd_trap_shield_cursor(%pc)
+    pea     qd_trap_show_cursor(%pc)
+    pea     qd_trap_hide_cursor(%pc)
+    pea     qd_trap_set_cursor(%pc)
+    pea     qd_trap_init_cursor(%pc)
+    pea     qd_trap_copy_bits(%pc)
+    pea     qd_trap_scroll_rect(%pc)
+    pea     qd_trap_fill_rect(%pc)
+    pea     qd_trap_invert_rect(%pc)
+    pea     qd_trap_paint_rect(%pc)
+    pea     qd_trap_erase_rect(%pc)
+    pea     qd_jcrsrtask_tramp(%pc)
+    pea     vbl_trampoline(%pc)
     move.l  %a1, -(%sp)             /* dce_ptr */
     move.l  %a0, -(%sp)             /* pb_ptr */
     bsr.w   qd_driver_open
-    lea     36(%sp), %sp
+    lea     64(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
     rts
@@ -50,7 +50,25 @@ vbl_trampoline:
     movem.l (%sp)+, %d0-%d7/%a0-%a6
     rts
 
-/* Trap entry via per-trap System Heap stub:
+qd_jcrsrtask_tramp:
+    move.l  %a0, -(%sp)
+    movea.l 4(%sp), %a0             /* st */
+    tst.b   14(%a0)                 /* st->hwcur_active */
+    beq.s   1f
+    movea.l (%sp)+, %a0
+    movem.l %d0-%d7/%a0-%a6, -(%sp)
+    move.l  60(%sp), -(%sp)         /* st */
+    bsr.w   qd_jcrsrtask_poll
+    addq.l  #4, %sp
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    addq.l  #4, %sp                 /* pop st */
+    rts
+1:
+    move.l  24(%a0), 4(%sp)         /* orig_jcrsrtask */
+    movea.l (%sp)+, %a0
+    rts
+
+/* Drawing trap entry via per-trap System Heap stub:
  *   0(%sp) = st (4 B)
  *   4(%sp) = ret_pc (4 B)
  *   8(%sp) = Pascal arguments (arg_bytes B)
@@ -81,21 +99,57 @@ vbl_trampoline:
 2:
     /* Fallback: overwrite st slot at 60(sp) with st->orig_trap[idx], restore regs, jump via rts */
     movea.l 60(%sp), %a0
-    move.l  (16 + \idx * 4)(%a0), 60(%sp)
+    move.l  (28 + \idx * 4)(%a0), 60(%sp)
     movem.l (%sp)+, %d0-%d7/%a0-%a6
     rts
 1:
-    move.l  (16 + \idx * 4)(%a0), 4(%sp)
+    move.l  (28 + \idx * 4)(%a0), 4(%sp)
     movea.l (%sp)+, %a0
     rts
 .endm
 
-    QD_TRAMP qd_trap_erase_rect,  0,  4, qd_handle_erase_rect
-    QD_TRAMP qd_trap_paint_rect,  1,  4, qd_handle_paint_rect
-    QD_TRAMP qd_trap_invert_rect, 2,  4, qd_handle_invert_rect
-    QD_TRAMP qd_trap_fill_rect,   3,  8, qd_handle_fill_rect
-    QD_TRAMP qd_trap_scroll_rect, 4, 12, qd_handle_scroll_rect
-    QD_TRAMP qd_trap_copy_bits,   5, 22, qd_handle_copy_bits
+/* Cursor trap entry: active only when st->hwcur_active != 0 */
+.macro QD_CUR_TRAMP name, idx, arg_bytes, c_fn
+\name:
+    move.l  %a0, -(%sp)
+    movea.l 4(%sp), %a0             /* st */
+    tst.b   14(%a0)                 /* st->hwcur_active */
+    beq.s   1f
+    movea.l (%sp)+, %a0
+    movem.l %d0-%d7/%a0-%a6, -(%sp)
+    pea     68(%sp)
+    move.l  64(%sp), -(%sp)
+    bsr.w   \c_fn
+    addq.l  #8, %sp
+    tst.l   %d0
+    beq.s   2f
+    move.l  64(%sp), (64 + \arg_bytes)(%sp)
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    lea     (4 + \arg_bytes)(%sp), %sp
+    rts
+2:
+    movea.l 60(%sp), %a0
+    move.l  (28 + \idx * 4)(%a0), 60(%sp)
+    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    rts
+1:
+    move.l  (28 + \idx * 4)(%a0), 4(%sp)
+    movea.l (%sp)+, %a0
+    rts
+.endm
+
+    QD_TRAMP     qd_trap_erase_rect,     0,  4, qd_handle_erase_rect
+    QD_TRAMP     qd_trap_paint_rect,     1,  4, qd_handle_paint_rect
+    QD_TRAMP     qd_trap_invert_rect,    2,  4, qd_handle_invert_rect
+    QD_TRAMP     qd_trap_fill_rect,      3,  8, qd_handle_fill_rect
+    QD_TRAMP     qd_trap_scroll_rect,    4, 12, qd_handle_scroll_rect
+    QD_TRAMP     qd_trap_copy_bits,      5, 22, qd_handle_copy_bits
+    QD_CUR_TRAMP qd_trap_init_cursor,    6,  0, qd_cur_init
+    QD_CUR_TRAMP qd_trap_set_cursor,     7,  4, qd_cur_set
+    QD_CUR_TRAMP qd_trap_hide_cursor,    8,  0, qd_cur_hide
+    QD_CUR_TRAMP qd_trap_show_cursor,    9,  0, qd_cur_show
+    QD_CUR_TRAMP qd_trap_shield_cursor, 10,  8, qd_cur_shield
+    QD_CUR_TRAMP qd_trap_obscure_cursor,11,  0, qd_cur_obscure
 
 drvr_prime:
     moveq   #-17, %d0

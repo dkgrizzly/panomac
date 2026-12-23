@@ -84,6 +84,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define IDT_WORD_640X480  0x325CACU
 #define IDT_WORD_1024X768 0x331C8AU
+#define IDT_WORD_800X600  0x371A0AU
 
 #if PANOMAC_UART_DEBUG
 static void uart_putc(char c)
@@ -272,15 +273,16 @@ static uint32_t sum_words(const uint32_t *p, uint32_t nwords)
     return sum;
 }
 
-static void vram_fill_rows(uint32_t y0, uint32_t y1, uint32_t even_pat, uint32_t odd_pat)
+static void vram_fill_rows(uint32_t base_addr, uint32_t y0, uint32_t y1,
+                           uint32_t wpr, uint32_t even_pat, uint32_t odd_pat)
 {
-    volatile uint32_t *vram = (volatile uint32_t *)0x01000000U;
+    volatile uint32_t *vram = (volatile uint32_t *)(uintptr_t)base_addr;
     uint32_t y, x;
 
     for (y = y0; y < y1; y++) {
         uint32_t pat = (y & 1U) ? odd_pat : even_pat;
-        uint32_t base = y * 20U;
-        for (x = 0U; x < 20U; x++)
+        uint32_t base = y * wpr;
+        for (x = 0U; x < wpr; x++)
             vram[base + x] = pat;
     }
 }
@@ -289,7 +291,7 @@ static void fail_halt(const char *msg)
 {
     (void)msg;
     uart_puts(msg);
-    vram_fill_rows(224U, 272U, 0xFFFFFFFFU, 0xFFFFFFFFU);
+    vram_fill_rows(0x01000000U, 224U, 272U, 20U, 0xFFFFFFFFU, 0xFFFFFFFFU);
     GPIO_OUT = 0x71U; /* Red LED on, keep resets released */
     SYS_SCRATCH = 0xDEAD0001U;
     for (;;) {
@@ -355,7 +357,7 @@ void boot_main(void)
     ARIEL_ADDR = 0xFEU;
     ARIEL_DATA = 0xFFU; ARIEL_DATA = 0xFFU; ARIEL_DATA = 0xFFU;
     ARIEL_DATA = 0x00U; ARIEL_DATA = 0x00U; ARIEL_DATA = 0x00U;
-    vram_fill_rows(0U, 480U, 0x55555555U, 0xAAAAAAAAU);
+    vram_fill_rows(0x01000000U, 0U, 480U, 20U, 0x55555555U, 0xAAAAAAAAU);
     SYS_VIDEO = (1U << 3) | 6U;
 
     GPIO_OUT = 0x73U; /* Yellow LED: SPI wakeup & Mac ROM unpack */
@@ -375,17 +377,18 @@ void boot_main(void)
     pram_off = rom_off + 0x0006B000U;
     rd_off   = rom_off + 0x00070000U;
 
-    /* Read PTCF monitor-sense config (4 MB flash config sector overrides packed PTCF) */
+    /* Read PTCF display mode config (4 MB flash config sector overrides packed PTCF) */
     spi_read_flash(ptcf_off, ptcf, 8U);
     if (ptcf[0] == PTCF_MAGIC) {
-        uint32_t cfg_sense = ptcf[1] & 7U;
-        if (cfg_sense == 2U || cfg_sense == 6U)
+        uint32_t cfg_sense = ptcf[1] & 15U;
+        if (cfg_sense == 2U || cfg_sense == 6U || cfg_sense == 10U || cfg_sense == 11U)
             sense = cfg_sense;
     }
     if (rom_off == FLASH_ROM_OFF_4MB) {
         uint32_t *cfg = (uint32_t *)SPI_STAGING;
         spi_read_flash(FLASH_CFG_OFF_4MB, cfg, 272U);
-        if (cfg[0] == PTCF_MAGIC && (cfg[1] == 2U || cfg[1] == 6U)) {
+        if (cfg[0] == PTCF_MAGIC &&
+            (cfg[1] == 2U || cfg[1] == 6U || cfg[1] == 10U || cfg[1] == 11U)) {
             uint32_t exp = cfg[0] + cfg[1] + cfg[2] +
                            ((cfg[2] & 1U) ? sum_words(&cfg[4], 64U) : 0U);
             if (cfg[3] == exp)
@@ -393,10 +396,6 @@ void boot_main(void)
         }
     }
 
-    /* Program ICS307M pixel clock and initialize WM8750BL audio codec */
-    IDT_WORD = (sense == 2U) ? IDT_WORD_1024X768 : IDT_WORD_640X480;
-    while (IDT_STAT & 1U) {
-    }
     wm8750_init();
 
     raw_len = hdr[1];
@@ -512,7 +511,22 @@ void boot_main(void)
     }
 
     BANKB_WLSC = WLSC_MAGIC;
-    SYS_VIDEO = (1U << 3) | (sense & 7U);
+    if ((sense == 10U || sense == 11U) && ((SYS_CTRL & SYS_SLOTC_EN) == 0U))
+        sense = 6U;
+
+    IDT_WORD = (sense == 2U)  ? IDT_WORD_1024X768 :
+               (sense == 11U) ? IDT_WORD_800X600  : IDT_WORD_640X480;
+    while (IDT_STAT & 1U) {
+    }
+
+    if (sense == 10U || sense == 11U) {
+        uint32_t is_800 = (sense == 11U) ? 1U : 0U;
+        vram_fill_rows(0x01F00000U, 0U, is_800 ? 600U : 480U,
+                       is_800 ? 28U : 20U, 0x55555555U, 0xAAAAAAAAU);
+        SYS_VIDEO = (is_800 << 9) | (1U << 8) | (1U << 3) | 7U;
+    } else {
+        SYS_VIDEO = (1U << 3) | (sense & 7U);
+    }
 
     cache_flush_sync();
     GPIO_OUT = 0x72U; /* Green LED: Mac ROM handoff */

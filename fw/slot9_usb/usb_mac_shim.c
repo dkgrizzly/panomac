@@ -315,24 +315,38 @@ static int spi_wait_wip(uint32_t timeout_us)
     }
 }
 
-static void spi_cfg_read(usb9_state_t *st, uint8_t *saved_sense, uint8_t *has_cfg)
+static uint8_t valid_disp_mode(uint8_t m)
+{
+    return (m == 2u || m == 6u || m == 10u || m == 11u) ? 1u : 0u;
+}
+
+static uint8_t active_disp_mode(void)
+{
+    uint32_t sv = SYS_VIDEO_REG;
+    if ((sv & (1u << 8)) != 0u)
+        return (sv & (1u << 9)) ? 11u : 10u;
+    return (uint8_t)(sv & 7u);
+}
+
+static uint8_t spi_cfg_read(usb9_state_t *st, uint8_t *saved_sense, uint8_t *has_cfg)
 {
     uint32_t buf[68];
-    uint8_t active = (uint8_t)(SYS_VIDEO_REG & 7u);
+    uint8_t active = active_disp_mode();
     st->in_poll = 1u;
     uint8_t flash_ok = usb9_spi_read_jedec_4mb();
     if (flash_ok)
         usb9_spi_read_words(FLASH_CFG_OFF_4MB, buf, 68u);
     st->in_poll = 0u;
 
-    if (flash_ok && buf[0] == PTCF_MAGIC && (buf[1] == 2u || buf[1] == 6u) &&
+    if (flash_ok && buf[0] == PTCF_MAGIC && valid_disp_mode((uint8_t)buf[1]) &&
         buf[3] == spi_cfg_checksum(buf)) {
         *saved_sense = (uint8_t)buf[1];
         *has_cfg     = 1u;
     } else {
-        *saved_sense = (active == 2u) ? 2u : 6u;
+        *saved_sense = valid_disp_mode(active) ? active : 6u;
         *has_cfg     = 0u;
     }
+    return flash_ok;
 }
 
 static int spi_cfg_write(usb9_state_t *st, uint8_t sense)
@@ -1425,8 +1439,8 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
 
     if (cs == PANOMAC_CS_SET_SENSE) {
         uint8_t new_sense = pb[28];
-        uint8_t active = (uint8_t)(SYS_VIDEO_REG & 7u);
-        if (new_sense != 2u && new_sense != 6u)
+        uint8_t active = active_disp_mode();
+        if (!valid_disp_mode(new_sense))
             return -50;
         if (spi_cfg_write(st, new_sense) != 0)
             return -20;
@@ -1536,18 +1550,15 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
     if (cs == PANOMAC_CS_GET_CFG) {
         uint8_t saved_sense = 6u;
         uint8_t has_cfg = 0u;
-        spi_cfg_read(st, &saved_sense, &has_cfg);
-        st->in_poll = 1u;
-        uint8_t flash_ok = usb9_spi_read_jedec_4mb();
-        st->in_poll = 0u;
+        uint8_t flash_ok = spi_cfg_read(st, &saved_sense, &has_cfg);
 
         *(uint32_t *)(pb + 28u) = PMCF_MAGIC;
-        pb[32] = (uint8_t)(SYS_VIDEO_REG & 7u);
+        pb[32] = active_disp_mode();
         pb[33] = saved_sense;
         pb[34] = (uint8_t)((((*(volatile uint32_t *)(usb9_sys_base() + 0x0010u) >> 16) & 1u) != 0u) ||
                            st->pram_sw_dirty);
         pb[35] = flash_ok;
-        *(uint32_t *)(pb + 36u) = (1u << 6) | (1u << 2);
+        *(uint32_t *)(pb + 36u) = (1u << 11) | (1u << 10) | (1u << 6) | (1u << 2);
         pb[40] = has_cfg;
         pb[41] = PANOMAC_UART_DEBUG ? pm_dbg_enabled(usb9_sys_base()) : 0xFFu;
         return 0;

@@ -25,11 +25,11 @@ _start:
     clr.l   (%a0)+
     dbf     %d0, 1b
 
-    /* _SReadDrvrName (d0 = 25, _SlotManager = 0xA06E) for dynamic slot, sRsrcId $80 */
+    /* _SReadDrvrName (d0 = 25, _SlotManager = 0xA06E) for dynamic slot, sRsrcId $82 (.PanoQD) */
     lea     280(%sp), %a0
     move.l  %sp, 0(%a0)             /* spResult = name_buf */
     move.b  0(%a5), 49(%a0)         /* spSlot = seSlot */
-    move.b  #0x80, 50(%a0)          /* spId   = 0x80 */
+    move.b  #0x82, 50(%a0)          /* spId   = 0x82 */
     moveq   #25, %d0
     .short  0xA06E
     tst.w   %d0
@@ -38,7 +38,7 @@ _start:
     lea     256(%sp), %a2           /* local_se */
     lea     336(%sp), %a1           /* io_pb */
     move.b  0(%a5), 0(%a2)          /* seSlot */
-    move.b  #0x80, 1(%a2)           /* seRsrcId */
+    move.b  #0x82, 1(%a2)           /* seRsrcId */
     move.l  %sp, 12(%a2)            /* seDevice name ptr */
     clr.b   16(%a2)
 

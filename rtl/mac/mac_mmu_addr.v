@@ -57,7 +57,14 @@ module mac_mmu_addr (
     task translate_iici_ram;
         input [24:0] log_addr;
         begin
-            if (log_addr < b_main_end) begin
+            if (vram_32k == 5'd0) begin
+                if (log_addr < 25'h180_0000) begin
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = log_addr;
+                end else begin
+                    sel_berr = 1'b1;
+                end
+            end else if (log_addr < b_main_end) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = 25'h100_0000 + log_addr;
             end else if (log_addr < a_end) begin
@@ -212,7 +219,7 @@ module mac_mmu_addr (
                     // $00C0_8000 - $00CF_7FFF: 960 KB Slot $C VRAM -> LPDDR $01F0_0000..$01FE_FFFF
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {5'b1_1111, sc_vram_blk24, a24[14:0]};
-                end else if (mmu_active && (a24[23:20] == 4'hB)) begin
+                end else if (mmu_active && (vram_32k != 5'd0) && (a24[23:20] == 4'hB)) begin
                     translate_rbv_vram(a24[19:0]);
                 end else begin
                     sel_berr = 1'b1;
@@ -291,7 +298,7 @@ module mac_mmu_addr (
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1110, cpu_addr[15:0]};
                 is_wp      = rom_wp;
-            end else if (mmu_active && (cpu_addr[31:20] == 12'hFBB)) begin
+            end else if (mmu_active && (vram_32k != 5'd0) && (cpu_addr[31:20] == 12'hFBB)) begin
                 // $FBB0_0000 - $FBBF_FFFF: Logical RBV Slot $0 VRAM -> Bank A physical $0000_0000
                 translate_rbv_vram(cpu_addr[19:0]);
             end else begin

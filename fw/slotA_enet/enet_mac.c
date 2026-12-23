@@ -283,6 +283,14 @@ static int enet_translate_span(uint32_t log_addr, uint32_t span_bytes,
         return 0;
     }
 
+    if (vram_32k == 0u) {
+        if ((a + span_bytes) <= 0x01800000u) {
+            *phys_out = a;
+            return 1;
+        }
+        return 0;
+    }
+
     uint32_t b_main_end = 0x00800000u - vram_bytes;
     uint32_t a_end      = 0x01800000u - (vram_bytes << 1);
     uint32_t ram_top    = 0x01800000u - vram_bytes;

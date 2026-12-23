@@ -494,7 +494,21 @@ $(BUILD_DIR)/slotC_drvr.elf: $(BUILD_DIR) $(SLOTC_DRVR_SRCS) fw/slotC_qd/qd_stat
 $(BUILD_DIR)/slotC_drvr.bin: $(BUILD_DIR)/slotC_drvr.elf
 	$(M68K_OBJCOPY) -O binary -j .text $< $@
 
-$(BUILD_DIR)/slotC_decl.bin: $(BUILD_DIR)/slotC_primary.bin $(BUILD_DIR)/slotC_secondary.bin $(BUILD_DIR)/slotC_drvr.bin tools/mk_decl_rom.py
+SLOTC_VID_SRCS := \
+	fw/slotC_qd/slotC_vid_drvr.S \
+	fw/slotC_qd/vid_drvr.c
+
+$(BUILD_DIR)/slotC_vid_drvr.elf: $(BUILD_DIR) $(SLOTC_VID_SRCS) fw/slotC_qd/slotC_vid_drvr.ld
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/slotC_qd/slotC_vid_drvr.ld $(SLOTC_VID_SRCS) -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/slotC_vid_drvr.bin: $(BUILD_DIR)/slotC_vid_drvr.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/slotC_decl.bin: $(BUILD_DIR)/slotC_primary.bin $(BUILD_DIR)/slotC_secondary.bin $(BUILD_DIR)/slotC_drvr.bin $(BUILD_DIR)/slotC_vid_drvr.bin tools/mk_decl_rom.py
 	$(PYTHON) tools/mk_decl_rom.py \
 		--board-name "PanoLogic G1 QuickDraw Blitter" \
 		--board-id 0xC100 \
@@ -509,6 +523,7 @@ $(BUILD_DIR)/slotC_decl.bin: $(BUILD_DIR)/slotC_primary.bin $(BUILD_DIR)/slotC_s
 		--primary $(BUILD_DIR)/slotC_primary.bin \
 		--secondary $(BUILD_DIR)/slotC_secondary.bin \
 		--driver $(BUILD_DIR)/slotC_drvr.bin \
+		--vid-driver $(BUILD_DIR)/slotC_vid_drvr.bin \
 		-o $@
 
 slotC-decl: $(BUILD_DIR)/slotC_decl.bin
@@ -546,6 +561,27 @@ $(BUILD_DIR)/mac_iici_flash_blitter.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/sl
 	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/dummy_bit.bin --rom $(MAC_ROM) \
 		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin \
 		--romdisk $(BUILD_DIR)/blt_test.img --pad-4mb -o $@
+
+$(BUILD_DIR)/mac_iici_flash_sc640.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --mon-sense 10 --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
+
+$(BUILD_DIR)/mac_iici_flash_sc800.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --mon-sense 11 --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
+
+test-slotc-video-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_sc640.bin $(BUILD_DIR)/mac_iici_flash_sc800.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_slotc_video.cpp
+	@mkdir -p $(BUILD_DIR)/obj_scvid
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot.hex"' \
+		--top-module panomac_sim_top -Mdir $(BUILD_DIR)/obj_scvid \
+		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
+		sim/verilator/tb_panomac_slotc_video.cpp
+	$(BUILD_DIR)/obj_scvid/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_sc640.bin 640 $(BUILD_DIR)/sc_640x480.ppm
+	$(BUILD_DIR)/obj_scvid/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_sc800.bin 800 $(BUILD_DIR)/sc_800x600.ppm
 
 test-blitter-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_blitter.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_blitter.cpp
 	@mkdir -p $(BUILD_DIR)/obj_blt

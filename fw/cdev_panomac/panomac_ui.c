@@ -318,6 +318,26 @@ static void set_ditem_enabled(void *dlog, int16_t item_no, uint8_t is_ctrl, uint
     mac_set_ditem(dlog, item_no, new_type, ih, &box);
 }
 
+static int16_t mode_to_row(uint8_t mode)
+{
+    switch (mode) {
+    case 2u:  return 1;
+    case 10u: return 2;
+    case 11u: return 3;
+    default:  return 0;
+    }
+}
+
+static uint8_t row_to_mode(int16_t row)
+{
+    switch (row) {
+    case 1:  return 2u;
+    case 2:  return 10u;
+    case 3:  return 11u;
+    default: return 6u;
+    }
+}
+
 static void update_idle_status(const pcd_state_t *st)
 {
     if (!st->detected) {
@@ -334,8 +354,12 @@ static void update_idle_status(const pcd_state_t *st)
         set_status_cstr(st, "PRAM has unsaved changes.");
     } else if (st->active_sense == 2u) {
         set_status_cstr(st, "Active: 512x384 (2x)");
+    } else if (st->active_sense == 10u) {
+        set_status_cstr(st, "Active: 640x480 (Slot C)");
+    } else if (st->active_sense == 11u) {
+        set_status_cstr(st, "Active: 800x600 (Slot C)");
     } else {
-        set_status_cstr(st, "Active: 640x480");
+        set_status_cstr(st, "Active: 640x480 (RBV)");
     }
 }
 
@@ -399,7 +423,7 @@ static int query_driver_cfg(int16_t ref_num, uint8_t *active, uint8_t *saved,
     return 0;
 }
 
-static int query_qd_cfg(int16_t qd_ref, uint8_t *qd_enabled)
+static int query_qd_cfg(int16_t qd_ref, uint8_t *qd_enabled, uint8_t *hwcur_enabled)
 {
     uint8_t p[22];
     for (uint32_t i = 0u; i < 22u; i++)
@@ -410,6 +434,15 @@ static int query_qd_cfg(int16_t qd_ref, uint8_t *qd_enabled)
         return -1;
     if (qd_enabled)
         *qd_enabled = p[4] ? 1u : 0u;
+    if (hwcur_enabled) {
+        for (uint32_t i = 0u; i < 22u; i++)
+            p[i] = 0u;
+        if (mac_pb_ctl_status(qd_ref, PANOMAC_CS_QD_HWCUR_GET, p, 0u) == 0 &&
+            *(uint32_t *)p == PMQD_MAGIC)
+            *hwcur_enabled = p[4] ? 1u : 0u;
+        else
+            *hwcur_enabled = 0u;
+    }
     return 0;
 }
 
@@ -418,11 +451,18 @@ static void refresh_qd_ui(const pcd_state_t *st)
     int16_t itype = 0;
     void **ih = 0;
     mac_rect_t box;
-    int16_t item_no = (int16_t)(st->num_items + ITEM_QD_ACCEL);
-    mac_get_ditem(st->dlog, item_no, &itype, &ih, &box);
+    int16_t item_qd = (int16_t)(st->num_items + ITEM_QD_ACCEL);
+    mac_get_ditem(st->dlog, item_qd, &itype, &ih, &box);
     if (ih)
         mac_set_ctl_value(ih, st->qd_enabled ? 1 : 0);
-    set_ditem_enabled(st->dlog, item_no, 1u, (st->detected && st->qd_detected) ? 1u : 0u);
+    set_ditem_enabled(st->dlog, item_qd, 1u, (st->detected && st->qd_detected) ? 1u : 0u);
+
+    int16_t item_hc = (int16_t)(st->num_items + ITEM_HW_CURSOR);
+    ih = 0;
+    mac_get_ditem(st->dlog, item_hc, &itype, &ih, &box);
+    if (ih)
+        mac_set_ctl_value(ih, st->hwcur_enabled ? 1 : 0);
+    set_ditem_enabled(st->dlog, item_hc, 1u, (st->detected && st->qd_detected) ? 1u : 0u);
 }
 
 static void refresh_dbg_ui(const pcd_state_t *st)
@@ -451,16 +491,17 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
     st->num_items    = num_items;
     st->dlog         = dlog;
     st->list_h       = 0;
-    st->detected     = 0u;
-    st->qd_detected  = 0u;
-    st->qd_enabled   = 0u;
-    st->dbg_avail    = 0u;
-    st->dbg_enabled  = 0u;
-    st->active_sense = 6u;
-    st->saved_sense  = 6u;
-    st->pram_dirty   = 0u;
-    st->flash_ok     = 0u;
-    st->sel_row      = -1;
+    st->detected      = 0u;
+    st->qd_detected   = 0u;
+    st->qd_enabled    = 0u;
+    st->hwcur_enabled = 0u;
+    st->dbg_avail     = 0u;
+    st->dbg_enabled   = 0u;
+    st->active_sense  = 6u;
+    st->saved_sense   = 6u;
+    st->pram_dirty    = 0u;
+    st->flash_ok      = 0u;
+    st->sel_row       = -1;
 
     int16_t ref = 0;
     if (mac_pb_open(drv_name, &ref) == 0 &&
@@ -469,12 +510,12 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
                          &st->dbg_avail, &st->dbg_enabled) == 0) {
         st->ref_num  = ref;
         st->detected = 1u;
-        st->sel_row  = (st->saved_sense == 2u) ? 1 : 0;
+        st->sel_row  = mode_to_row(st->saved_sense);
     }
 
     int16_t qd_ref = 0;
     if (st->detected && mac_pb_open(qd_name, &qd_ref) == 0 &&
-        query_qd_cfg(qd_ref, &st->qd_enabled) == 0) {
+        query_qd_cfg(qd_ref, &st->qd_enabled, &st->hwcur_enabled) == 0) {
         st->qd_ref_num  = qd_ref;
         st->qd_detected = 1u;
     }
@@ -500,11 +541,15 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
 
     st->list_h = mac_lnew(&rview, &bounds, csize, dlog, 1u, 1u);
     if (st->list_h) {
-        static const char r0[] = "640 x 480 (13\" RGB)";
-        static const char r1[] = "512 x 384 (12\" RGB, 2x)";
-        (void)mac_ladd_row(2, 0, st->list_h);
+        static const char r0[] = "640 x 480 (RBV 8-bit)";
+        static const char r1[] = "512 x 384 (RBV 2x)";
+        static const char r2[] = "640 x 480 (Slot C 16-bit)";
+        static const char r3[] = "800 x 600 (Slot C 16-bit)";
+        (void)mac_ladd_row(4, 0, st->list_h);
         mac_lset_cell(r0, (int16_t)(sizeof(r0) - 1u), 0x00000000u, st->list_h);
         mac_lset_cell(r1, (int16_t)(sizeof(r1) - 1u), 0x00010000u, st->list_h);
+        mac_lset_cell(r2, (int16_t)(sizeof(r2) - 1u), 0x00020000u, st->list_h);
+        mac_lset_cell(r3, (int16_t)(sizeof(r3) - 1u), 0x00030000u, st->list_h);
         if (st->detected) {
             mac_lset_select(1u, ((uint32_t)(uint16_t)st->sel_row) << 16, st->list_h);
         } else {
@@ -545,20 +590,21 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
 
         uint32_t cell = 0u;
         int16_t new_row = st->sel_row;
-        if (mac_lget_select(1u, &cell, st->list_h)) {
-            int16_t r0 = (int16_t)(cell >> 16);
-            uint32_t c2 = 0x00010000u;
-            if (r0 == 0 && mac_lget_select(0u, &c2, st->list_h)) {
-                new_row = (st->sel_row == 0) ? 1 : 0;
-            } else {
-                new_row = (r0 == 1) ? 1 : 0;
+        while (mac_lget_select(1u, &cell, st->list_h)) {
+            int16_t r = (int16_t)(cell >> 16);
+            if (r != st->sel_row) {
+                new_row = r;
+                break;
             }
+            cell += 0x00010000u;
         }
-        for (int16_t r = 0; r < 2; r++)
+        if (new_row < 0 || new_row > 3)
+            new_row = 0;
+        for (int16_t r = 0; r < 4; r++)
             mac_lset_select((r == new_row) ? 1u : 0u, ((uint32_t)(uint16_t)r) << 16, st->list_h);
 
         if (new_row != st->sel_row) {
-            uint8_t want_sense = (new_row == 1) ? 2u : 6u;
+            uint8_t want_sense = row_to_mode(new_row);
             uint8_t p[22];
             for (uint32_t i = 0u; i < 22u; i++)
                 p[i] = 0u;
@@ -597,6 +643,21 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
             set_hint_cstr(st, want ? "QuickDraw accel ON." : "QuickDraw accel OFF.");
         } else {
             set_hint_cstr(st, "QD accel update failed!");
+        }
+    } else if (local_item == ITEM_HW_CURSOR && st->qd_detected) {
+        uint8_t want = st->hwcur_enabled ? 0u : 1u;
+        uint8_t p[22];
+        for (uint32_t i = 0u; i < 22u; i++)
+            p[i] = 0u;
+        p[0] = want;
+        if (mac_pb_ctl_status(st->qd_ref_num, PANOMAC_CS_QD_HWCUR_SET, p, 1u) == 0) {
+            st->hwcur_enabled = want;
+            st->pram_dirty = (mac_pb_ctl_status(st->ref_num, PANOMAC_CS_SAVE_PRAM, 0, 1u) == 0) ? 0u : 1u;
+            refresh_qd_ui(st);
+            update_idle_status(st);
+            set_hint_cstr(st, want ? "Hardware cursor ON." : "Hardware cursor OFF.");
+        } else {
+            set_hint_cstr(st, "HW cursor update failed!");
         }
     } else if (local_item == ITEM_UART_DBG && st->dbg_avail) {
         uint8_t want = st->dbg_enabled ? 0u : 1u;

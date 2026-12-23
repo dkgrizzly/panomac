@@ -253,14 +253,18 @@ module tb_mac_mmu_pmmu;
         mmu_cpu_addr = 32'h00B0_8000; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h000_0000) begin $display("FAIL 24b mmu vram=%x", lpddr_addr); $finish; end
 
-        // Zero RBV VRAM (mon_sense=7, full 24 MB contiguous RAM across Bank B + Bank A)
+        // Zero RBV VRAM (mon_sense=7, linear 24 MB contiguous RAM: Bank A + Bank B)
         mmu_active = 1'b1; vram_32k = 5'd0; mmu_32bit = 1'b1;
         mmu_cpu_addr = 32'h0000_0000; #1;
-        if (!sel_lpddr || lpddr_addr !== 25'h100_0000) begin $display("FAIL 0vram bankB=%x", lpddr_addr); $finish; end
-        mmu_cpu_addr = 32'h0080_0000; #1;
         if (!sel_lpddr || lpddr_addr !== 25'h000_0000) begin $display("FAIL 0vram bankA=%x", lpddr_addr); $finish; end
-        mmu_cpu_addr = 32'h017F_FFFC; #1;
-        if (!sel_lpddr || lpddr_addr !== 25'h0FF_FFFC) begin $display("FAIL 0vram top=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h00FF_FFFF; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h0FF_FFFF) begin $display("FAIL 0vram bankA top=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h0100_0000; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h100_0000) begin $display("FAIL 0vram bankB=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'h017F_FFE4; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h17F_FFE4) begin $display("FAIL 0vram fp=%x", lpddr_addr); $finish; end
+        mmu_cpu_addr = 32'hFBB0_8000; #1;
+        if (!sel_berr) begin $display("FAIL 0vram rbv berr"); $finish; end
         mmu_active = 1'b0; vram_32k = 5'd0; mmu_32bit = 1'b1;
 
         // --- PMMU Stub counter checks ---

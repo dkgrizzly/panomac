@@ -18,16 +18,19 @@
 #define ITEM_HINT        11
 #define ITEM_QD_ACCEL    12
 #define ITEM_UART_DBG    13
+#define ITEM_HW_CURSOR   14
 
-#define PMCF_MAGIC           0x504D4346u
-#define PMQD_MAGIC           0x504D5144u
-#define PANOMAC_CS_GET_CFG   0x5001u
-#define PANOMAC_CS_SET_SENSE 0x5002u
-#define PANOMAC_CS_SAVE_PRAM 0x5003u
-#define PANOMAC_CS_SET_DBG   0x5004u
-#define PANOMAC_CS_QD_GET    0x5010u
-#define PANOMAC_CS_QD_SET    0x5011u
-#define SD_RESTART           2u
+#define PMCF_MAGIC             0x504D4346u
+#define PMQD_MAGIC             0x504D5144u
+#define PANOMAC_CS_GET_CFG     0x5001u
+#define PANOMAC_CS_SET_SENSE   0x5002u
+#define PANOMAC_CS_SAVE_PRAM   0x5003u
+#define PANOMAC_CS_SET_DBG     0x5004u
+#define PANOMAC_CS_QD_GET      0x5010u
+#define PANOMAC_CS_QD_SET      0x5011u
+#define PANOMAC_CS_QD_HWCUR_GET 0x5012u
+#define PANOMAC_CS_QD_HWCUR_SET 0x5013u
+#define SD_RESTART             2u
 
 typedef struct __attribute__((packed)) {
     int16_t top;
@@ -50,6 +53,7 @@ typedef struct {
     uint8_t       detected;
     uint8_t       qd_detected;
     uint8_t       qd_enabled;
+    uint8_t       hwcur_enabled;
     uint8_t       dbg_avail;
     uint8_t       dbg_enabled;
     uint8_t       active_sense;

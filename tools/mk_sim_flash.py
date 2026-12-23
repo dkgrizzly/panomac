@@ -34,8 +34,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Pack ROM payload into 1 MB SPI flash image.")
     ap.add_argument("input", help="Input raw ROM binary")
     ap.add_argument("-o", "--output", required=True, help="Output 1 MB SPI flash binary")
-    ap.add_argument("--mon-sense", type=int, choices=[2, 6], default=None,
-                    help="Optional Apple monitor sense (2=512x384@1024x768, 6=640x480) written to PTCF at 0x0FA000")
+    ap.add_argument("--mon-sense", type=int, choices=[2, 6, 10, 11], default=None,
+                    help="Optional display mode (2=512x384@1024x768, 6=640x480 RBV, 10=640x480 SlotC, 11=800x600 SlotC) written to PTCF at 0x0FA000")
     ap.add_argument("--slot9", default=None, help="Optional Slot $9 Decl ROM binary")
     ap.add_argument("--slotA", default=None, help="Optional Slot $A Decl ROM binary")
     ap.add_argument("--slotC", default=None, help="Optional Slot $C Decl ROM binary")

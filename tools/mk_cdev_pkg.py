@@ -38,21 +38,22 @@ def pstr(b: bytes) -> bytes:
 
 
 def build_ditl(x_offset: int = 0) -> bytes:
-    """Build Classic Mac DITL for PanoMac UI items 1..12 (Display, PRAM, RAM Disk, and QD Accel)."""
+    """Build Classic Mac DITL for PanoMac UI items 1..14 (Display, PRAM, RAM Disk, QD Accel, HW Cursor)."""
     items = [
-        ((4, 98 + x_offset, 18, 312 + x_offset), 0x88, b"PanoMac Display & PRAM"),
-        ((20, 98 + x_offset, 33, 240 + x_offset), 0x88, b"Monitor Resolution:"),
-        ((35, 98 + x_offset, 72, 312 + x_offset), 0x00, b""),
-        ((75, 98 + x_offset, 89, 312 + x_offset), 0x88, b"Status"),
-        ((92, 98 + x_offset, 111, 198 + x_offset), 0x04, b"Save PRAM"),
-        ((92, 210 + x_offset, 111, 312 + x_offset), 0x04, b"Restart Now"),
-        ((133, 98 + x_offset, 147, 312 + x_offset), 0x88, b"RAM Disk:"),
-        ((150, 98 + x_offset, 169, 164 + x_offset), 0x04, b"Mount"),
-        ((150, 172 + x_offset, 169, 238 + x_offset), 0x04, b"Erase"),
-        ((150, 246 + x_offset, 169, 312 + x_offset), 0x04, b"Reload"),
-        ((173, 98 + x_offset, 189, 312 + x_offset), 0x88, b"Changes apply on Restart."),
-        ((114, 98 + x_offset, 130, 214 + x_offset), 0x05, b"QD Acceleration"),
-        ((114, 218 + x_offset, 130, 312 + x_offset), 0x05, b"UART Debug"),
+        ((4, 98 + x_offset, 17, 312 + x_offset), 0x88, b"PanoMac Display & PRAM"),
+        ((18, 98 + x_offset, 31, 240 + x_offset), 0x88, b"Monitor Resolution:"),
+        ((32, 98 + x_offset, 82, 312 + x_offset), 0x00, b""),
+        ((84, 98 + x_offset, 98, 312 + x_offset), 0x88, b"Status"),
+        ((100, 98 + x_offset, 118, 198 + x_offset), 0x04, b"Save PRAM"),
+        ((100, 210 + x_offset, 118, 312 + x_offset), 0x04, b"Restart Now"),
+        ((140, 98 + x_offset, 154, 312 + x_offset), 0x88, b"RAM Disk:"),
+        ((156, 98 + x_offset, 175, 164 + x_offset), 0x04, b"Mount"),
+        ((156, 172 + x_offset, 175, 238 + x_offset), 0x04, b"Erase"),
+        ((156, 246 + x_offset, 175, 312 + x_offset), 0x04, b"Reload"),
+        ((178, 98 + x_offset, 194, 312 + x_offset), 0x88, b"Changes apply on Restart."),
+        ((121, 98 + x_offset, 137, 166 + x_offset), 0x05, b"QD Accel"),
+        ((121, 246 + x_offset, 137, 312 + x_offset), 0x05, b"Debug"),
+        ((121, 168 + x_offset, 137, 244 + x_offset), 0x05, b"HW Cursor"),
     ]
     out = bytearray(struct.pack(">H", len(items) - 1))
     for rect, kind, text in items:
