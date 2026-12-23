@@ -738,8 +738,11 @@ int16_t usb9_ramdisk_status_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
     if (flash_blks > 0u)                  flags |= (1u << 3);
     if (mounted && drv->drv_num == MAC_BOOT_DRIVE) flags |= (1u << 4);
 
+    uint16_t cur_blks = ((reg & SYS_RD_FLAG_LOADED) != 0u)
+                      ? (uint16_t)(reg & SYS_RD_BLKS_MASK)
+                      : 0u;
     *(uint32_t *)(pb + 28u) = PMRD_MAGIC;
-    *(uint16_t *)(pb + 32u) = (uint16_t)(reg & SYS_RD_BLKS_MASK);
+    *(uint16_t *)(pb + 32u) = cur_blks;
     pb[34] = flags;
     pb[35] = 0u;
     *(int16_t *)(pb + 36u)  = drv ? drv->drv_num : 0;
@@ -752,13 +755,22 @@ int16_t usb9_ramdisk_ctl_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
     if (cs == PANOMAC_CS_RD_ENABLE) {
         uint16_t want_blks = *(uint16_t *)(pb + 28u);
         uint32_t reg = SYS_ROMDISK_REG;
-        if (want_blks == 0u && (reg & SYS_RD_FLAG_FLASH) != 0u && (reg & SYS_RD_FLAG_LOADED) == 0u) {
-            if (usb9_ramdisk_load_from_flash(st) == 0)
-                reg = SYS_ROMDISK_REG;
+        uint32_t blks;
+        if ((reg & SYS_RD_FLAG_LOADED) == 0u) {
+            /* Deferred flash image was NOT requested via 'R': initialize a clean RAM disk */
+            uint32_t sys_base = usb9_sys_base();
+            SYS_RD_PAGE_REG = 0u;
+            volatile uint32_t *w32 = (volatile uint32_t *)(uintptr_t)(sys_base + 0x8000u);
+            for (uint32_t w = 0u; w < 512u; w++)
+                w32[w] = 0u;
+            blks = (want_blks > 0u && want_blks <= SYS_RD_MAX_BLOCKS)
+                 ? (uint32_t)want_blks
+                 : SYS_RD_MAX_BLOCKS;
+        } else {
+            blks = (want_blks > 0u && want_blks <= SYS_RD_MAX_BLOCKS)
+                 ? (uint32_t)want_blks
+                 : ((reg & SYS_RD_BLKS_MASK) ? (reg & SYS_RD_BLKS_MASK) : SYS_RD_MAX_BLOCKS);
         }
-        uint32_t blks = (want_blks > 0u && want_blks <= SYS_RD_MAX_BLOCKS)
-                      ? (uint32_t)want_blks
-                      : ((reg & SYS_RD_BLKS_MASK) ? (reg & SYS_RD_BLKS_MASK) : SYS_RD_MAX_BLOCKS);
 
         SYS_ROMDISK_REG = (reg & SYS_RD_FLAG_FLASH) | SYS_RD_FLAG_LOADED | SYS_RD_FLAG_ACTIVE | blks;
 
@@ -790,6 +802,45 @@ int16_t usb9_ramdisk_ctl_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
     }
 
     return -17;
+}
+
+void usb9_ramdisk_init_icon(uint32_t out[69])
+{
+    static const uint32_t pat[16] = {
+        0x00000000u, /* 0: blank */
+        0x3FFFFFC0u, /* 1: y=2, mask[2] */
+        0x20000020u, /* 2: y=3 */
+        0x23FFFC18u, /* 3: y=4 */
+        0x22000404u, /* 4: y=5,8 */
+        0x22038404u, /* 5: y=6,7 */
+        0x23FFFC04u, /* 6: y=9 */
+        0x20000004u, /* 7: y=10,11,26..28 */
+        0x23FFFFC4u, /* 8: y=12,25 */
+        0x22000044u, /* 9: y=13,14,24 */
+        0x223C3C44u, /* 10: y=15 chip notch */
+        0x22FFFE44u, /* 11: y=16,18,20,22 chip pins */
+        0x223FFC44u, /* 12: y=17,19,21,23 chip body */
+        0x3FFFFFFCu, /* 13: y=29, mask[5..29] */
+        0x3FFFFFE0u, /* 14: mask[3] */
+        0x3FFFFFF8u  /* 15: mask[4] */
+    };
+    static const uint8_t ico_map[28] = {
+        1u, 2u, 3u, 4u, 5u, 5u, 4u, 6u,
+        7u, 7u, 8u, 9u, 9u, 10u, 11u, 12u,
+        11u, 12u, 11u, 12u, 11u, 12u, 9u, 8u,
+        7u, 7u, 7u, 13u
+    };
+    static const uint8_t loc_str[17] = "\x10PanoMac RAM Disk";
+
+    for (uint32_t i = 0u; i < 64u; i++)
+        out[i] = 0u;
+    for (uint32_t y = 2u; y < 30u; y++) {
+        out[y]      = pat[ico_map[y - 2u]];
+        out[32u + y] = pat[(y == 2u) ? 1u : (y == 3u) ? 14u : (y == 4u) ? 15u : 13u];
+    }
+    uint8_t *s = (uint8_t *)&out[64];
+    for (uint32_t i = 0u; i < 17u; i++)
+        s[i] = loc_str[i];
 }
 
 #endif /* !HOST_UNIT_TEST */

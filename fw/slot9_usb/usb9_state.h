@@ -280,6 +280,7 @@ typedef struct usb9_state {
     usb9_scsi_ctx_t  scsi;
     usb9_fcache_t    fcache;
     usb9_fpu_ctx_t   fpu;
+    uint32_t         rd_icon[69];
     uint8_t          rx_buf[64];
     uint8_t          sec_buf[512];
 } usb9_state_t;

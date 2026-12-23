@@ -31,6 +31,7 @@ void    usb9_ramdisk_cold_init(void);
 uint8_t usb9_ramdisk_has_hfs(usb9_state_t *st);
 uint8_t usb9_check_r_key_startup(usb9_state_t *st);
 int     usb9_ramdisk_load_from_flash(usb9_state_t *st);
+void    usb9_ramdisk_init_icon(uint32_t out[69]);
 void    usb9_ramdisk_on_key(usb9_state_t *st, uint8_t usage, uint8_t down);
 void    usb9_ramdisk_vbl_prompt(usb9_state_t *st);
 int16_t usb9_ramdisk_status_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb);

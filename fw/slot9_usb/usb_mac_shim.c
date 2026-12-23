@@ -1509,6 +1509,13 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
         return 0;
     case 21u: /* DriveIcon */
     case 22u: /* MediaIcon */
+        if (drv && drv->is_romdisk) {
+            if ((uint8_t)(st->rd_icon[64] >> 24) == 0u)
+                usb9_ramdisk_init_icon(st->rd_icon);
+            *(uint32_t *)(pb + 28u) = (uint32_t)(uintptr_t)st->rd_icon;
+            return 0;
+        }
+        return -17;
     default:
         return -17; /* controlErr */
     }
