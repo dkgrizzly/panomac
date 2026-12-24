@@ -71,7 +71,10 @@
 #define QD_TRAP_SHOW_CURSOR    9u
 #define QD_TRAP_SHIELD_CURSOR  10u
 #define QD_TRAP_OBSCURE_CURSOR 11u
-#define QD_TRAP_COUNT          12u
+#define QD_TRAP_FRAME_RECT     12u
+#define QD_TRAP_LINE_TO        13u
+#define QD_TRAP_LINE           14u
+#define QD_TRAP_COUNT          15u
 
 typedef struct {
     uint32_t magic;                     /* +0:   0x504D5144 'PMQD' */
@@ -89,18 +92,30 @@ typedef struct {
     int16_t  last_mx;                   /* +20 */
     int16_t  last_my;                   /* +22 */
     uint32_t orig_jcrsrtask;            /* +24:  Saved jCrsrTask ($08EE) */
-    uint32_t orig_trap[QD_TRAP_COUNT];  /* +28..75 */
-    uint16_t stub_code[QD_TRAP_COUNT][6]; /* +76..219 */
-    uint16_t jcrsr_stub[6];             /* +220..231 */
-    uint8_t  vbl_task[18];              /* +232..249: Mac OS VBLTask (14B) + st (4B) */
-    uint16_t pad250;                    /* +250..251 */
-    uint32_t ops_fill;                  /* +252 */
-    uint32_t ops_blit;                  /* +256 */
-    uint32_t ops_expand;                /* +260 */
-    uint32_t ops_fallback;              /* +264 */
-    uint32_t ops_scale;                 /* +268 */
-    uint32_t ops_arith;                 /* +272 */
-    uint32_t ops_yuv;                   /* +276 */
+    uint32_t orig_trap[QD_TRAP_COUNT];  /* +28..87 */
+    uint16_t stub_code[QD_TRAP_COUNT][6]; /* +88..267 */
+    uint16_t jcrsr_stub[6];             /* +268..279 */
+    uint8_t  vbl_task[18];              /* +280..297: Mac OS VBLTask (14B) + st (4B) */
+    uint16_t pad298;                    /* +298..299 */
+    uint32_t ops_fill;                  /* +300 */
+    uint32_t ops_blit;                  /* +304 */
+    uint32_t ops_expand;                /* +308 */
+    uint32_t ops_fallback;              /* +312 */
+    uint32_t ops_scale;                 /* +316 */
+    uint32_t ops_arith;                 /* +320 */
+    uint32_t ops_yuv;                   /* +324 */
+    int32_t  c2i_fg_seed;               /* +328: 1-entry FG Color2Index cache */
+    uint16_t c2i_fg_r;                  /* +332 */
+    uint16_t c2i_fg_g;                  /* +334 */
+    uint16_t c2i_fg_b;                  /* +336 */
+    uint8_t  c2i_fg_idx;                /* +338 */
+    uint8_t  c2i_fg_valid;              /* +339 */
+    int32_t  c2i_bg_seed;               /* +340: 1-entry BG Color2Index cache */
+    uint16_t c2i_bg_r;                  /* +344 */
+    uint16_t c2i_bg_g;                  /* +346 */
+    uint16_t c2i_bg_b;                  /* +348 */
+    uint8_t  c2i_bg_idx;                /* +350 */
+    uint8_t  c2i_bg_valid;              /* +351 */
 } qd_state_t;
 
 #endif

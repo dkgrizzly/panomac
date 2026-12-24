@@ -15,11 +15,21 @@ FW_FLASH_OFFSET = 0x0C0000
 FLASH_SIZE = 1024 * 1024
 
 
+try:
+    import lz4.block as _lz4_block
+except ImportError:
+    _lz4_block = None
+
+
 def lz4_compress_block(src: bytes) -> bytes:
-    """Clean-room pure-Python LZ4 raw block compressor (compatible with standard LZ4 block decoder)."""
+    """Clean-room LZ4 raw block compressor (uses lz4.block HC when installed)."""
     n = len(src)
     if n == 0:
         return b""
+    if _lz4_block is not None:
+        comp = _lz4_block.compress(src, mode="high_compression", compression=12, store_size=False)
+        if _lz4_block.decompress(comp, uncompressed_size=n) == src:
+            return comp
     if n < 13:
         # Emit single literal sequence
         out = bytearray()

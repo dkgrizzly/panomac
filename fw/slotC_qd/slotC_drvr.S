@@ -19,6 +19,9 @@ _drvr_start:
 
 drvr_open:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
+    pea     qd_trap_line(%pc)
+    pea     qd_trap_line_to(%pc)
+    pea     qd_trap_frame_rect(%pc)
     pea     qd_trap_obscure_cursor(%pc)
     pea     qd_trap_shield_cursor(%pc)
     pea     qd_trap_show_cursor(%pc)
@@ -36,7 +39,7 @@ drvr_open:
     move.l  %a1, -(%sp)             /* dce_ptr */
     move.l  %a0, -(%sp)             /* pb_ptr */
     bsr.w   qd_driver_open
-    lea     64(%sp), %sp
+    lea     76(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
     rts
@@ -84,23 +87,23 @@ qd_jcrsrtask_tramp:
     tst.b   0x08CD                  /* CrsrBusy */
     bne.s   1f
     movea.l (%sp)+, %a0
-    movem.l %d0-%d7/%a0-%a6, -(%sp) /* 60 B saved regs */
-    pea     68(%sp)                 /* args_ptr */
-    move.l  64(%sp), -(%sp)         /* st */
+    movem.l %d0-%d2/%a0-%a1, -(%sp) /* 20 B saved caller-clobbered C ABI regs */
+    pea     28(%sp)                 /* args_ptr */
+    move.l  24(%sp), -(%sp)         /* st (shifted +4 after pea) */
     bsr.w   \c_fn
     addq.l  #8, %sp
     tst.l   %d0
     beq.s   2f
     /* Handled in hardware: copy ret_pc over top of Pascal arg block and return cleanly */
-    move.l  64(%sp), (64 + \arg_bytes)(%sp)
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    move.l  24(%sp), (24 + \arg_bytes)(%sp)
+    movem.l (%sp)+, %d0-%d2/%a0-%a1
     lea     (4 + \arg_bytes)(%sp), %sp
     rts
 2:
-    /* Fallback: overwrite st slot at 60(sp) with st->orig_trap[idx], restore regs, jump via rts */
-    movea.l 60(%sp), %a0
-    move.l  (28 + \idx * 4)(%a0), 60(%sp)
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    /* Fallback: overwrite st slot at 20(sp) with st->orig_trap[idx], restore regs, jump via rts */
+    movea.l 20(%sp), %a0
+    move.l  (28 + \idx * 4)(%a0), 20(%sp)
+    movem.l (%sp)+, %d0-%d2/%a0-%a1
     rts
 1:
     move.l  (28 + \idx * 4)(%a0), 4(%sp)
@@ -116,21 +119,21 @@ qd_jcrsrtask_tramp:
     tst.b   14(%a0)                 /* st->hwcur_active */
     beq.s   1f
     movea.l (%sp)+, %a0
-    movem.l %d0-%d7/%a0-%a6, -(%sp)
-    pea     68(%sp)
-    move.l  64(%sp), -(%sp)
+    movem.l %d0-%d2/%a0-%a1, -(%sp)
+    pea     28(%sp)
+    move.l  24(%sp), -(%sp)
     bsr.w   \c_fn
     addq.l  #8, %sp
     tst.l   %d0
     beq.s   2f
-    move.l  64(%sp), (64 + \arg_bytes)(%sp)
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    move.l  24(%sp), (24 + \arg_bytes)(%sp)
+    movem.l (%sp)+, %d0-%d2/%a0-%a1
     lea     (4 + \arg_bytes)(%sp), %sp
     rts
 2:
-    movea.l 60(%sp), %a0
-    move.l  (28 + \idx * 4)(%a0), 60(%sp)
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    movea.l 20(%sp), %a0
+    move.l  (28 + \idx * 4)(%a0), 20(%sp)
+    movem.l (%sp)+, %d0-%d2/%a0-%a1
     rts
 1:
     move.l  (28 + \idx * 4)(%a0), 4(%sp)
@@ -150,6 +153,9 @@ qd_jcrsrtask_tramp:
     QD_CUR_TRAMP qd_trap_show_cursor,    9,  0, qd_cur_show
     QD_CUR_TRAMP qd_trap_shield_cursor, 10,  8, qd_cur_shield
     QD_CUR_TRAMP qd_trap_obscure_cursor,11,  0, qd_cur_obscure
+    QD_TRAMP     qd_trap_frame_rect,    12,  4, qd_handle_frame_rect
+    QD_TRAMP     qd_trap_line_to,       13,  4, qd_handle_line_to
+    QD_TRAMP     qd_trap_line,          14,  4, qd_handle_line
 
 drvr_prime:
     moveq   #-17, %d0
