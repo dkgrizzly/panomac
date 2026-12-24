@@ -141,7 +141,7 @@ inline uint32_t read_u32_be(const std::vector<uint32_t> &ram, uint32_t byte_addr
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     if (argc < 4) {
-        std::fprintf(stderr, "Usage: %s <flash.bin> <640|800> <out.ppm>\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <flash.bin> <512|640|800> <out.ppm>\n", argv[0]);
         return 2;
     }
 
@@ -149,9 +149,10 @@ int main(int argc, char **argv) {
     const int mode = std::atoi(argv[2]);
     const char *ppm_path = argv[3];
     const bool mode_800 = (mode == 800);
-    const uint32_t exp_w = mode_800 ? 800u : 640u;
-    const uint32_t exp_h = mode_800 ? 600u : 480u;
-    const uint32_t pix_freq = mode_800 ? 40000u : 25175u;
+    const bool mode_512 = (mode == 512);
+    const uint32_t exp_w = mode_512 ? 1024u : (mode_800 ? 800u : 640u);
+    const uint32_t exp_h = mode_512 ? 768u  : (mode_800 ? 600u : 480u);
+    const uint32_t pix_freq = mode_512 ? 65000u : (mode_800 ? 40000u : 25175u);
 
     Vpanomac_sim_top top;
     SpiFlashModel flash(flash_path);

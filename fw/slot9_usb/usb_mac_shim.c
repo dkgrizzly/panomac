@@ -317,14 +317,14 @@ static int spi_wait_wip(uint32_t timeout_us)
 
 static uint8_t valid_disp_mode(uint8_t m)
 {
-    return (m == 2u || m == 6u || m == 10u || m == 11u) ? 1u : 0u;
+    return (m == 2u || m == 6u || m == 10u || m == 11u || m == 12u) ? 1u : 0u;
 }
 
 static uint8_t active_disp_mode(void)
 {
     uint32_t sv = SYS_VIDEO_REG;
     if ((sv & (1u << 8)) != 0u)
-        return (sv & (1u << 9)) ? 11u : 10u;
+        return (sv & (1u << 11)) ? 12u : ((sv & (1u << 9)) ? 11u : 10u);
     return (uint8_t)(sv & 7u);
 }
 

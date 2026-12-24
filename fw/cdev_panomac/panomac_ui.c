@@ -322,8 +322,9 @@ static int16_t mode_to_row(uint8_t mode)
 {
     switch (mode) {
     case 2u:  return 1;
-    case 10u: return 2;
-    case 11u: return 3;
+    case 12u: return 2;
+    case 10u: return 3;
+    case 11u: return 4;
     default:  return 0;
     }
 }
@@ -332,8 +333,9 @@ static uint8_t row_to_mode(int16_t row)
 {
     switch (row) {
     case 1:  return 2u;
-    case 2:  return 10u;
-    case 3:  return 11u;
+    case 2:  return 12u;
+    case 3:  return 10u;
+    case 4:  return 11u;
     default: return 6u;
     }
 }
@@ -354,6 +356,8 @@ static void update_idle_status(const pcd_state_t *st)
         set_status_cstr(st, "PRAM has unsaved changes.");
     } else if (st->active_sense == 2u) {
         set_status_cstr(st, "Active: 512x384 (2x)");
+    } else if (st->active_sense == 12u) {
+        set_status_cstr(st, "Active: 512x384 (Slot C 2x)");
     } else if (st->active_sense == 10u) {
         set_status_cstr(st, "Active: 640x480 (Slot C)");
     } else if (st->active_sense == 11u) {
@@ -543,13 +547,15 @@ void pm_ui_init(pcd_state_t *st, void *dlog, int16_t num_items)
     if (st->list_h) {
         static const char r0[] = "640 x 480 (RBV 8-bit)";
         static const char r1[] = "512 x 384 (RBV 2x)";
-        static const char r2[] = "640 x 480 (Slot C 16-bit)";
-        static const char r3[] = "800 x 600 (Slot C 16-bit)";
-        (void)mac_ladd_row(4, 0, st->list_h);
+        static const char r2[] = "512 x 384 (Slot C 2x 16-bit)";
+        static const char r3[] = "640 x 480 (Slot C 16-bit)";
+        static const char r4[] = "800 x 600 (Slot C 16-bit)";
+        (void)mac_ladd_row(5, 0, st->list_h);
         mac_lset_cell(r0, (int16_t)(sizeof(r0) - 1u), 0x00000000u, st->list_h);
         mac_lset_cell(r1, (int16_t)(sizeof(r1) - 1u), 0x00010000u, st->list_h);
         mac_lset_cell(r2, (int16_t)(sizeof(r2) - 1u), 0x00020000u, st->list_h);
         mac_lset_cell(r3, (int16_t)(sizeof(r3) - 1u), 0x00030000u, st->list_h);
+        mac_lset_cell(r4, (int16_t)(sizeof(r4) - 1u), 0x00040000u, st->list_h);
         if (st->detected) {
             mac_lset_select(1u, ((uint32_t)(uint16_t)st->sel_row) << 16, st->list_h);
         } else {
@@ -598,9 +604,9 @@ void pm_ui_hit(pcd_state_t *st, int16_t local_item, const void *the_event)
             }
             cell += 0x00010000u;
         }
-        if (new_row < 0 || new_row > 3)
+        if (new_row < 0 || new_row > 4)
             new_row = 0;
-        for (int16_t r = 0; r < 4; r++)
+        for (int16_t r = 0; r < 5; r++)
             mac_lset_select((r == new_row) ? 1u : 0u, ((uint32_t)(uint16_t)r) << 16, st->list_h);
 
         if (new_row != st->sel_row) {

@@ -41,7 +41,7 @@ typedef struct __attribute__((packed)) {
 typedef struct {
     uint32_t    magic;          /* +0:  0x504D5644 'PMVD' */
     uint32_t    mmio_base;      /* +4:  Slot base during Open */
-    uint8_t     is_800;         /* +8:  0=640x480, 1=800x600 */
+    uint8_t     res_mode;       /* +8:  0=640x480, 1=800x600, 2=512x384 */
     uint8_t     cur_mode;       /* +9:  0x80..0x84 */
     uint8_t     slot;           /* +10: Dynamic NuBus slot ($9..$E) */
     uint8_t     gray_mode;      /* +11: 0=color, 1=luminance gray */
@@ -238,8 +238,16 @@ static void vid_apply_ctrl(const vid_state_t *st)
     vid_wr32(mmio, VID_CTRL, ((uint32_t)(st->irq_enabled ? 1u : 0u) << 4) | depth);
 }
 
+static uint8_t vid_srsrc_id(uint8_t res_mode)
+{
+    if (res_mode == 2u)
+        return 0x83u;
+    return res_mode ? 0x81u : 0x80u;
+}
+
 static void vid_gray_page(const vid_state_t *st)
 {
+    static const uint16_t rb512[MODE_COUNT] = { 64u, 128u, 256u, 512u, 1024u };
     static const uint16_t rb640[MODE_COUNT] = { 80u, 160u, 320u, 640u, 1280u };
     static const uint16_t rb800[MODE_COUNT] = { 112u, 208u, 400u, 800u, 1600u };
     static const uint32_t pat_even[MODE_COUNT] = {
@@ -250,8 +258,8 @@ static void vid_gray_page(const vid_state_t *st)
     };
 
     uint32_t d = (uint32_t)(st->cur_mode - MODE_1BPP);
-    uint32_t rows = st->is_800 ? 600u : 480u;
-    uint32_t rb = st->is_800 ? rb800[d] : rb640[d];
+    uint32_t rows = (st->res_mode == 2u) ? 384u : (st->res_mode ? 600u : 480u);
+    uint32_t rb = (st->res_mode == 2u) ? rb512[d] : (st->res_mode ? rb800[d] : rb640[d]);
     uint32_t words_per_row = rb >> 2;
     uint32_t pe = pat_even[d];
     uint32_t po = pat_odd[d];
@@ -304,7 +312,7 @@ int16_t vid_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn)
 
     st->magic       = PMVD_MAGIC;
     st->mmio_base   = mmio;
-    st->is_800      = (uint8_t)((ctrl >> 9) & 1u);
+    st->res_mode    = ((ctrl >> 10) & 1u) ? 2u : (uint8_t)((ctrl >> 9) & 1u);
     st->cur_mode    = MODE_1BPP;
     st->slot        = slot;
     st->gray_mode   = 0u;
@@ -460,7 +468,7 @@ int16_t vid_driver_ctl(uint8_t *pb, uint8_t *dce)
 
     case 9u: { /* cscSetDefaultMode */
         uint8_t def_m = cp[0];
-        return (def_m == 0x80u || def_m == 0x81u) ? ERR_NO_ERR : ERR_CONTROL;
+        return (def_m == 0x80u || def_m == 0x81u || def_m == 0x83u) ? ERR_NO_ERR : ERR_CONTROL;
     }
 
     default:
@@ -539,12 +547,12 @@ int16_t vid_driver_status(uint8_t *pb, uint8_t *dce)
         return ERR_NO_ERR;
 
     case 9u: /* cscGetDefaultMode */
-        cp[0] = st->is_800 ? 0x81u : 0x80u;
+        cp[0] = vid_srsrc_id(st->res_mode);
         return ERR_NO_ERR;
 
     case 10u: /* cscGetCurMode (VDSwitchInfoRec) */
         *(uint16_t *)(cp + 0u)  = (uint16_t)st->cur_mode;
-        *(uint32_t *)(cp + 2u)  = st->is_800 ? 0x81u : 0x80u;
+        *(uint32_t *)(cp + 2u)  = vid_srsrc_id(st->res_mode);
         *(int16_t  *)(cp + 6u)  = 0;
         *(uint32_t *)(cp + 8u)  = vid_vram_base(st);
         *(uint32_t *)(cp + 12u) = 0u;

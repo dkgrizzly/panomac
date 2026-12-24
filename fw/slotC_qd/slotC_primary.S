@@ -43,30 +43,47 @@ _start:
     move.l  #0x80000000, 4(%a1)     /* BLT_STATUS soft reset */
     move.l  #0x504D4331, (%a2)      /* SYS_SCRATCH = 'PMC1' */
 
-    move.l  0x0C(%a2), %d3          /* SYS_VIDEO: bit 8=sc_vid_en, bit 9=sc_mode_800 */
+    move.l  0x0C(%a2), %d3          /* SYS_VIDEO: bit 8=sc_vid_en, 9=800x600, 11=512x384 */
     btst    #8, %d3
     bne.s   slotc_video_active
 
-    /* RBV primary mode: prune both video sResources (0x80 & 0x81), keep 0x82 (.PanoQD) */
+    /* RBV primary mode: prune video sResources (0x80, 0x81, 0x83), keep 0x82 (.PanoQD) */
     move.b  #0x80, %d0
-    bsr.s   del_srsrc
+    bsr.w   del_srsrc
     move.b  #0x81, %d0
-    bsr.s   del_srsrc
+    bsr.w   del_srsrc
+    move.b  #0x83, %d0
+    bsr.w   del_srsrc
     bra.w   done
 
 slotc_video_active:
+    btst    #11, %d3
+    bne.s   mode_512
     btst    #9, %d3
     bne.s   mode_800
-    /* 640x480: prune 0x81 */
+    /* 640x480: prune 0x81 & 0x83 */
     move.b  #0x81, %d0
-    bsr.s   del_srsrc
+    bsr.w   del_srsrc
+    move.b  #0x83, %d0
+    bsr.w   del_srsrc
     move.w  #479, %d1               /* rows - 1 */
     moveq   #19, %d2                /* words/row - 1 (80 B stride) */
     bra.s   init_vid
-mode_800:
-    /* 800x600: prune 0x80 */
+mode_512:
+    /* 512x384 2x: prune 0x80 & 0x81 */
     move.b  #0x80, %d0
-    bsr.s   del_srsrc
+    bsr.w   del_srsrc
+    move.b  #0x81, %d0
+    bsr.w   del_srsrc
+    move.w  #383, %d1               /* rows - 1 */
+    moveq   #15, %d2                /* words/row - 1 (64 B stride) */
+    bra.s   init_vid
+mode_800:
+    /* 800x600: prune 0x80 & 0x83 */
+    move.b  #0x80, %d0
+    bsr.w   del_srsrc
+    move.b  #0x83, %d0
+    bsr.w   del_srsrc
     move.w  #599, %d1
     moveq   #27, %d2                /* 112 B stride */
 

@@ -43,6 +43,7 @@ module mac_rbv_video #(
     input  wire        rbv_vid_blank,  // RBV rMonP[6] software video blank/disable
     input  wire        sc_vid_en,      // 1 = Slot $C primary display (VRAM @ $01F0_0000)
     input  wire        sc_mode_800,    // 1 = 800x600@60Hz (when sc_vid_en=1), 0 = 640x480@60Hz
+    input  wire        sc_mode_512,    // 1 = 512x384 doubled to 1024x768@60Hz (when sc_vid_en=1)
     output wire [2:0]  sc_depth_out,
     output wire        sc_vbl_irq,
     output wire        vid_vblank_25,
@@ -139,7 +140,7 @@ module mac_rbv_video #(
 
     always @(*) begin
         case (sc_haddr[7:2])
-            6'h00:   sc_hrdata = {22'd0, sc_mode_800, sc_vid_en, 3'd0, sc_irq_en, sc_blank, sc_depth};
+            6'h00:   sc_hrdata = {21'd0, sc_mode_512, sc_mode_800, sc_vid_en, 3'd0, sc_irq_en, sc_blank, sc_depth};
             6'h01:   sc_hrdata = {30'd0, vblank_s1, sc_vbl_pend};
             6'h02:   sc_hrdata = {24'd0, sc_clut_idx};
             6'h04:   sc_hrdata = {31'd0, cur_en};
@@ -336,7 +337,7 @@ module mac_rbv_video #(
     end
     wire rst_pix_n = rst_pix_s1;
 
-    wire [1:0] vmode_25     = sc_vid_en ? (sc_mode_800 ? VMODE_800 : VMODE_640)
+    wire [1:0] vmode_25     = sc_vid_en ? (sc_mode_512 ? VMODE_512 : (sc_mode_800 ? VMODE_800 : VMODE_640))
                                         : ((mon_sense == 3'b010) ? VMODE_512 : VMODE_640);
     wire [2:0] eff_depth_25 = sc_vid_en ? sc_depth : {1'b0, rbv_depth};
     wire       eff_blank_25 = sc_vid_en ? sc_blank : rbv_vid_blank;
@@ -382,7 +383,7 @@ module mac_rbv_video #(
 
     // -------------------------------------------------------------------------
     // 4. pix_clk VESA Timing Generator + 4-Stage Pipelined Pixel/CLUT/Cursor Path
-    //    VMODE_640 (640x480@60Hz):  H 640+16+96+48=800,    V 480+14+2+29=525 (-/-)
+    //    VMODE_640 (640x480@60Hz):  H 640+16+96+48=800,    V 480+17+2+26=525 (-/-)
     //    VMODE_512 (1024x768@60Hz): H 1024+24+136+160=1344, V 768+3+6+29=806  (-/-)
     //    VMODE_800 (800x600@60Hz):  H 800+40+128+88=1056,   V 600+1+4+23=628  (+/+)
     // -------------------------------------------------------------------------
@@ -404,9 +405,9 @@ module mac_rbv_video #(
     wire [9:0]  v_act    = (vmode_lat == VMODE_512) ? 10'd768  :
                            (vmode_lat == VMODE_800) ? 10'd600  : 10'd480;
     wire [9:0]  v_sync_s = (vmode_lat == VMODE_512) ? 10'd771  :
-                           (vmode_lat == VMODE_800) ? 10'd601  : 10'd494;
+                           (vmode_lat == VMODE_800) ? 10'd601  : 10'd497;
     wire [9:0]  v_sync_e = (vmode_lat == VMODE_512) ? 10'd777  :
-                           (vmode_lat == VMODE_800) ? 10'd605  : 10'd496;
+                           (vmode_lat == VMODE_800) ? 10'd605  : 10'd499;
     wire [9:0]  v_tot    = (vmode_lat == VMODE_512) ? 10'd806  :
                            (vmode_lat == VMODE_800) ? 10'd628  : 10'd525;
 
@@ -436,7 +437,7 @@ module mac_rbv_video #(
             if (!vid_en_pix) begin
                 hx              <= 11'd0;
                 vy              <= (vmode_s1 == VMODE_512) ? 10'd771 :
-                                   (vmode_s1 == VMODE_800) ? 10'd601 : 10'd494;
+                                   (vmode_s1 == VMODE_800) ? 10'd601 : 10'd497;
                 vmode_lat       <= vmode_s1;
                 depth_lat       <= depth_s1;
                 sc_en_lat       <= sc_en_pix_s1;
@@ -449,7 +450,7 @@ module mac_rbv_video #(
                     if (vmode_s1 != vmode_lat) begin
                         vmode_lat <= vmode_s1;
                         vy        <= (vmode_s1 == VMODE_512) ? 10'd771 :
-                                     (vmode_s1 == VMODE_800) ? 10'd601 : 10'd494;
+                                     (vmode_s1 == VMODE_800) ? 10'd601 : 10'd497;
                     end
                 end
 
@@ -780,9 +781,10 @@ module mac_rbv_video #(
 
     wire [8:0] stride_words =
         (vmode_dma == VMODE_512) ? (
-            (depth_dma[1:0] == 2'd0) ? 9'd16 :
-            (depth_dma[1:0] == 2'd1) ? 9'd32 :
-            (depth_dma[1:0] == 2'd2) ? 9'd64 : 9'd128
+            (depth_dma == 3'd0) ? 9'd16 :
+            (depth_dma == 3'd1) ? 9'd32 :
+            (depth_dma == 3'd2) ? 9'd64 :
+            (depth_dma == 3'd3) ? 9'd128 : 9'd256
         ) : (vmode_dma == VMODE_800) ? (
             (depth_dma == 3'd0) ? 9'd28 :
             (depth_dma == 3'd1) ? 9'd52 :

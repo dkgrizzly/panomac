@@ -187,10 +187,10 @@ def main() -> int:
     buf = bytearray()
 
     # ------------------------------------------------------------------
-    # Reserve sRsrcDir at offset 0: [0x01=Board, 0x80..0x82=Funcs, 0xFF=End]
+    # Reserve sRsrcDir at offset 0: [0x01=Board, 0x80..0x83=Funcs, 0xFF=End]
     # ------------------------------------------------------------------
     srsrc_dir_off = 0
-    dir_count = 5 if vid_driver_bin else 3
+    dir_count = 6 if vid_driver_bin else 3
     buf.extend(b"\x00" * (4 * dir_count))
 
     # ------------------------------------------------------------------
@@ -325,7 +325,7 @@ def main() -> int:
             buf[p : p + 4] = make_imm_entry(0xFF, 0)
         p += 4
 
-    # Populate sRsrcDir (when --vid-driver is given: 0x80=640x480, 0x81=800x600, 0x82=.PanoQD)
+    # Populate sRsrcDir (when --vid-driver is given: 0x80=640x480, 0x81=800x600, 0x82=.PanoQD, 0x83=512x384)
     if vid_driver_bin:
         align4(buf)
         vid_type_off = len(buf)
@@ -367,12 +367,18 @@ def main() -> int:
             vid_type_off, vid_name_off, vid_drvr_dir_off,
             vid_minor_base_off, vid_minor_len_off, gamma_dir_off,
         )
+        vid512_off = append_video_func_sresource(
+            buf, 512, 384, (64, 128, 256, 512, 1024),
+            vid_type_off, vid_name_off, vid_drvr_dir_off,
+            vid_minor_base_off, vid_minor_len_off, gamma_dir_off,
+        )
 
         buf[0:4] = make_slist_entry(0x01, board_off, 0)
         buf[4:8] = make_slist_entry(0x80, vid640_off, 4)
         buf[8:12] = make_slist_entry(0x81, vid800_off, 8)
         buf[12:16] = make_slist_entry(0x82, func_off, 12)
-        buf[16:20] = make_imm_entry(0xFF, 0)
+        buf[16:20] = make_slist_entry(0x83, vid512_off, 16)
+        buf[20:24] = make_imm_entry(0xFF, 0)
     else:
         buf[0:4] = make_slist_entry(0x01, board_off, 0)
         buf[4:8] = make_slist_entry(0x80, func_off, 4)

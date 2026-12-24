@@ -32,6 +32,7 @@ module tb_mac_rbv_video;
     reg        rbv_vid_blank = 1'b0;
     reg        sc_vid_en     = 1'b0;
     reg        sc_mode_800   = 1'b0;
+    reg        sc_mode_512   = 1'b0;
     wire [2:0] sc_depth_out;
     wire       sc_vbl_irq;
     wire       vid_vblank_25;
@@ -91,6 +92,7 @@ module tb_mac_rbv_video;
         .rbv_vid_blank   (rbv_vid_blank),
         .sc_vid_en       (sc_vid_en),
         .sc_mode_800     (sc_mode_800),
+        .sc_mode_512     (sc_mode_512),
         .sc_depth_out    (sc_depth_out),
         .sc_vbl_irq      (sc_vbl_irq),
         .vid_vblank_25   (vid_vblank_25),
@@ -505,8 +507,32 @@ module tb_mac_rbv_video;
         end
         $display("PASS Test 8: SlotC 800x600 8bpp");
 
+        // ---------------------------------------------------------------------
+        // Test 9: Slot $C 512x384 doubled to 1024x768@60Hz (65 MHz) 16bpp RGB555
+        // ---------------------------------------------------------------------
+        vid_en = 1'b0;
+        sc_mode_800 = 1'b0; sc_mode_512 = 1'b1;
+        use_40m = 1'b0; use_65m = 1'b1;
+        sc_ahb_wr(6'h00, 32'h0000_0004); // sc_depth=4 (16bpp RGB555), stride=256 words
+        sc_vram[0]                = 32'h7C00_03E0; // y=0: x=0 Red, x=1 Green
+        sc_vram[383 * 256 + 255]  = 32'h0000_001F; // y=383, x=511 Blue
+        repeat (10) @(posedge clk_25);
+        vid_en = 1'b1;
+        capture_frame(1024, 768, 0, 0, p0, 2, 0, p1, 1022, 766, p2, 1);
+        if (p0 !== 24'hFF0000 || p1 !== 24'h00FF00 || p2 !== 24'h0000FF) begin
+            $display("FAIL SlotC 512x384 16bpp p0=%h p1=%h p2=%h", p0, p1, p2);
+            $fatal(1);
+        end
+        dma_count = frame_dma_bursts;
+        if (dma_count !== (384 * (256 / 4)) || odd_dma_violations !== 0) begin
+            $display("FAIL SlotC 512x384 16bpp DMA count=%0d (exp %0d) odd_viol=%0d",
+                     dma_count, 384 * (256 / 4), odd_dma_violations);
+            $fatal(1);
+        end
+        $display("PASS Test 9: SlotC 512x384@1024x768 16bpp");
+
         // DPMS Off verification when vid_en=0
-        vid_en = 1'b0; sc_vid_en = 1'b0; sc_mode_800 = 1'b0; use_40m = 1'b0;
+        vid_en = 1'b0; sc_vid_en = 1'b0; sc_mode_800 = 1'b0; sc_mode_512 = 1'b0; use_40m = 1'b0; use_65m = 1'b0;
         repeat (20) @(posedge pix_clk_mux);
         #1;
         if (vga_hsync !== 1'b0 || vga_vsync !== 1'b0 || vga_blank_n !== 1'b0 ||

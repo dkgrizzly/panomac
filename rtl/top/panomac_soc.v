@@ -174,6 +174,7 @@ module panomac_soc #(
     reg        reg_sc_vid_en    = 1'b0;   // 1 = Slot $C primary display active
     reg        reg_sc_mode_800  = 1'b0;   // 1 = 800x600@60Hz (40 MHz), 0 = 640x480@60Hz
     reg        reg_pix_clk_ext  = 1'b0;   // 1 = Use external IDT ICS307M clock for all modes
+    reg        reg_sc_mode_512  = 1'b0;   // 1 = 512x384 doubled to 1024x768@60Hz (65 MHz)
     reg [31:0] reg_romdisk_blocks = 32'd0;
     reg [6:0]  reg_rd_page      = 7'd0;
 
@@ -189,7 +190,7 @@ module panomac_soc #(
     wire [31:0] pmmu_cnt;
 
     assign lpddr_rd_tap    = reg_rd_tap;
-    assign pix_clk_sel_ext = reg_pix_clk_ext || (reg_mon_sense == 3'b010) || (reg_sc_vid_en && reg_sc_mode_800);
+    assign pix_clk_sel_ext = reg_pix_clk_ext || (reg_mon_sense == 3'b010) || (reg_sc_vid_en && (reg_sc_mode_800 || reg_sc_mode_512));
     assign dbg_sys_scratch = reg_sys_scratch;
     assign dbg_pmmu_cnt    = pmmu_cnt;
 
@@ -514,7 +515,7 @@ module panomac_soc #(
             4'd3: sys_rd_word = reg_sys_scratch;
             4'd4: sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5: sys_rd_word = {24'd0, pram_mmio_rdata};
-            4'd6: sys_rd_word = {21'd0, reg_pix_clk_ext, reg_sc_mode_800, reg_sc_vid_en, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
+            4'd6: sys_rd_word = {20'd0, reg_sc_mode_512, reg_pix_clk_ext, reg_sc_mode_800, reg_sc_vid_en, vid_vblank_25, rbv_vid_blank, rbv_depth, reg_vid_en, reg_mon_sense};
             4'd7: sys_rd_word = reg_time_us;
             4'd8: sys_rd_word = reg_romdisk_blocks;
             4'd9: sys_rd_word = {25'd0, reg_rd_page};
@@ -679,6 +680,7 @@ module panomac_soc #(
             reg_sc_vid_en      <= 1'b0;
             reg_sc_mode_800    <= 1'b0;
             reg_pix_clk_ext    <= 1'b0;
+            reg_sc_mode_512    <= 1'b0;
             reg_romdisk_blocks <= 32'd0;
             reg_rd_page        <= 7'd0;
             reg_pram_addr    <= 8'd0;
@@ -795,6 +797,7 @@ module panomac_soc #(
                                 reg_sc_vid_en   <= cpu_wdata[8];
                                 reg_sc_mode_800 <= cpu_wdata[9];
                                 reg_pix_clk_ext <= cpu_wdata[10];
+                                reg_sc_mode_512 <= cpu_wdata[11];
                             end
                         end
                         4'd8: begin
@@ -975,6 +978,7 @@ module panomac_soc #(
         .rbv_vid_blank   (rbv_vid_blank),
         .sc_vid_en       (reg_sc_vid_en),
         .sc_mode_800     (reg_sc_mode_800),
+        .sc_mode_512     (reg_sc_mode_512),
         .sc_depth_out    (sc_depth),
         .sc_vbl_irq      (sc_vbl_irq),
         .vid_vblank_25   (vid_vblank_25),

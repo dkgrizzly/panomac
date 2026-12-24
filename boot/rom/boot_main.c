@@ -383,14 +383,16 @@ void boot_main(void)
     spi_read_flash(ptcf_off, ptcf, 8U);
     if (ptcf[0] == PTCF_MAGIC) {
         uint32_t cfg_sense = ptcf[1] & 15U;
-        if (cfg_sense == 2U || cfg_sense == 6U || cfg_sense == 10U || cfg_sense == 11U)
+        if (cfg_sense == 2U || cfg_sense == 6U || cfg_sense == 10U ||
+            cfg_sense == 11U || cfg_sense == 12U)
             sense = cfg_sense;
     }
     if (rom_off == FLASH_ROM_OFF_4MB) {
         uint32_t *cfg = (uint32_t *)SPI_STAGING;
         spi_read_flash(FLASH_CFG_OFF_4MB, cfg, 272U);
         if (cfg[0] == PTCF_MAGIC &&
-            (cfg[1] == 2U || cfg[1] == 6U || cfg[1] == 10U || cfg[1] == 11U)) {
+            (cfg[1] == 2U || cfg[1] == 6U || cfg[1] == 10U ||
+             cfg[1] == 11U || cfg[1] == 12U)) {
             uint32_t exp = cfg[0] + cfg[1] + cfg[2] +
                            ((cfg[2] & 1U) ? sum_words(&cfg[4], 64U) : 0U);
             if (cfg[3] == exp)
@@ -520,19 +522,22 @@ void boot_main(void)
     }
 
     BANKB_WLSC = WLSC_MAGIC;
-    if ((sense == 10U || sense == 11U) && ((SYS_CTRL & SYS_SLOTC_EN) == 0U))
+    if ((sense == 10U || sense == 11U || sense == 12U) && ((SYS_CTRL & SYS_SLOTC_EN) == 0U))
         sense = 6U;
 
-    IDT_WORD = (sense == 2U)  ? IDT_WORD_1024X768 :
-               (sense == 11U) ? IDT_WORD_800X600  : IDT_WORD_640X480;
+    IDT_WORD = (sense == 2U || sense == 12U) ? IDT_WORD_1024X768 :
+               (sense == 11U)                ? IDT_WORD_800X600  : IDT_WORD_640X480;
     while (IDT_STAT & 1U) {
     }
 
-    if (sense == 10U || sense == 11U) {
+    if (sense == 10U || sense == 11U || sense == 12U) {
+        uint32_t is_512 = (sense == 12U) ? 1U : 0U;
         uint32_t is_800 = (sense == 11U) ? 1U : 0U;
-        vram_fill_rows(0x01F00000U, 0U, is_800 ? 600U : 480U,
-                       is_800 ? 28U : 20U, 0x55555555U, 0xAAAAAAAAU);
-        SYS_VIDEO = (1U << 10) | (is_800 << 9) | (1U << 8) | (1U << 3) | 7U;
+        vram_fill_rows(0x01F00000U, 0U,
+                       is_512 ? 384U : (is_800 ? 600U : 480U),
+                       is_512 ? 16U  : (is_800 ? 28U  : 20U),
+                       0x55555555U, 0xAAAAAAAAU);
+        SYS_VIDEO = (is_512 << 11) | (1U << 10) | (is_800 << 9) | (1U << 8) | (1U << 3) | 7U;
     } else {
         SYS_VIDEO = (1U << 10) | (1U << 3) | (sense & 7U);
     }

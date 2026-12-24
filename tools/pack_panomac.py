@@ -57,8 +57,8 @@ def main() -> int:
     ap.add_argument("--slotC", default=None, help="Optional Slot $C Decl ROM binary")
     ap.add_argument("--slotD", default=None, help="Optional Slot $D Decl ROM binary")
     ap.add_argument("--romdisk", default=None, help="Optional HFS ROM disk image (.dsk/.img) for 0x100000")
-    ap.add_argument("--mon-sense", type=int, choices=[2, 6, 10, 11], default=6,
-                    help="Display mode (2=512x384@1024x768, 6=640x480 RBV, 10=640x480 SlotC, 11=800x600 SlotC) written to PTCF")
+    ap.add_argument("--mon-sense", type=int, choices=[2, 6, 10, 11, 12], default=6,
+                    help="Display mode (2=512x384@1024x768, 6=640x480 RBV, 10=640x480 SlotC, 11=800x600 SlotC, 12=512x384 SlotC 2x) written to PTCF")
     ap.add_argument("--pad-4mb", action="store_true", help="Pad output with --romdisk to full 4 MB")
     ap.add_argument("-o", "--output", required=True, help="Output SPI flash image path")
     args = ap.parse_args()

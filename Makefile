@@ -616,6 +616,10 @@ $(BUILD_DIR)/mac_iici_flash_blitter.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/sl
 		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin \
 		--romdisk $(BUILD_DIR)/blt_test.img --pad-4mb -o $@
 
+$(BUILD_DIR)/mac_iici_flash_sc512.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash.py
+	$(PYTHON) tools/check_rom.py $(MAC_ROM)
+	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --mon-sense 12 --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
+
 $(BUILD_DIR)/mac_iici_flash_sc640.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash.py
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)
 	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --mon-sense 10 --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
@@ -624,7 +628,7 @@ $(BUILD_DIR)/mac_iici_flash_sc800.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)
 	$(PYTHON) tools/mk_sim_flash.py $(MAC_ROM) --mon-sense 11 --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
 
-test-slotc-video-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_sc640.bin $(BUILD_DIR)/mac_iici_flash_sc800.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_slotc_video.cpp
+test-slotc-video-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_sc512.bin $(BUILD_DIR)/mac_iici_flash_sc640.bin $(BUILD_DIR)/mac_iici_flash_sc800.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_slotc_video.cpp
 	@mkdir -p $(BUILD_DIR)/obj_scvid
 	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
 		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
@@ -636,6 +640,7 @@ test-slotc-video-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/ma
 		sim/verilator/tb_panomac_slotc_video.cpp
 	$(BUILD_DIR)/obj_scvid/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_sc640.bin 640 $(BUILD_DIR)/sc_640x480.ppm
 	$(BUILD_DIR)/obj_scvid/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_sc800.bin 800 $(BUILD_DIR)/sc_800x600.ppm
+	$(BUILD_DIR)/obj_scvid/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_sc512.bin 512 $(BUILD_DIR)/sc_512x384.ppm
 
 test-blitter-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_iici_flash_blitter.bin sim/verilator/panomac_sim_top.v sim/verilator/tb_panomac_blitter.cpp
 	@mkdir -p $(BUILD_DIR)/obj_blt
