@@ -402,7 +402,11 @@ static uint8_t hid_report_has_r(hid_input_state_t *hid, const uint8_t *buf, uint
 
 uint8_t usb9_check_r_key_startup(usb9_state_t *st)
 {
-    if (!st || !st->usb_ready || st->hid_ctx_count == 0u)
+    if (!st)
+        return 0u;
+    if (usb9_uart_kvm_check_r(st))
+        return 1u;
+    if (!st->usb_ready || st->hid_ctx_count == 0u)
         return 0u;
 
     for (uint8_t i = 0u; i < st->hid_ctx_count && i < USB9_MAX_HID_CTXS; i++) {
@@ -432,6 +436,8 @@ uint8_t usb9_check_r_key_startup(usb9_state_t *st)
 
     /* Brief interrupt-IN poll (up to ~20 ms) in case device queued a fresh key report */
     for (uint8_t pass = 0u; pass < 4u; pass++) {
+        if (usb9_uart_kvm_check_r(st))
+            return 1u;
         for (uint8_t i = 0u; i < st->hid_ctx_count && i < USB9_MAX_HID_CTXS; i++) {
             usb9_hid_ctx_t *ctx = &st->hid_ctxs[i];
             if (!ctx->active || ctx->dev_idx >= USB_MAX_DEVS ||

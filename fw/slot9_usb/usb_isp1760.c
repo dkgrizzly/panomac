@@ -1309,24 +1309,26 @@ int usb_isp1760_init(usb9_state_t *st)
         return -3;
     }
 
-    /* Tighten ISP1760 async bus wait states after SRAM readback self-test */
+    /* Tighten ISP1760 async bus wait states after PIO + Burst DMA readback self-test */
     {
         static const uint32_t ws_modes[2] = { USB_BRIDGE_WS_FAST, USB_BRIDGE_WS_SAFE };
         uint32_t base_ctrl = isp_rd32(st, USB_BRIDGE_CTRL) & ~0x07FFu;
-        uint32_t pat[8];
-        uint32_t rb[8];
+        uint32_t pat[32] __attribute__((aligned(16)));
+        uint32_t rb[32]  __attribute__((aligned(16)));
         uint32_t chosen = USB_BRIDGE_WS_DEF;
 
-        for (uint32_t i = 0u; i < 8u; i++)
+        for (uint32_t i = 0u; i < 32u; i++)
             pat[i] = 0x11223344u ^ (i * 0x0103070Fu);
 
         for (int m = 0; m < 2; m++) {
             uint32_t candidate = ws_modes[m];
             isp_wr32(st, USB_BRIDGE_CTRL, base_ctrl | candidate);
+            for (uint32_t i = 0u; i < 32u; i++)
+                rb[i] = 0u;
             isp_mem_write(st, ISP_ATL_PAY_OFF, pat, (uint32_t)sizeof(pat));
             isp_mem_read(st, ISP_ATL_PAY_OFF, rb, (uint32_t)sizeof(rb));
             int ok = 1;
-            for (uint32_t i = 0u; i < 8u; i++) {
+            for (uint32_t i = 0u; i < 32u; i++) {
                 if (rb[i] != pat[i]) {
                     ok = 0;
                     break;

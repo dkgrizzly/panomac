@@ -626,7 +626,7 @@ static int16_t alloc_free_drive_num(const usb9_state_t *st, uint8_t is_ufi)
 static void install_drive_dqe(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t *next_scsi_id)
 {
     drv->drv_num = alloc_free_drive_num(st, drv->is_ufi);
-    if (drv->is_ufi || !next_scsi_id || *next_scsi_id >= 7u) {
+    if (drv->is_ufi || drv->has_scsi_driver || !next_scsi_id || *next_scsi_id >= 7u) {
         drv->scsi_id = 0xFFu;
     } else {
         drv->scsi_id = (*next_scsi_id)++;
@@ -660,7 +660,7 @@ static void register_usb_drive(usb9_state_t *st, uint8_t dev_idx,
     if (usb_msc_init_drive(st, drv, dev_idx, parts, USB9_MAX_APM_PARTS, &part_cnt) != 0)
         return;
 
-    if (is_boot && !drv->is_ufi && drv->has_scsi_driver) {
+    if ((is_boot || !usb9_vol_mounted()) && !drv->is_ufi && drv->has_scsi_driver) {
         drv->part_index = 0u;
         drv->drv_num    = 0;
         if (!next_scsi_id || *next_scsi_id >= 7u)
@@ -818,7 +818,7 @@ static usb_msc_drive_t *find_drive_by_vref(usb9_state_t *st, int16_t vref)
     return 0;
 }
 
-static void handle_mouse_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
+void usb9_inject_mouse_evt(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
 {
     int16_t min_x, min_y, max_x, max_y;
     get_screen_bounds(&min_x, &min_y, &max_x, &max_y);
@@ -849,7 +849,7 @@ static void handle_mouse_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
     }
 }
 
-static void handle_key_event(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
+void usb9_inject_key_evt(usb9_state_t *st, const usb_hid_mac_evt_t *ev)
 {
     uint8_t vk = ev->mac_vk;
     if (ev->is_mod) {
@@ -1131,6 +1131,10 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
     st->in_gne       = 1u;
 
     usb9_scsi_ensure_trap(st);
+    if (!st->in_poll) {
+        usb9_uart_kvm_poll(st, 0u);
+        mac_call_jcrsr_task();
+    }
 
     if (!st->sd_installed && st->sd_stub[0] != 0u &&
         usb9_vol_mounted() &&
@@ -1172,6 +1176,8 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
 
 static void poll_hid_reports(usb9_state_t *st, uint8_t mouse_only)
 {
+    usb9_uart_kvm_poll(st, mouse_only);
+
     for (uint8_t i = 0u; i < st->hid_ctx_count && i < USB9_MAX_HID_CTXS; i++) {
         usb9_hid_ctx_t *ctx = &st->hid_ctxs[i];
         if (!ctx->active || ctx->dev_idx >= USB_MAX_DEVS)
@@ -1192,9 +1198,9 @@ static void poll_hid_reports(usb9_state_t *st, uint8_t mouse_only)
             uint32_t n = usb_hid_decode_report(&ctx->hid, st->rx_buf, (uint16_t)rlen, evts, 16u);
             for (uint32_t k = 0u; k < n; k++) {
                 if (evts[k].type == USB_HID_EVT_MOUSE)
-                    handle_mouse_event(st, &evts[k]);
+                    usb9_inject_mouse_evt(st, &evts[k]);
                 else if (!mouse_only && evts[k].type == USB_HID_EVT_KEY)
-                    handle_key_event(st, &evts[k]);
+                    usb9_inject_key_evt(st, &evts[k]);
             }
         }
     }
@@ -1212,6 +1218,7 @@ void usb9_led_scsi_io(usb9_state_t *st, uint8_t is_write)
 
 void usb9_poll_mouse_now(usb9_state_t *st)
 {
+    usb9_uart_kvm_poll(st, 1u);
     if (!st || !st->usb_ready)
         return;
     poll_hid_reports(st, 1u);
@@ -1225,6 +1232,10 @@ void usb9_vbl_poll(usb9_state_t *st)
     st->in_poll = 1u;
     st->poll_count++;
     usb9_scsi_ensure_trap(st);
+    if (!st->in_poll) {
+        usb9_uart_kvm_poll(st, 0u);
+        mac_call_jcrsr_task();
+    }
     usb9_gne_ensure_filter(st);
 
     if (st->scsi_led_ticks > 0u) {
@@ -1372,6 +1383,9 @@ void usb9_vbl_poll(usb9_state_t *st)
                 }
             }
         }
+    } else {
+        usb9_uart_kvm_poll(st, 0u);
+        mac_call_jcrsr_task();
     }
 
     usb9_ramdisk_vbl_prompt(st);

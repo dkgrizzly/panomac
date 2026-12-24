@@ -1072,7 +1072,7 @@ void fp_rom_const(fp_ext_t *out, uint8_t idx)
         fp_set_zero(out, 0u);
 }
 
-void fp_pow10_int(fp_env_t *env, fp_ext_t *out, int32_t e)
+__attribute__((noinline, optimize("Os"))) void fp_pow10_int(fp_env_t *env, fp_ext_t *out, int32_t e)
 {
     fp_ext_t one, c;
     fp_rom_const(&one, 0x32u);
@@ -1110,8 +1110,8 @@ void fp_pow10_int(fp_env_t *env, fp_ext_t *out, int32_t e)
     env->prec = saved_prec;
 }
 
-__attribute__((noinline)) void fp_decode_packed(fp_env_t *env, fp_ext_t *out,
-                                                uint32_t w0, uint32_t w1, uint32_t w2)
+__attribute__((noinline, optimize("Os"))) void fp_decode_packed(fp_env_t *env, fp_ext_t *out,
+                                                              uint32_t w0, uint32_t w1, uint32_t w2)
 {
     uint8_t sm = (uint8_t)((w0 >> 31) & 1u);
     uint8_t se = (uint8_t)((w0 >> 30) & 1u);
@@ -1149,9 +1149,9 @@ __attribute__((noinline)) void fp_decode_packed(fp_env_t *env, fp_ext_t *out,
     fp_mul(env, out, &val, &scale, -1);
 }
 
-__attribute__((noinline)) void fp_encode_packed(fp_env_t *env, const fp_ext_t *v,
-                                                int8_t k_factor, uint32_t *w0,
-                                                uint32_t *w1, uint32_t *w2)
+__attribute__((noinline, optimize("Os"))) void fp_encode_packed(fp_env_t *env, const fp_ext_t *v,
+                                                              int8_t k_factor, uint32_t *w0,
+                                                              uint32_t *w1, uint32_t *w2)
 {
     uint32_t sm = ((uint32_t)v->sign) << 31;
     if (v->cls == FP_CLS_ZERO) {
@@ -1229,7 +1229,7 @@ __attribute__((noinline)) void fp_encode_packed(fp_env_t *env, const fp_ext_t *v
     *w2 = a2;
 }
 
-typedef struct {
+typedef struct __attribute__((packed)) {
     uint64_t mant;
     int16_t  exp;
 } fp_const_t;

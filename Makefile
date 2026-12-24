@@ -283,6 +283,7 @@ SLOT9_DRVR_SRCS := \
 	fw/slot9_usb/usb_scsi_shim.c \
 	fw/slot9_usb/usb_floppy_cache.c \
 	fw/slot9_usb/usb_ramdisk.c \
+	fw/slot9_usb/usb_uart_kvm.c \
 	fw/slot9_usb/usb_mac_shim.c
 
 SLOT9_DRVR_OBJS := \
@@ -293,6 +294,7 @@ SLOT9_DRVR_OBJS := \
 	$(BUILD_DIR)/slot9_usb_scsi_shim.o \
 	$(BUILD_DIR)/slot9_usb_floppy_cache.o \
 	$(BUILD_DIR)/slot9_usb_ramdisk.o \
+	$(BUILD_DIR)/slot9_usb_uart_kvm.o \
 	$(BUILD_DIR)/slot9_usb_mac_shim.o
 
 SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
@@ -358,6 +360,10 @@ panomac-m4-xst-check: panomac-m1-xst-check
 test-m5-unit: $(BUILD_DIR) sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c fw/slot9_usb/usb_hid.h fw/slot9_usb/usb9_state.h
 	gcc -O2 -Wall -Wextra -Werror sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c -o $(BUILD_DIR)/test_usb_hid
 	$(BUILD_DIR)/test_usb_hid
+
+test-uart-kvm-unit: $(BUILD_DIR) sim/host/test_uart_kvm.c fw/slot9_usb/usb_uart_kvm.c fw/slot9_usb/usb_hid.c fw/slot9_usb/usb_hid.h fw/slot9_usb/usb9_state.h
+	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_uart_kvm.c fw/slot9_usb/usb_uart_kvm.c fw/slot9_usb/usb_hid.c -o $(BUILD_DIR)/test_uart_kvm
+	$(BUILD_DIR)/test_uart_kvm
 
 test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h fw/common/fp_math.c fw/common/fp_math.h
 	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/common/fp_math.c -lm -o $(BUILD_DIR)/test_fpu_emu
@@ -559,7 +565,7 @@ $(BUILD_DIR)/slotD_fpu_emu.o: fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h fw/c
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_fp_math.o: fw/common/fp_math.c fw/common/fp_math.h | $(BUILD_DIR)
-	$(M68K_CC) $(SLOTD_DRVR_EMU_CFLAGS) -c $< -o $@
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_drvr.elf: $(SLOTD_DRVR_OBJS) fw/slotD_fpu/slotD_drvr.ld
 	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slotD_fpu/slotD_drvr.ld -Wl,--gc-sections $(SLOTD_DRVR_OBJS) -lgcc -o $@

@@ -240,6 +240,16 @@ typedef struct __attribute__((packed)) {
     struct usb9_state *st;
 } usb9_vbl_task_t;
 
+typedef struct {
+    uint8_t buf[7];
+    uint8_t pos;
+    uint8_t mods;
+    uint8_t cmd_opt_hold;
+    uint8_t r_seen;
+    uint8_t held_cnt;
+    uint8_t held_usages[8];
+} usb9_uart_kvm_t;
+
 typedef struct usb9_state {
     uint32_t         magic;
     uint8_t          slot;
@@ -280,6 +290,7 @@ typedef struct usb9_state {
     usb_msc_drive_t  drives[USB9_MAX_DRIVES];
     usb9_scsi_ctx_t  scsi;
     usb9_fcache_t    fcache;
+    usb9_uart_kvm_t  kvm;
     uint32_t         rd_icon[69];
     uint8_t          rx_buf[64];
     uint8_t          sec_buf[512];
@@ -320,6 +331,9 @@ static inline uint8_t usb9_vol_mounted(void)
 #define USB9_SCSI_LED_HOLD_TICKS 15U /* >= 0.25 s at 60.15 Hz VBL */
 
 void usb9_led_scsi_io(usb9_state_t *st, uint8_t is_write);
+void usb9_uart_kvm_feed_byte(usb9_state_t *st, uint8_t b, uint8_t mouse_only);
+void usb9_uart_kvm_poll(usb9_state_t *st, uint8_t mouse_only);
+uint8_t usb9_uart_kvm_check_r(usb9_state_t *st);
 
 /* Host Controller API */
 int  usb_isp1760_init(usb9_state_t *st);

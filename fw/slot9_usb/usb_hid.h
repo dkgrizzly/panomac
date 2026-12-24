@@ -39,6 +39,7 @@ void     hid_input_state_init(hid_input_state_t *st, const hid_device_caps_t *ca
 
 uint8_t  usb_hid_usage_to_mac_vk(uint8_t usage);
 uint8_t  usb_hid_mac_ascii(uint8_t usage, uint8_t mods);
+uint8_t  usb_hid_mac_ascii(uint8_t usage, uint8_t mods);
 
 uint32_t usb_hid_decode_report(hid_input_state_t *st,
                                const uint8_t *report,

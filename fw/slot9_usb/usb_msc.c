@@ -746,7 +746,7 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx,
         usb_apm_scan_ctx_t ddm_ctx;
         ddm_ctx.st  = st;
         ddm_ctx.drv = drv;
-        for (int retry = 0; retry < 3; retry++) {
+        for (int retry = 0; retry < 8; retry++) {
             b0_rc = apm_read_block(&ddm_ctx, 0u, st->sec_buf);
             if (b0_rc == 0) {
                 b0_sig  = rd16be(st->sec_buf + 0u);
@@ -759,8 +759,10 @@ int usb_msc_init_drive(usb9_state_t *st, usb_msc_drive_t *drv, uint8_t dev_idx,
             uint8_t sense[18];
             uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
             (void)usb_msc_scsi_cmd(st, drv, cdb_rs, 6u, sense, 18u, 1u);
-            msc_delay_ms(5u);
+            msc_delay_ms(20u);
         }
+        if (b0_rc != 0)
+            return -4;
     }
 
     usb_apm_part_t parts[USB9_MAX_APM_PARTS];
