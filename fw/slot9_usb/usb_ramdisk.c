@@ -18,6 +18,7 @@ static int lz4_stream_decode(uint32_t src_len, uint32_t max_dst_len,
 #else
 
 #include "usb_hid.h"
+#include "panoram_disk_icon.h"
 
 #define FLASH_RD_OFF_4MB   0x00130000u
 #define PMRD_MAGIC         0x504D5244u
@@ -123,7 +124,6 @@ typedef struct {
     uint16_t          h;
     uint16_t          rowbytes;
     uint8_t           dshift;
-    uint8_t           black_val;
 } fb_geom_t;
 
 static void fb_put_pixel(const fb_geom_t *g, uint16_t x, uint16_t y, uint8_t black)
@@ -577,18 +577,21 @@ static int fb_get_geom(fb_geom_t *g)
     uint32_t scrn = MAC_SCRN_BASE;
     if (scrn == 0u || scrn == 0xFFFFFFFFu)
         return 0;
-    if (usb9_mmu32() && (scrn >> 20) == 0x00Bu)
+    uint8_t mmu32 = usb9_mmu32();
+    if (mmu32 && (scrn >> 20) == 0x00Bu)
         scrn |= 0xFB000000u;
-    else if (!usb9_mmu32() && (scrn >> 24) == 0xFBu)
-        scrn &= 0x00FFFFFFu;
+    else if (!mmu32 && (scrn >> 24) >= 0xF9u && (scrn >> 24) <= 0xFEu)
+        scrn = ((scrn >> 4) & 0x00F00000u) | (scrn & 0x000FFFFFu);
 
+    uint8_t is_sc = ((vid & (1u << 8)) != 0u) ? 1u : 0u;
     uint8_t sense = (uint8_t)(vid & 7u);
-    g->w = (sense == 2u) ? 512u : 640u;
-    g->h = (sense == 2u) ? 384u : 480u;
-    g->dshift = (uint8_t)((vid >> 4) & 3u);
-    g->rowbytes = (uint16_t)((g->w << g->dshift) >> 3);
-    g->black_val = (uint8_t)((1u << (1u << g->dshift)) - 1u);
-    if (g->dshift == 3u) g->black_val = 0xFFu;
+    g->w = is_sc ? (((vid & (1u << 9)) != 0u) ? 800u : 640u)
+                 : ((sense == 2u) ? 512u : 640u);
+    g->h = is_sc ? (((vid & (1u << 9)) != 0u) ? 600u : 480u)
+                 : ((sense == 2u) ? 384u : 480u);
+    g->dshift = is_sc ? 0u : (uint8_t)((vid >> 4) & 3u);
+    uint16_t raw_rb = (uint16_t)((g->w << g->dshift) >> 3);
+    g->rowbytes = is_sc ? (uint16_t)((raw_rb + 15u) & ~15u) : raw_rb;
     g->base = (volatile uint8_t *)(uintptr_t)scrn;
     return 1;
 }
@@ -806,37 +809,13 @@ int16_t usb9_ramdisk_ctl_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
 
 void usb9_ramdisk_init_icon(uint32_t out[69])
 {
-    static const uint32_t pat[16] = {
-        0x00000000u, /* 0: blank */
-        0x3FFFFFC0u, /* 1: y=2, mask[2] */
-        0x20000020u, /* 2: y=3 */
-        0x23FFFC18u, /* 3: y=4 */
-        0x22000404u, /* 4: y=5,8 */
-        0x22038404u, /* 5: y=6,7 */
-        0x23FFFC04u, /* 6: y=9 */
-        0x20000004u, /* 7: y=10,11,26..28 */
-        0x23FFFFC4u, /* 8: y=12,25 */
-        0x22000044u, /* 9: y=13,14,24 */
-        0x223C3C44u, /* 10: y=15 chip notch */
-        0x22FFFE44u, /* 11: y=16,18,20,22 chip pins */
-        0x223FFC44u, /* 12: y=17,19,21,23 chip body */
-        0x3FFFFFFCu, /* 13: y=29, mask[5..29] */
-        0x3FFFFFE0u, /* 14: mask[3] */
-        0x3FFFFFF8u  /* 15: mask[4] */
-    };
-    static const uint8_t ico_map[28] = {
-        1u, 2u, 3u, 4u, 5u, 5u, 4u, 6u,
-        7u, 7u, 8u, 9u, 9u, 10u, 11u, 12u,
-        11u, 12u, 11u, 12u, 11u, 12u, 9u, 8u,
-        7u, 7u, 7u, 13u
-    };
     static const uint8_t loc_str[17] = "\x10PanoMac RAM Disk";
 
     for (uint32_t i = 0u; i < 64u; i++)
         out[i] = 0u;
-    for (uint32_t y = 2u; y < 30u; y++) {
-        out[y]      = pat[ico_map[y - 2u]];
-        out[32u + y] = pat[(y == 2u) ? 1u : (y == 3u) ? 14u : (y == 4u) ? 15u : 13u];
+    for (uint32_t y = 0u; y < PANORAM_DISK_YN; y++) {
+        out[PANORAM_DISK_Y0 + y]       = panoram_disk_pat[panoram_disk_ico_idx[y]];
+        out[32u + PANORAM_DISK_Y0 + y] = panoram_disk_pat[panoram_disk_msk_idx[y]];
     }
     uint8_t *s = (uint8_t *)&out[64];
     for (uint32_t i = 0u; i < 17u; i++)

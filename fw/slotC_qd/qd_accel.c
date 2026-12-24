@@ -105,6 +105,14 @@ static inline uint32_t qd_clean_addr(uint32_t a)
     return a;
 }
 
+static inline uint32_t qd_norm_vram_addr(uint32_t a)
+{
+    uint32_t hi = a >> 24;
+    if ((hi >= 0xF9u && hi <= 0xFEu) || (a >> 20) == 0xFBBu || (a >> 28) == 4u)
+        return a;
+    return qd_clean_addr(a);
+}
+
 static inline uint32_t blt_rd32(uint32_t base, uint32_t off)
 {
     return *(volatile uint32_t *)(uintptr_t)(base + off);
@@ -310,15 +318,19 @@ static int qd_translate_span(uint32_t log_addr, uint32_t span_bytes,
     if (span_bytes == 0u)
         return 0;
 
-    /* Slot $C VRAM window: $Fs00_8000..$Fs10_7FFF (32b) or $00s0_8000..$00sF_7FFF (24b) */
-    if (mmu_32bit && (a >> 24) == (0xF0u | (uint32_t)slot)) {
-        uint32_t lo24 = a & 0x00FFFFFFu;
+    /* 32-bit Slot $C VRAM ($Fs00_8000..$Fs10_7FFF), even when MMU32Bit=0 (baseAddr32) */
+    if ((log_addr >> 24) == (0xF0u | (uint32_t)slot)) {
+        uint32_t lo24 = log_addr & 0x00FFFFFFu;
         if (lo24 >= 0x00008000u && (lo24 + span_bytes) <= 0x00108000u) {
             *phys_out = 0x01F00000u + (lo24 - 0x00008000u);
             return 1;
         }
         return 0;
     }
+    /* Never alias any other 32-bit NuBus slot address ($F9..$FE) down to low RAM */
+    if ((log_addr >> 24) >= 0xF9u && (log_addr >> 24) <= 0xFEu)
+        return 0;
+
     if (!mmu_32bit && (a >> 20) == (uint32_t)slot) {
         uint32_t lo20 = a & 0x000FFFFFu;
         if (lo20 >= 0x00008000u && (lo20 + span_bytes) <= 0x000F8000u) {
@@ -330,8 +342,8 @@ static int qd_translate_span(uint32_t log_addr, uint32_t span_bytes,
 
     /* RBV VRAM window: $FBB0_0000..$FBBF_FFFF (32b) or $00B0_0000..$00BF_FFFF (24b) */
     if (vram_32k != 0u &&
-        ((mmu_32bit && (a >> 20) == 0xFBBu) || (!mmu_32bit && (a >> 20) == 0x00Bu))) {
-        uint32_t lo20 = a & 0x000FFFFFu;
+        ((log_addr >> 20) == 0xFBBu || (!mmu_32bit && (a >> 20) == 0x00Bu))) {
+        uint32_t lo20 = log_addr & 0x000FFFFFu;
         if (lo20 < 0x08000u && (lo20 + span_bytes) <= 0x08000u) {
             *phys_out = lo20;
             return 1;
@@ -345,8 +357,8 @@ static int qd_translate_span(uint32_t log_addr, uint32_t span_bytes,
 
     /* Mac IIci ROM (read-only) */
     if (!is_write &&
-        ((mmu_32bit && (a >> 28) == 4u) || (!mmu_32bit && (a >> 20) == 8u))) {
-        uint32_t roff = a & 0x0007FFFFu;
+        ((log_addr >> 28) == 4u || (!mmu_32bit && (a >> 20) == 8u))) {
+        uint32_t roff = log_addr & 0x0007FFFFu;
         if ((roff + span_bytes) <= 0x00080000u) {
             *phys_out = 0x01800000u + roff;
             return 1;
@@ -439,7 +451,7 @@ static int qd_decode_bits(const qd_bitmap_t *bm_or_portbits, uint32_t *base_out,
         const qd_pixmap_t *pm = (const qd_pixmap_t *)qd_clean_ptr(*pm_h);
         if (!qd_pixmap_ok(pm, depth_log2_out, ct_seed_out))
             return 0;
-        *base_out   = qd_clean_addr(pm->baseAddr);
+        *base_out   = qd_norm_vram_addr(pm->baseAddr);
         *stride_out = pm->rowBytes & 0x3FFFu;
         *bounds_out = pm->bounds;
         return ((*stride_out & 3u) == 0u && *stride_out != 0u);
@@ -450,14 +462,14 @@ static int qd_decode_bits(const qd_bitmap_t *bm_or_portbits, uint32_t *base_out,
         const qd_pixmap_t *pm = (const qd_pixmap_t *)bm_or_portbits;
         if (!qd_pixmap_ok(pm, depth_log2_out, ct_seed_out))
             return 0;
-        *base_out   = qd_clean_addr(pm->baseAddr);
+        *base_out   = qd_norm_vram_addr(pm->baseAddr);
         *stride_out = pm->rowBytes & 0x3FFFu;
         *bounds_out = pm->bounds;
         return ((*stride_out & 3u) == 0u && *stride_out != 0u);
     }
 
     /* Classic 1bpp BitMap */
-    *base_out       = qd_clean_addr(bm_or_portbits->baseAddr);
+    *base_out       = qd_norm_vram_addr(bm_or_portbits->baseAddr);
     *stride_out     = rb & 0x3FFFu;
     *bounds_out     = bm_or_portbits->bounds;
     *depth_log2_out = 0u;
@@ -518,7 +530,7 @@ static int qd_port_ok(const uint8_t *port, uint8_t *is_cport, qd_rect_t *clip_re
 
 static int qd_is_screen_dev(uint32_t base, uint8_t depth_log2, int32_t ct_seed)
 {
-    uint32_t scrn = qd_clean_addr(*(volatile uint32_t *)0x0824u); /* ScrnBase */
+    uint32_t scrn = qd_norm_vram_addr(*(volatile uint32_t *)0x0824u); /* ScrnBase */
     if (base != scrn)
         return 0;
     if (depth_log2 == 0u || depth_log2 == 4u)
@@ -603,7 +615,7 @@ static int qd_bits_depth_safe(uint32_t base, uint8_t dlog2, uint32_t blt_stat, u
     uint32_t vctrl = blt_rd32(mmio, VID_CTRL);
     uint32_t act_depth = (vctrl & (1u << 8)) ? (vctrl & 7u) : ((blt_stat >> 19) & 3u);
     if (dlog2 == 0u && act_depth != 0u) {
-        uint32_t scrn = qd_clean_addr(*(volatile uint32_t *)0x0824u);
+        uint32_t scrn = qd_norm_vram_addr(*(volatile uint32_t *)0x0824u);
         if (base == scrn)
             return 0;
     }
@@ -1479,6 +1491,32 @@ static void qd_hwcur_upload_thecrsr(uint32_t mmio)
 
 static void qd_hwcur_sync_pos(qd_state_t *st, uint32_t mmio)
 {
+    if (*(const volatile uint8_t *)0x08CDu != 0u) /* CrsrBusy */
+        return;
+
+    uint8_t crsr_new    = *(const volatile uint8_t *)0x08CEu; /* CrsrNew */
+    uint8_t crsr_couple = *(const volatile uint8_t *)0x08CFu; /* CrsrCouple */
+    if (crsr_new != 0u && crsr_couple != 0u) {
+        int16_t ty = *(const volatile int16_t *)0x0828u; /* MTemp.v */
+        int16_t tx = *(const volatile int16_t *)0x082Au; /* MTemp.h */
+        int16_t pt = *(const volatile int16_t *)0x0834u; /* CrsrPin.top */
+        int16_t pl = *(const volatile int16_t *)0x0836u; /* CrsrPin.left */
+        int16_t pb = *(const volatile int16_t *)0x0838u; /* CrsrPin.bottom */
+        int16_t pr = *(const volatile int16_t *)0x083Au; /* CrsrPin.right */
+        if (pr > pl && pb > pt) {
+            if (tx < pl) tx = pl;
+            else if (tx >= pr) tx = (int16_t)(pr - 1);
+            if (ty < pt) ty = pt;
+            else if (ty >= pb) ty = (int16_t)(pb - 1);
+        }
+        *(volatile int16_t *)0x0828u = ty; /* MTemp.v */
+        *(volatile int16_t *)0x082Au = tx; /* MTemp.h */
+        *(volatile int16_t *)0x082Cu = ty; /* RawMouse.v */
+        *(volatile int16_t *)0x082Eu = tx; /* RawMouse.h */
+        *(volatile int16_t *)0x0830u = ty; /* Mouse.v */
+        *(volatile int16_t *)0x0832u = tx; /* Mouse.h */
+    }
+
     int16_t my = *(const volatile int16_t *)0x0830u;
     int16_t mx = *(const volatile int16_t *)0x0832u;
     int16_t hv = *(const volatile int16_t *)0x0884u;
@@ -1486,13 +1524,18 @@ static void qd_hwcur_sync_pos(qd_state_t *st, uint32_t mmio)
 
     if (st->hw_obscured && (mx != st->last_mx || my != st->last_my)) {
         st->hw_obscured = 0u;
-        *(volatile uint8_t *)0x08D2u = 0u;
+        *(volatile uint8_t *)0x08D2u = 0u; /* CrsrObscure */
     }
     st->last_mx = mx;
     st->last_my = my;
 
     int16_t cx = (int16_t)(mx - hh);
     int16_t cy = (int16_t)(my - hv);
+    *(volatile int16_t *)0x083Cu = cy;                /* CrsrRect.top */
+    *(volatile int16_t *)0x083Eu = cx;                /* CrsrRect.left */
+    *(volatile int16_t *)0x0840u = (int16_t)(cy + 16); /* CrsrRect.bottom */
+    *(volatile int16_t *)0x0842u = (int16_t)(cx + 16); /* CrsrRect.right */
+
     blt_wr32(mmio, CUR_POS,
              (((uint32_t)(uint16_t)cy & 0x7FFu) << 16) | ((uint32_t)(uint16_t)cx & 0x7FFu));
     blt_wr32(mmio, CUR_CTRL, (st->hw_hide_cnt == 0 && !st->hw_obscured) ? 1u : 0u);
@@ -1502,6 +1545,8 @@ static void qd_hwcur_sync_pos(qd_state_t *st, uint32_t mmio)
 static void qd_hwcur_apply(qd_state_t *st, uint8_t enable)
 {
     if (*(volatile uint16_t *)0x0A5Au == 0u || *(volatile uint32_t *)0x08EEu == 0u)
+        return;
+    if (*(const volatile uint8_t *)0x08CDu != 0u) /* CrsrBusy */
         return;
 
     uint32_t mmio = qd_slot_base(st->slot);
@@ -1515,6 +1560,8 @@ static void qd_hwcur_apply(qd_state_t *st, uint8_t enable)
         st->hw_hide_cnt    = (crs_state < 0) ? (int16_t)(-crs_state) : 0;
         st->hw_shield_cnt  = 0;
         st->hw_obscured    = *(volatile uint8_t *)0x08D2u;
+        st->last_mx        = *(const volatile int16_t *)0x0832u;
+        st->last_my        = *(const volatile int16_t *)0x0830u;
         *(volatile int16_t *)0x08D0u = (int16_t)(-st->hw_hide_cnt);
 
         st->orig_jcrsrtask = *(volatile uint32_t *)0x08EEu;
@@ -1543,6 +1590,8 @@ static void qd_hwcur_apply(qd_state_t *st, uint8_t enable)
 void qd_jcrsrtask_poll(qd_state_t *st)
 {
     if (!st || st->magic != PMQD_MAGIC || !st->hwcur_active)
+        return;
+    if (*(const volatile uint8_t *)0x08CEu == 0u || *(const volatile uint8_t *)0x08CDu != 0u)
         return;
     qd_hwcur_sync_pos(st, qd_slot_base(st->slot));
 }
@@ -1780,8 +1829,8 @@ static int qd_exec_yuv2rgb_hw(qd_state_t *st, const qd_yuv_req_t *req)
     uint32_t src_span = (uint32_t)(req->height - 1u) * req->srcStride + ((uint32_t)req->width << 1);
     uint32_t dst_span = (uint32_t)(req->height - 1u) * req->dstStride + ((uint32_t)req->width << 1);
     uint32_t phys_src0 = 0u, phys_dst0 = 0u;
-    if (!qd_translate_span(qd_clean_addr(req->srcAddr), src_span, blt_stat, st->slot, 0u, &phys_src0) ||
-        !qd_translate_span(qd_clean_addr(req->dstAddr), dst_span, blt_stat, st->slot, 1u, &phys_dst0))
+    if (!qd_translate_span(qd_norm_vram_addr(req->srcAddr), src_span, blt_stat, st->slot, 0u, &phys_src0) ||
+        !qd_translate_span(qd_norm_vram_addr(req->dstAddr), dst_span, blt_stat, st->slot, 1u, &phys_dst0))
         return 0;
     if ((phys_src0 & 3u) != 0u || (phys_dst0 & 3u) != 0u)
         return 0;

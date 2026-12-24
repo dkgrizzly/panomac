@@ -167,7 +167,7 @@ static vid_state_t *vid_state_from_dce(const uint8_t *dce)
 
 static uint32_t vid_vram_base(const vid_state_t *st)
 {
-    return vid_slot_base(st->slot) + 0x8000u;
+    return 0xF0000000u | ((uint32_t)st->slot << 24) | 0x8000u;
 }
 
 static uint32_t vid_mode_nentries(uint8_t mode)
@@ -255,7 +255,7 @@ static void vid_gray_page(const vid_state_t *st)
     uint32_t words_per_row = rb >> 2;
     uint32_t pe = pat_even[d];
     uint32_t po = pat_odd[d];
-    volatile uint32_t *vram = (volatile uint32_t *)(uintptr_t)vid_vram_base(st);
+    volatile uint32_t *vram = (volatile uint32_t *)(uintptr_t)(vid_slot_base(st->slot) + 0x8000u);
 
     for (uint32_t y = 0u; y < rows; y++) {
         uint32_t pat = (y & 1u) ? po : pe;
@@ -308,13 +308,14 @@ int16_t vid_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn)
     st->cur_mode    = MODE_1BPP;
     st->slot        = slot;
     st->gray_mode   = 0u;
-    st->irq_enabled = 1u;
+    st->irq_enabled = 0u;
 
     vid_reset_gamma(st);
     vid_load_default_clut(st);
-    vid_wr32(mmio, VID_STAT, 1u);
     vid_apply_ctrl(st);
+    vid_wr32(mmio, VID_STAT, 1u);
 
+    /* Install SlotIntQElement before enabling VBL IRQ in VID_CTRL */
     /* SlotIntQElement: +4 sqType=6, +6 sqPrio=0, +8 sqAddr, +12 sqParm */
     *(int16_t  *)(st->sq_elem + 4u)  = 6;
     *(int16_t  *)(st->sq_elem + 6u)  = 0;
@@ -325,6 +326,9 @@ int16_t vid_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn)
         return ERR_OPEN;
     }
     st->sq_installed = 1u;
+    st->irq_enabled  = 1u;
+    vid_wr32(mmio, VID_STAT, 1u);
+    vid_apply_ctrl(st);
 
     *(uint32_t *)(dce + 20u) = (uint32_t)(uintptr_t)h;
     *(volatile uint32_t *)(uintptr_t)(vid_sys_base() + 0x0Cu) = PMV1_MAGIC;
@@ -334,6 +338,7 @@ int16_t vid_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn)
 int16_t vid_driver_ctl(uint8_t *pb, uint8_t *dce)
 {
     vid_state_t *st = vid_state_from_dce(dce);
+    pb = (uint8_t *)vid_clean_ptr(pb);
     if (!st || !pb)
         return ERR_CONTROL;
 
@@ -466,6 +471,7 @@ int16_t vid_driver_ctl(uint8_t *pb, uint8_t *dce)
 int16_t vid_driver_status(uint8_t *pb, uint8_t *dce)
 {
     vid_state_t *st = vid_state_from_dce(dce);
+    pb = (uint8_t *)vid_clean_ptr(pb);
     if (!st || !pb)
         return ERR_STATUS;
 

@@ -299,10 +299,15 @@ SLOT9_DRVR_OBJS := \
 SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
 	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer \
 	-ffunction-sections -fdata-sections --param=min-pagesize=0 \
-	-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror
+	-I$(BUILD_DIR) -DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror
+
+$(BUILD_DIR)/panoram_disk_icon.h: fw/icons/panomac_disk_icn1.pnm tools/pnm2icn.py | $(BUILD_DIR)
+	$(PYTHON) tools/pnm2icn.py $< --c-header $@ --prefix panoram_disk
 
 $(BUILD_DIR)/slot9_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slot9_usb_ramdisk.o: $(BUILD_DIR)/panoram_disk_icon.h
 
 $(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/common/panomac_dbg.h fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
@@ -694,16 +699,25 @@ $(BUILD_DIR)/panomac_app.elf: $(BUILD_DIR) fw/cdev_panomac/app.ld fw/cdev_panoma
 $(BUILD_DIR)/panomac_app.bin: $(BUILD_DIR)/panomac_app.elf
 	$(M68K_OBJCOPY) -O binary -j .text $< $@
 
-panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin tools/mk_cdev_pkg.py
+CDEV_ICONS := \
+	fw/icons/panomac_cdev_icn1.pnm fw/icons/panomac_cdev_icn4.pnm fw/icons/panomac_cdev_icn8.pnm \
+	fw/icons/panomac_app_icn1.pnm fw/icons/panomac_app_icn4.pnm fw/icons/panomac_app_icn8.pnm \
+	fw/icons/panoram_init_icn1.pnm fw/icons/panoram_init_icn4.pnm fw/icons/panoram_init_icn8.pnm
+
+panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin $(CDEV_ICONS) tools/pnm2icn.py tools/mk_cdev_pkg.py
 	$(PYTHON) tools/mk_cdev_pkg.py --cdev-bin $(BUILD_DIR)/panomac_cdev.bin \
 		--macbin-out $(BUILD_DIR)/PanoMac.cdev.bin \
 		--app-bin $(BUILD_DIR)/panomac_app.bin \
 		--app-macbin-out $(BUILD_DIR)/PanoMacApp.bin \
 		--init-bin $(BUILD_DIR)/panoram_init.bin \
 		--init-macbin-out $(BUILD_DIR)/PanoRAM.bin \
+		--cdev-icon-base fw/icons/panomac_cdev \
+		--app-icon-base fw/icons/panomac_app \
+		--init-icon-base fw/icons/panoram_init \
 		--dsk-out $(BUILD_DIR)/panomac_tools.dsk
 
 test-cdev-unit: panomac-cdev
+	$(PYTHON) tools/pnm2icn.py --self-test
 	$(PYTHON) tools/mk_cdev_pkg.py --self-test
 
 $(BUILD_DIR)/rd_bootblock.bin: $(BUILD_DIR) fw/test_romdisk/rd_bootblock.S

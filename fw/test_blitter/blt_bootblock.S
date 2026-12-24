@@ -84,6 +84,13 @@ blt_entry:
     movea.l #0x50FF000C, %a5        /* SYS_SCRATCH 32-bit */
     movea.l #0xFBB08000, %a3        /* RBV VRAM 32-bit */
 2:
+    moveq   #0, %d3                 /* phys VRAM base = 0x00000000 (RBV) */
+    move.l  0x04(%a4), %d0          /* BLT_STATUS[16:12] = vram_32k */
+    andi.l  #0x0001F000, %d0
+    bne.s   21f
+    lea     0x8000(%a4), %a3        /* Slot $C primary VRAM: slot_base + 0x8000 */
+    move.l  #0x01F00000, %d3        /* Slot $C phys VRAM base */
+21:
     move.l  #0x504D4333, (%a5)      /* 'PMC3': found Slot C */
     /* 4. Open .PanoQD via _OpenSlot (0xA200) and verify PANOMAC_CS_QD_GET (0x5010) */
     lea     256(%a6), %a2           /* local_se */
@@ -134,7 +141,9 @@ fill_cpu:
     /* 6. Hardware OP_FILL at phys VRAM +0x2000 (stride=64, 2 rows x 4 words, 0xCAFEBABE)
      * Must drain CPU WCB AND invalidate stale 0xDEADBEEF cache lines!
      */
-    move.l  #0x00002000, 0x0C(%a4)  /* BLT_DST_ADDR */
+    move.l  %d3, %d0
+    addi.l  #0x00002000, %d0
+    move.l  %d0, 0x0C(%a4)          /* BLT_DST_ADDR */
     move.l  #64, 0x14(%a4)          /* BLT_STRIDE */
     move.l  #0x00020004, 0x18(%a4)  /* BLT_SIZE: 2 rows x 4 words */
     move.l  #0xFFFFFFFF, 0x20(%a4)  /* BLT_FIRST_MASK */
@@ -156,8 +165,12 @@ fill_cpu:
 
     /* 7. Hardware OP_EXPAND (1bpp VRAM +0x1000 src -> 8bpp VRAM +0x3000 dst) */
     move.l  #0xA0000000, 0x1000(%a3)
-    move.l  #0x00003000, 0x0C(%a4)  /* dst = VRAM +0x3000 */
-    move.l  #0x00001000, 0x10(%a4)  /* src = VRAM +0x1000 */
+    move.l  %d3, %d0
+    addi.l  #0x00003000, %d0
+    move.l  %d0, 0x0C(%a4)          /* dst = VRAM +0x3000 */
+    move.l  %d3, %d0
+    addi.l  #0x00001000, %d0
+    move.l  %d0, 0x10(%a4)          /* src = VRAM +0x1000 */
     move.l  #0x00400040, 0x14(%a4)  /* strides = 64 */
     move.l  #0x00010001, 0x18(%a4)  /* 1 row x 1 dst word (4 bytes) */
     move.l  #0x00000001, 0x1C(%a4)  /* src_words=1, src_bit=0, dst_pix=0 */

@@ -7,6 +7,14 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pnm2icn import pnm_to_icn, pnm_to_icl4, pnm_to_icl8  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_CDEV_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomac_cdev")
+DEFAULT_APP_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomac_app")
+DEFAULT_INIT_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panoram_init")
+
 CDEV_CREATOR = b"PnMc"
 CDEV_TYPE = b"cdev"
 CDEV_NAME = b"PanoMac"
@@ -62,31 +70,6 @@ def build_ditl(x_offset: int = 0) -> bytes:
         if len(text) & 1:
             out.append(0)
     return bytes(out)
-
-
-def build_icon() -> bytes:
-    """32x32 1bpp B&W monitor icon + solid mask ('ICN#' = 256 bytes)."""
-    icon = bytearray(128)
-    mask = bytearray(128)
-    for y in range(2, 24):
-        if y in (2, 23):
-            row = 0x3FFFFFFC
-        elif y in (3, 22):
-            row = 0x20000004
-        elif y in (4, 21):
-            row = 0x27FFFFE4
-        elif 5 <= y <= 20:
-            row = 0x24000024 | (0x01554000 if (y & 1) else 0x00AAA000)
-        else:
-            row = 0x00000000
-        struct.pack_into(">I", icon, y * 4, row)
-    for y in range(24, 29):
-        row = 0x07FFFFE0 if y >= 27 else 0x003FFC00
-        struct.pack_into(">I", icon, y * 4, row)
-    for y in range(2, 29):
-        mask_row = 0x3FFFFFFC if y < 24 else (0x07FFFFE0 if y >= 27 else 0x003FFC00)
-        struct.pack_into(">I", mask, y * 4, mask_row)
-    return bytes(icon + mask)
 
 
 def build_menu(menu_id: int, title: bytes, items: list[tuple[bytes, int]]) -> bytes:
@@ -148,7 +131,7 @@ def assemble_rsrc_fork(resources: list[tuple[bytes, int, int, bytes]]) -> bytes:
     return bytes(hdr) + bytes(data_sec) + bytes(rmap)
 
 
-def build_cdev_rsrc_fork(cdev_code: bytes) -> bytes:
+def build_cdev_rsrc_fork(cdev_code: bytes, icon_base: str = DEFAULT_CDEV_ICON_BASE) -> bytes:
     """Assemble Classic Mac Resource Fork for PanoMac Control Panel ('cdev')."""
     nrct = struct.pack(">Hhhhh", 1, -1, 87, 199, 322)
     mach = struct.pack(">HH", 0x0000, 0xFFFF)  # open on all Macs; cdev shows "PanoMac not detected." if absent
@@ -162,7 +145,9 @@ def build_cdev_rsrc_fork(cdev_code: bytes) -> bytes:
         (b"DITL", -4064, 0x00, build_ditl(0)),
         (b"nrct", -4064, 0x00, nrct),
         (b"mach", -4064, 0x00, mach),
-        (b"ICN#", -4064, 0x20, build_icon()),
+        (b"ICN#", -4064, 0x20, pnm_to_icn(icon_base + "_icn1.pnm")),
+        (b"icl4", -4064, 0x20, pnm_to_icl4(icon_base + "_icn4.pnm")),
+        (b"icl8", -4064, 0x20, pnm_to_icl8(icon_base + "_icn8.pnm")),
         (b"FREF", -4064, 0x00, fref),
         (b"BNDL", -4064, 0x00, bndl),
         (CDEV_CREATOR, 0, 0x00, owner),
@@ -170,7 +155,7 @@ def build_cdev_rsrc_fork(cdev_code: bytes) -> bytes:
     ])
 
 
-def build_app_rsrc_fork(app_code: bytes) -> bytes:
+def build_app_rsrc_fork(app_code: bytes, icon_base: str = DEFAULT_APP_ICON_BASE) -> bytes:
     """Assemble Classic Mac Resource Fork for standalone System 7+ PanoMac App ('APPL')."""
     code0 = struct.pack(">IIIIHHHH", 40, 256, 8, 32, 0x0000, 0x3F3C, 0x0001, 0xA9F0)
     code1 = struct.pack(">HH", 0, 1) + app_code
@@ -205,7 +190,9 @@ def build_app_rsrc_fork(app_code: bytes) -> bytes:
         (b"MBAR", 128, 0x00, mbar),
         (b"MENU", 128, 0x00, menu_apple),
         (b"MENU", 129, 0x00, menu_file),
-        (b"ICN#", 128, 0x20, build_icon()),
+        (b"ICN#", 128, 0x20, pnm_to_icn(icon_base + "_icn1.pnm")),
+        (b"icl4", 128, 0x20, pnm_to_icl4(icon_base + "_icn4.pnm")),
+        (b"icl8", 128, 0x20, pnm_to_icl8(icon_base + "_icn8.pnm")),
         (b"FREF", 128, 0x00, fref),
         (b"BNDL", 128, 0x00, bndl),
         (APP_CREATOR, 0, 0x00, owner),
@@ -213,30 +200,7 @@ def build_app_rsrc_fork(app_code: bytes) -> bytes:
     ])
 
 
-def build_init_icon() -> bytes:
-    """32x32 1bpp RAM-disk icon + mask ('ICN#' = 256 bytes)."""
-    icon = bytearray(128)
-    mask = bytearray(128)
-    for y in range(4, 28):
-        if y in (4, 27):
-            row = 0x3FFFFFFC
-        elif y in (6, 7, 24, 25):
-            row = 0x20000004 | 0x05555540
-        elif 9 <= y <= 22:
-            if y in (9, 22):
-                row = 0x23FFFFC4
-            elif 12 <= y <= 19:
-                row = 0x223FFCC4
-            else:
-                row = 0x22000044
-        else:
-            row = 0x20000004
-        struct.pack_into(">I", icon, y * 4, row)
-        struct.pack_into(">I", mask, y * 4, 0x3FFFFFFC)
-    return bytes(icon + mask)
-
-
-def build_init_rsrc_fork(init_code: bytes) -> bytes:
+def build_init_rsrc_fork(init_code: bytes, icon_base: str = DEFAULT_INIT_ICON_BASE) -> bytes:
     """Assemble Classic Mac Resource Fork for PanoRAM System Extension ('INIT')."""
     fref = struct.pack(">4sH", INIT_TYPE, 0) + b"\x00"
     bndl = struct.pack(">4sHH4sHHh4sHHh", INIT_CREATOR, 0, 1, b"ICN#", 0, 0, 128, b"FREF", 0, 0, 128)
@@ -244,7 +208,9 @@ def build_init_rsrc_fork(init_code: bytes) -> bytes:
     vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(b"1.0") + pstr(b"PanoRAM 4MB RAM Disk INIT")
     return assemble_rsrc_fork([
         (b"INIT", 128, 0x20, init_code),
-        (b"ICN#", 128, 0x20, build_init_icon()),
+        (b"ICN#", 128, 0x20, pnm_to_icn(icon_base + "_icn1.pnm")),
+        (b"icl4", 128, 0x20, pnm_to_icl4(icon_base + "_icn4.pnm")),
+        (b"icl8", 128, 0x20, pnm_to_icl8(icon_base + "_icn8.pnm")),
         (b"FREF", 128, 0x00, fref),
         (b"BNDL", 128, 0x00, bndl),
         (INIT_CREATOR, 0, 0x00, owner),
@@ -476,9 +442,11 @@ def self_test() -> None:
 
     cdev_rsrc = build_cdev_rsrc_fork(dummy_cdev)
     c_parsed = parse_rsrc_fork(cdev_rsrc)
-    for req_t in (b"cdev", b"DITL", b"nrct", b"mach", b"ICN#", b"FREF", b"BNDL", CDEV_CREATOR, b"vers"):
+    for req_t in (b"cdev", b"DITL", b"nrct", b"mach", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", CDEV_CREATOR, b"vers"):
         if req_t not in c_parsed:
             raise AssertionError(f"Missing cdev resource {req_t!r}")
+    if len(c_parsed[b"ICN#"][0][1]) != 256 or len(c_parsed[b"icl4"][0][1]) != 512 or len(c_parsed[b"icl8"][0][1]) != 1024:
+        raise AssertionError("cdev icon resource size mismatch")
     if c_parsed[b"cdev"][0][1] != dummy_cdev:
         raise AssertionError("cdev payload mismatch")
     if struct.unpack_from(">HH", c_parsed[b"mach"][0][1], 0) != (0x0000, 0xFFFF):
@@ -486,9 +454,11 @@ def self_test() -> None:
 
     app_rsrc = build_app_rsrc_fork(dummy_app)
     a_parsed = parse_rsrc_fork(app_rsrc)
-    for req_t in (b"CODE", b"SIZE", b"DLOG", b"DITL", b"ALRT", b"MBAR", b"MENU", b"ICN#", b"FREF", b"BNDL", APP_CREATOR, b"vers"):
+    for req_t in (b"CODE", b"SIZE", b"DLOG", b"DITL", b"ALRT", b"MBAR", b"MENU", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", APP_CREATOR, b"vers"):
         if req_t not in a_parsed:
             raise AssertionError(f"Missing app resource {req_t!r}")
+    if len(a_parsed[b"ICN#"][0][1]) != 256 or len(a_parsed[b"icl4"][0][1]) != 512 or len(a_parsed[b"icl8"][0][1]) != 1024:
+        raise AssertionError("app icon resource size mismatch")
     code_ids = {rid: pl for rid, pl in a_parsed[b"CODE"]}
     if 0 not in code_ids or 1 not in code_ids or code_ids[1][4:] != dummy_app:
         raise AssertionError("app CODE 0/1 mismatch")
@@ -499,9 +469,11 @@ def self_test() -> None:
 
     init_rsrc = build_init_rsrc_fork(dummy_init)
     i_parsed = parse_rsrc_fork(init_rsrc)
-    for req_t in (b"INIT", b"ICN#", b"FREF", b"BNDL", INIT_CREATOR, b"vers"):
+    for req_t in (b"INIT", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", INIT_CREATOR, b"vers"):
         if req_t not in i_parsed:
             raise AssertionError(f"Missing init resource {req_t!r}")
+    if len(i_parsed[b"ICN#"][0][1]) != 256 or len(i_parsed[b"icl4"][0][1]) != 512 or len(i_parsed[b"icl8"][0][1]) != 1024:
+        raise AssertionError("init icon resource size mismatch")
     if i_parsed[b"INIT"][0][1] != dummy_init:
         raise AssertionError("INIT payload mismatch")
 
@@ -568,6 +540,9 @@ def main() -> int:
     ap.add_argument("--app-macbin-out", default=None, help="Output MacBinary II .bin path for app")
     ap.add_argument("--init-bin", default=None, help="Flat compiled 68k INIT code resource")
     ap.add_argument("--init-macbin-out", default=None, help="Output MacBinary II .bin path for INIT")
+    ap.add_argument("--cdev-icon-base", default=DEFAULT_CDEV_ICON_BASE, help="Base path for cdev _icn{1,4,8}.pnm")
+    ap.add_argument("--app-icon-base", default=DEFAULT_APP_ICON_BASE, help="Base path for app _icn{1,4,8}.pnm")
+    ap.add_argument("--init-icon-base", default=DEFAULT_INIT_ICON_BASE, help="Base path for INIT _icn{1,4,8}.pnm")
     ap.add_argument("--dsk-out", help="Output 1.44 MB HFS floppy .dsk path")
     ap.add_argument("--self-test", action="store_true", help="Run package self-tests and exit")
     args = ap.parse_args()
@@ -579,13 +554,13 @@ def main() -> int:
         ap.error("--cdev-bin, --macbin-out, and --dsk-out are required unless --self-test")
 
     cdev_code = open(args.cdev_bin, "rb").read()
-    cdev_rsrc = build_cdev_rsrc_fork(cdev_code)
+    cdev_rsrc = build_cdev_rsrc_fork(cdev_code, args.cdev_icon_base)
     cdev_mb = build_macbinary2(CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc)
 
     app_rsrc = None
     if args.app_bin:
         app_code = open(args.app_bin, "rb").read()
-        app_rsrc = build_app_rsrc_fork(app_code)
+        app_rsrc = build_app_rsrc_fork(app_code, args.app_icon_base)
         if args.app_macbin_out:
             app_mb = build_macbinary2(APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc)
             os.makedirs(os.path.dirname(os.path.abspath(args.app_macbin_out)), exist_ok=True)
@@ -594,7 +569,7 @@ def main() -> int:
     init_rsrc = None
     if args.init_bin:
         init_code = open(args.init_bin, "rb").read()
-        init_rsrc = build_init_rsrc_fork(init_code)
+        init_rsrc = build_init_rsrc_fork(init_code, args.init_icon_base)
         if args.init_macbin_out:
             init_mb = build_macbinary2(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc)
             os.makedirs(os.path.dirname(os.path.abspath(args.init_macbin_out)), exist_ok=True)
