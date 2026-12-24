@@ -6,7 +6,6 @@
 
 #include <stdint.h>
 #include "../common/panomac_dbg.h"
-#include "fpu_emu.h"
 #include "usb_floppy_cache.h"
 
 #define USB_SPEED_FULL 0u
@@ -279,7 +278,6 @@ typedef struct usb9_state {
     usb_msc_drive_t  drives[USB9_MAX_DRIVES];
     usb9_scsi_ctx_t  scsi;
     usb9_fcache_t    fcache;
-    usb9_fpu_ctx_t   fpu;
     uint32_t         rd_icon[69];
     uint8_t          rx_buf[64];
     uint8_t          sec_buf[512];

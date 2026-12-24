@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Software 68881/68882 F-Line Coprocessor Emulator (Vector 11) for .PanoUSB9 */
+/* 68881/68882 F-Line Coprocessor Emulator (Vector 11) for Slot $D (.PanoFPU) */
 
 #include <stddef.h>
 #include "fpu_emu.h"
@@ -10,9 +10,9 @@ _Static_assert(offsetof(fpu_regs_frame_t, pc) == 64u, "frame.pc offset mismatch"
 _Static_assert(offsetof(fpu_regs_frame_t, orig_ssp) == 68u, "frame.orig_ssp offset mismatch");
 _Static_assert(offsetof(fpu_regs_frame_t, sr) == 72u, "frame.sr offset mismatch");
 _Static_assert(offsetof(fpu_regs_frame_t, fmt_vec) == 74u, "frame.fmt_vec offset mismatch");
-_Static_assert(offsetof(usb9_fpu_ctx_t, frame) == 0u, "ctx.frame offset mismatch");
-_Static_assert(offsetof(usb9_fpu_ctx_t, orig_vec11) == 76u, "ctx.orig_vec11 offset mismatch");
-_Static_assert(offsetof(usb9_fpu_ctx_t, emu_stack) == 80u, "ctx.emu_stack offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, frame) == 0u, "ctx.frame offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, orig_vec11) == 76u, "ctx.orig_vec11 offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, emu_stack) == 80u, "ctx.emu_stack offset mismatch");
 
 #define FPCR_PREC_SHIFT  6u
 #define FPCR_RND_SHIFT   4u
@@ -48,6 +48,11 @@ extern uint32_t fpu_host_read32(uint32_t addr);
 extern void     fpu_host_write8(uint32_t addr, uint8_t v);
 extern void     fpu_host_write16(uint32_t addr, uint16_t v);
 extern void     fpu_host_write32(uint32_t addr, uint32_t v);
+extern void     fpu_host_math_mul64(uint64_t a, uint64_t b, uint64_t *hi_out, uint64_t *lo_out);
+extern void     fpu_host_math_div64(uint64_t a, uint64_t b, uint64_t *q_out,
+                                    uint8_t *guard_out, uint8_t *sticky_out, uint8_t *shift_out);
+extern void     fpu_host_math_sqrt64(uint64_t x_hi, uint64_t *q_out,
+                                     uint8_t *guard_out, uint8_t *sticky_out);
 
 static inline uint8_t  mem_r8(uint32_t addr)              { return fpu_host_read8(addr); }
 static inline uint16_t mem_r16(uint32_t addr)             { return fpu_host_read16(addr); }
@@ -55,6 +60,28 @@ static inline uint32_t mem_r32(uint32_t addr)             { return fpu_host_read
 static inline void     mem_w8(uint32_t addr, uint8_t v)   { fpu_host_write8(addr, v); }
 static inline void     mem_w16(uint32_t addr, uint16_t v) { fpu_host_write16(addr, v); }
 static inline void     mem_w32(uint32_t addr, uint32_t v) { fpu_host_write32(addr, v); }
+
+static inline void fpu_hw_mul64(uint8_t slot, uint64_t a, uint64_t b,
+                                uint64_t *hi_out, uint64_t *lo_out)
+{
+    (void)slot;
+    fpu_host_math_mul64(a, b, hi_out, lo_out);
+}
+
+static inline void fpu_hw_div64(uint8_t slot, uint64_t a, uint64_t b,
+                                uint64_t *q_out, uint8_t *guard_out,
+                                uint8_t *sticky_out, uint8_t *shift_out)
+{
+    (void)slot;
+    fpu_host_math_div64(a, b, q_out, guard_out, sticky_out, shift_out);
+}
+
+static inline void fpu_hw_sqrt64(uint8_t slot, uint64_t x_hi, uint64_t *q_out,
+                                 uint8_t *guard_out, uint8_t *sticky_out)
+{
+    (void)slot;
+    fpu_host_math_sqrt64(x_hi, q_out, guard_out, sticky_out);
+}
 #else
 static inline uint8_t  mem_r8(uint32_t addr)              { return *(volatile uint8_t *)(uintptr_t)addr; }
 static inline uint16_t mem_r16(uint32_t addr)             { return *(volatile uint16_t *)(uintptr_t)addr; }
@@ -68,6 +95,74 @@ static inline uint32_t read_vbr(void)
     uint32_t vbr;
     __asm__ volatile ("movec %%vbr, %0" : "=d"(vbr));
     return vbr;
+}
+
+static inline uint32_t fpu_hw_base(uint8_t slot)
+{
+    return ((*(volatile uint8_t *)0x0CB2u) != 0u)
+         ? (0xF0000000u | ((uint32_t)slot << 24))
+         : ((uint32_t)slot << 20);
+}
+
+static uint32_t fpu_hw_wait(uint32_t base)
+{
+    uint32_t st;
+    do {
+        st = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_STATUS);
+    } while ((st & FPU_STAT_BUSY) != 0u);
+    return st;
+}
+
+static void fpu_hw_mul64(uint8_t slot, uint64_t a, uint64_t b,
+                         uint64_t *hi_out, uint64_t *lo_out)
+{
+    uint32_t base = fpu_hw_base(slot);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_HI) = (uint32_t)(a >> 32);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_LO) = (uint32_t)a;
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_HI) = (uint32_t)(b >> 32);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_LO) = (uint32_t)b;
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_CMD)  = FPU_CMD_MUL64;
+    (void)fpu_hw_wait(base);
+    uint32_t r3 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES3);
+    uint32_t r2 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES2);
+    uint32_t r1 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES1);
+    uint32_t r0 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES0);
+    *hi_out = ((uint64_t)r3 << 32) | (uint64_t)r2;
+    *lo_out = ((uint64_t)r1 << 32) | (uint64_t)r0;
+}
+
+static void fpu_hw_div64(uint8_t slot, uint64_t a, uint64_t b,
+                         uint64_t *q_out, uint8_t *guard_out,
+                         uint8_t *sticky_out, uint8_t *shift_out)
+{
+    uint32_t base = fpu_hw_base(slot);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_HI) = (uint32_t)(a >> 32);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_LO) = (uint32_t)a;
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_HI) = (uint32_t)(b >> 32);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_LO) = (uint32_t)b;
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_CMD)  = FPU_CMD_DIV64;
+    uint32_t st = fpu_hw_wait(base);
+    uint32_t r3 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES3);
+    uint32_t r2 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES2);
+    *q_out      = ((uint64_t)r3 << 32) | (uint64_t)r2;
+    *guard_out  = (uint8_t)((st & FPU_STAT_GUARD) != 0u);
+    *sticky_out = (uint8_t)((st & FPU_STAT_STICKY) != 0u);
+    *shift_out  = (uint8_t)((st & FPU_STAT_DIV_SHIFT) != 0u);
+}
+
+static void fpu_hw_sqrt64(uint8_t slot, uint64_t x_hi, uint64_t *q_out,
+                          uint8_t *guard_out, uint8_t *sticky_out)
+{
+    uint32_t base = fpu_hw_base(slot);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_HI) = (uint32_t)(x_hi >> 32);
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_LO) = (uint32_t)x_hi;
+    *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_CMD)  = FPU_CMD_SQRT64;
+    uint32_t st = fpu_hw_wait(base);
+    uint32_t r3 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES3);
+    uint32_t r2 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES2);
+    *q_out      = ((uint64_t)r3 << 32) | (uint64_t)r2;
+    *guard_out  = (uint8_t)((st & FPU_STAT_GUARD) != 0u);
+    *sticky_out = (uint8_t)((st & FPU_STAT_STICKY) != 0u);
 }
 #endif
 
@@ -139,7 +234,7 @@ static void ext_from_i32(fpu_ext_t *out, int32_t v)
     out->cls  = FPU_CLS_NORM;
 }
 
-static void fpsr_set_exc(usb9_fpu_ctx_t *ctx, uint32_t exc)
+static void fpsr_set_exc(fpu_ctx_t *ctx, uint32_t exc)
 {
     ctx->fpsr |= exc;
     if (exc & (FPSR_EXC_BSUN | FPSR_EXC_SNAN | FPSR_EXC_OPERR))
@@ -154,7 +249,7 @@ static void fpsr_set_exc(usb9_fpu_ctx_t *ctx, uint32_t exc)
         ctx->fpsr |= FPSR_AEXC_INEX;
 }
 
-static void update_fpcc(usb9_fpu_ctx_t *ctx, const fpu_ext_t *v)
+static void update_fpcc(fpu_ctx_t *ctx, const fpu_ext_t *v)
 {
     uint32_t cc = v->sign ? FPSR_N : 0u;
     if (v->cls == FPU_CLS_ZERO)
@@ -183,7 +278,7 @@ static int round_inc(uint8_t rnd, uint8_t sign, uint8_t lsb, uint8_t guard, uint
 }
 
 /* Round and normalize an extended value with extra guard/sticky bits below bit 0 */
-static void ext_round(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, uint8_t sign, int32_t exp,
+static void ext_round(fpu_ctx_t *ctx, fpu_ext_t *out, uint8_t sign, int32_t exp,
                       uint64_t mant, uint8_t guard, uint8_t sticky, int8_t prec_ovr)
 {
     if (mant == 0ULL) {
@@ -308,7 +403,7 @@ static void decode_s(fpu_ext_t *out, uint32_t v)
     out->cls  = FPU_CLS_NORM;
 }
 
-static uint32_t encode_s(usb9_fpu_ctx_t *ctx, const fpu_ext_t *vin)
+static uint32_t encode_s(fpu_ctx_t *ctx, const fpu_ext_t *vin)
 {
     fpu_ext_t v = *vin;
     if (v.cls == FPU_CLS_NAN)
@@ -361,7 +456,7 @@ static void decode_d(fpu_ext_t *out, uint32_t hi, uint32_t lo)
     out->cls  = FPU_CLS_NORM;
 }
 
-static void encode_d(usb9_fpu_ctx_t *ctx, const fpu_ext_t *vin, uint32_t *hi_out, uint32_t *lo_out)
+static void encode_d(fpu_ctx_t *ctx, const fpu_ext_t *vin, uint32_t *hi_out, uint32_t *lo_out)
 {
     fpu_ext_t v = *vin;
     uint64_t u;
@@ -464,7 +559,7 @@ static void fp_abs(fpu_ext_t *out, const fpu_ext_t *v)
         out->sign = 0u;
 }
 
-static void fp_add(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static void fp_add(fpu_ctx_t *ctx, fpu_ext_t *out,
                    const fpu_ext_t *ap, const fpu_ext_t *bp, int8_t prec_ovr)
 {
     fpu_ext_t a = *ap, b = *bp;
@@ -568,7 +663,7 @@ static void fp_add(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
     }
 }
 
-static void fp_sub(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static void fp_sub(fpu_ctx_t *ctx, fpu_ext_t *out,
                    const fpu_ext_t *a, const fpu_ext_t *b, int8_t prec_ovr)
 {
     if (b->cls == FPU_CLS_NAN) { *out = *b; return; }
@@ -590,7 +685,7 @@ static void mul64x64_128(uint64_t a, uint64_t b, uint64_t *hi_out, uint64_t *lo_
     *hi_out = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
 }
 
-static void fp_mul(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static void fp_mul(fpu_ctx_t *ctx, fpu_ext_t *out,
                    const fpu_ext_t *a, const fpu_ext_t *b, int8_t prec_ovr)
 {
     if (a->cls == FPU_CLS_NAN) { *out = *a; return; }
@@ -606,7 +701,12 @@ static void fp_mul(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
     if (a->cls == FPU_CLS_ZERO || b->cls == FPU_CLS_ZERO) { set_zero(out, sign); return; }
 
     uint64_t hi = 0ULL, lo = 0ULL;
-    mul64x64_128(a->mant, b->mant, &hi, &lo);
+    if (ctx->hw_enabled) {
+        fpu_hw_mul64(ctx->slot, a->mant, b->mant, &hi, &lo);
+        ctx->hw_mul_cnt++;
+    } else {
+        mul64x64_128(a->mant, b->mant, &hi, &lo);
+    }
     int32_t exp = a->exp + b->exp + 1;
     if ((hi >> 63) == 0ULL) {
         hi = (hi << 1) | (lo >> 63);
@@ -618,7 +718,7 @@ static void fp_mul(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
     ext_round(ctx, out, sign, exp, hi, guard, sticky, prec_ovr);
 }
 
-static void fp_div(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static void fp_div(fpu_ctx_t *ctx, fpu_ext_t *out,
                    const fpu_ext_t *a, const fpu_ext_t *b, int8_t prec_ovr)
 {
     if (a->cls == FPU_CLS_NAN) { *out = *a; return; }
@@ -639,6 +739,18 @@ static void fp_div(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
     if (a->cls == FPU_CLS_INF) { set_inf(out, sign); return; }
 
     int32_t exp = a->exp - b->exp;
+    uint64_t q = 0ULL;
+    uint8_t guard = 0u, sticky = 0u;
+
+    if (ctx->hw_enabled) {
+        uint8_t shift = 0u;
+        fpu_hw_div64(ctx->slot, a->mant, b->mant, &q, &guard, &sticky, &shift);
+        ctx->hw_div_cnt++;
+        exp -= (int32_t)shift;
+        ext_round(ctx, out, sign, exp, q, guard, sticky, prec_ovr);
+        return;
+    }
+
     uint64_t div = b->mant;
     uint64_t r_lo, r_hi;
     if (a->mant < div) {
@@ -650,7 +762,6 @@ static void fp_div(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
         r_lo = a->mant;
     }
 
-    uint64_t q = 0ULL;
     for (int i = 63; i >= 0; i--) {
         if (r_hi != 0ULL || r_lo >= div) {
             uint64_t borrow = (r_lo < div) ? 1ULL : 0ULL;
@@ -661,17 +772,17 @@ static void fp_div(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
         r_hi = (r_hi << 1) | (r_lo >> 63);
         r_lo <<= 1;
     }
-    uint8_t guard = (r_hi != 0ULL || r_lo >= div) ? 1u : 0u;
+    guard = (r_hi != 0ULL || r_lo >= div) ? 1u : 0u;
     if (guard) {
         uint64_t borrow = (r_lo < div) ? 1ULL : 0ULL;
         r_lo -= div;
         r_hi -= borrow;
     }
-    uint8_t sticky = (r_hi != 0ULL || r_lo != 0ULL) ? 1u : 0u;
+    sticky = (r_hi != 0ULL || r_lo != 0ULL) ? 1u : 0u;
     ext_round(ctx, out, sign, exp, q, guard, sticky, prec_ovr);
 }
 
-static void fp_sqrt(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a)
+static void fp_sqrt(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a)
 {
     if (a->cls == FPU_CLS_NAN || a->cls == FPU_CLS_ZERO) { *out = *a; return; }
     if (a->sign) {
@@ -690,10 +801,18 @@ static void fp_sqrt(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a)
     }
     exp >>= 1;
 
+    uint64_t q = 0ULL;
+    if (ctx->hw_enabled) {
+        uint8_t guard = 0u, sticky = 0u;
+        fpu_hw_sqrt64(ctx->slot, x_hi, &q, &guard, &sticky);
+        ctx->hw_sqrt_cnt++;
+        ext_round(ctx, out, 0u, exp, q, guard, sticky, -1);
+        return;
+    }
+
     uint64_t r_hi = 0ULL, r_lo = 0ULL;
     uint64_t rem_hi = 0ULL, rem_lo = 0ULL;
     uint64_t in_hi = x_hi, in_lo = 0ULL;
-    uint64_t q = 0ULL;
     for (int i = 0; i < 65; i++) {
         rem_hi = (rem_hi << 2) | (rem_lo >> 62);
         rem_lo = (rem_lo << 2) | (in_hi >> 62);
@@ -730,7 +849,7 @@ static void fp_sqrt(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a)
     set_zero(out, 0u);
 }
 
-static void fp_round_int(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a, uint8_t force_rz)
+static void fp_round_int(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a, uint8_t force_rz)
 {
     if (a->cls != FPU_CLS_NORM || a->exp >= 63) {
         *out = *a;
@@ -781,7 +900,7 @@ static void fp_round_int(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a
     out->mant = m; out->exp = exp; out->sign = sign; out->cls = FPU_CLS_NORM;
 }
 
-static int32_t ext_to_i32(usb9_fpu_ctx_t *ctx, const fpu_ext_t *a,
+static int32_t ext_to_i32(fpu_ctx_t *ctx, const fpu_ext_t *a,
                           int32_t min_v, int32_t max_v, uint8_t force_rz)
 {
     if (a->cls == FPU_CLS_NAN || a->cls == FPU_CLS_INF) {
@@ -817,7 +936,7 @@ static int cmp_mag(const fpu_ext_t *a, const fpu_ext_t *b)
     return 0;
 }
 
-static void fp_cmp_set_cc(usb9_fpu_ctx_t *ctx, const fpu_ext_t *dst, const fpu_ext_t *src)
+static void fp_cmp_set_cc(fpu_ctx_t *ctx, const fpu_ext_t *dst, const fpu_ext_t *src)
 {
     fpu_ext_t t;
     if (dst->cls == FPU_CLS_NAN || src->cls == FPU_CLS_NAN) {
@@ -839,7 +958,7 @@ static void fp_cmp_set_cc(usb9_fpu_ctx_t *ctx, const fpu_ext_t *dst, const fpu_e
     update_fpcc(ctx, &t);
 }
 
-static void fp_rem_mod(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static void fp_rem_mod(fpu_ctx_t *ctx, fpu_ext_t *out,
                        const fpu_ext_t *a, const fpu_ext_t *b, uint8_t is_ieee)
 {
     if (a->cls == FPU_CLS_NAN) { *out = *a; return; }
@@ -875,7 +994,7 @@ static void fp_rem_mod(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
     *out = r;
 }
 
-static void fp_scale(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *dst, const fpu_ext_t *src)
+static void fp_scale(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *dst, const fpu_ext_t *src)
 {
     if (dst->cls == FPU_CLS_NAN) { *out = *dst; return; }
     if (src->cls == FPU_CLS_NAN) { *out = *src; return; }
@@ -940,7 +1059,7 @@ static void rom_const(fpu_ext_t *out, uint8_t idx)
 }
 
 /* Helpers using internal extended arithmetic (RN) for packed BCD and transcendentals */
-static void fp_pow10_int(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, int32_t e)
+static void fp_pow10_int(fpu_ctx_t *ctx, fpu_ext_t *out, int32_t e)
 {
     fpu_ext_t one, c;
     rom_const(&one, 0x32u);
@@ -970,7 +1089,7 @@ static void fp_pow10_int(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, int32_t e)
         fp_div(ctx, out, &one, out, 0);
 }
 
-static __attribute__((noinline)) void decode_p(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static __attribute__((noinline)) void decode_p(fpu_ctx_t *ctx, fpu_ext_t *out,
                                                uint32_t w0, uint32_t w1, uint32_t w2)
 {
     uint8_t sm = (uint8_t)((w0 >> 31) & 1u);
@@ -1006,7 +1125,7 @@ static __attribute__((noinline)) void decode_p(usb9_fpu_ctx_t *ctx, fpu_ext_t *o
     ctx->fpcr = saved_fpcr;
 }
 
-static __attribute__((noinline)) void encode_p(usb9_fpu_ctx_t *ctx, const fpu_ext_t *v,
+static __attribute__((noinline)) void encode_p(fpu_ctx_t *ctx, const fpu_ext_t *v,
                                                int8_t k_factor, uint32_t *w0, uint32_t *w1, uint32_t *w2)
 {
     uint32_t sm = ((uint32_t)v->sign) << 31;
@@ -1083,7 +1202,7 @@ static __attribute__((noinline)) void encode_p(usb9_fpu_ctx_t *ctx, const fpu_ex
 }
 
 /* Transcendental functions computed in internal RN extended precision */
-static void fp_ln(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
+static void fp_ln(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
 {
     if (xin->cls == FPU_CLS_NAN) { *out = *xin; return; }
     if (xin->cls == FPU_CLS_ZERO) { fpsr_set_exc(ctx, FPSR_EXC_DZ); set_inf(out, 1u); return; }
@@ -1125,7 +1244,7 @@ static void fp_ln(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
     ext_round(ctx, out, sum.sign, sum.exp, sum.mant, 0u, 0u, -1);
 }
 
-static void fp_exp_core(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *x, uint8_t sub_one)
+static void fp_exp_core(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *x, uint8_t sub_one)
 {
     if (x->cls == FPU_CLS_NAN) { *out = *x; return; }
     if (x->cls == FPU_CLS_ZERO) {
@@ -1205,7 +1324,7 @@ static void fp_exp_core(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *x,
     ext_round(ctx, out, sum.sign, sum.exp, sum.mant, 0u, 0u, -1);
 }
 
-static void fp_sincos_core(usb9_fpu_ctx_t *ctx, const fpu_ext_t *x,
+static void fp_sincos_core(fpu_ctx_t *ctx, const fpu_ext_t *x,
                            fpu_ext_t *sin_out, fpu_ext_t *cos_out)
 {
     if (x->cls == FPU_CLS_NAN) { *sin_out = *x; *cos_out = *x; return; }
@@ -1268,7 +1387,7 @@ static void fp_sincos_core(usb9_fpu_ctx_t *ctx, const fpu_ext_t *x,
     ext_round(ctx, cos_out, rc.sign, rc.exp, rc.mant, 0u, 0u, -1);
 }
 
-static void fp_atan(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
+static void fp_atan(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
 {
     if (xin->cls == FPU_CLS_NAN || xin->cls == FPU_CLS_ZERO) { *out = *xin; return; }
     fpu_ext_t half_pi;
@@ -1333,7 +1452,7 @@ static void fp_atan(usb9_fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
     ext_round(ctx, out, sum.sign, sum.exp, sum.mant, 0u, 0u, -1);
 }
 
-static __attribute__((noinline)) void eval_arith(usb9_fpu_ctx_t *ctx, uint8_t op,
+static __attribute__((noinline)) void eval_arith(fpu_ctx_t *ctx, uint8_t op,
                                                  fpu_ext_t *out, const fpu_ext_t *dst,
                                                  const fpu_ext_t *src, uint8_t *write_dst)
 {
@@ -1559,7 +1678,7 @@ typedef struct {
     uint32_t addr;
 } ea_loc_t;
 
-static int ea_decode(usb9_fpu_ctx_t *ctx, uint16_t ea_bits, uint32_t xfer_bytes,
+static int ea_decode(fpu_ctx_t *ctx, uint16_t ea_bits, uint32_t xfer_bytes,
                      uint32_t *cur_pc, ea_loc_t *loc)
 {
     uint8_t mode = (uint8_t)((ea_bits >> 3) & 7u);
@@ -1704,7 +1823,7 @@ static uint32_t fmt_size(uint8_t fmt)
     }
 }
 
-static void read_operand(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
+static void read_operand(fpu_ctx_t *ctx, fpu_ext_t *out,
                          const ea_loc_t *loc, uint8_t fmt, uint8_t is_imm)
 {
     if (loc->is_reg) {
@@ -1743,7 +1862,7 @@ static void read_operand(usb9_fpu_ctx_t *ctx, fpu_ext_t *out,
     }
 }
 
-static void write_operand(usb9_fpu_ctx_t *ctx, const ea_loc_t *loc, uint8_t fmt,
+static void write_operand(fpu_ctx_t *ctx, const ea_loc_t *loc, uint8_t fmt,
                           int8_t k_factor, const fpu_ext_t *val)
 {
     if (loc->is_reg) {
@@ -1793,7 +1912,7 @@ static void write_operand(usb9_fpu_ctx_t *ctx, const ea_loc_t *loc, uint8_t fmt,
     }
 }
 
-static uint8_t eval_cond(usb9_fpu_ctx_t *ctx, uint8_t cond)
+static uint8_t eval_cond(fpu_ctx_t *ctx, uint8_t cond)
 {
     uint32_t f = ctx->fpsr;
     uint8_t n   = (uint8_t)((f & FPSR_N) != 0u);
@@ -1822,7 +1941,7 @@ static uint8_t eval_cond(usb9_fpu_ctx_t *ctx, uint8_t cond)
     }
 }
 
-static void fpu_reset_state(usb9_fpu_ctx_t *ctx)
+static void fpu_reset_state(fpu_ctx_t *ctx)
 {
     for (uint8_t i = 0u; i < 8u; i++)
         set_zero(&ctx->fp[i], 0u);
@@ -1832,19 +1951,25 @@ static void fpu_reset_state(usb9_fpu_ctx_t *ctx)
     ctx->idle = 0u;
 }
 
-void usb9_fpu_init_ctx(usb9_fpu_ctx_t *ctx)
+void fpu_init_ctx(fpu_ctx_t *ctx)
 {
     fpu_reset_state(ctx);
     ctx->installed = 0u;
     ctx->orig_vec11 = 0u;
+    ctx->slot = 0u;
+    ctx->hw_present = 0u;
+    ctx->hw_enabled = 0u;
+    ctx->hw_mul_cnt = 0u;
+    ctx->hw_div_cnt = 0u;
+    ctx->hw_sqrt_cnt = 0u;
 }
 
 #ifndef HOST_UNIT_TEST
-void usb9_fpu_install(usb9_fpu_ctx_t *ctx, void *tramp_fn)
+void fpu_install(fpu_ctx_t *ctx, void *tramp_fn)
 {
     if (!ctx || !tramp_fn)
         return;
-    usb9_fpu_init_ctx(ctx);
+    fpu_init_ctx(ctx);
     uint32_t ctx_a = (uint32_t)(uintptr_t)ctx;
     uint32_t fn_a  = (uint32_t)(uintptr_t)tramp_fn;
     ctx->stub[0] = 0x2F3Cu; /* move.l #ctx, -(%sp) */
@@ -1854,10 +1979,10 @@ void usb9_fpu_install(usb9_fpu_ctx_t *ctx, void *tramp_fn)
     ctx->stub[4] = (uint16_t)(fn_a >> 16);
     ctx->stub[5] = (uint16_t)(fn_a & 0xFFFFu);
     ctx->installed = 1u;
-    usb9_fpu_ensure_vector(ctx);
+    fpu_ensure_vector(ctx);
 }
 
-void usb9_fpu_ensure_vector(usb9_fpu_ctx_t *ctx)
+void fpu_ensure_vector(fpu_ctx_t *ctx)
 {
     if (!ctx || !ctx->installed)
         return;
@@ -1869,7 +1994,7 @@ void usb9_fpu_ensure_vector(usb9_fpu_ctx_t *ctx)
     }
 }
 
-void usb9_fpu_uninstall(usb9_fpu_ctx_t *ctx)
+void fpu_uninstall(fpu_ctx_t *ctx)
 {
     if (!ctx || !ctx->installed)
         return;
@@ -1880,12 +2005,12 @@ void usb9_fpu_uninstall(usb9_fpu_ctx_t *ctx)
     ctx->installed = 0u;
 }
 #else
-void usb9_fpu_install(usb9_fpu_ctx_t *ctx, void *tramp_fn) { (void)tramp_fn; usb9_fpu_init_ctx(ctx); }
-void usb9_fpu_ensure_vector(usb9_fpu_ctx_t *ctx) { (void)ctx; }
-void usb9_fpu_uninstall(usb9_fpu_ctx_t *ctx) { (void)ctx; }
+void fpu_install(fpu_ctx_t *ctx, void *tramp_fn) { (void)tramp_fn; fpu_init_ctx(ctx); }
+void fpu_ensure_vector(fpu_ctx_t *ctx) { (void)ctx; }
+void fpu_uninstall(fpu_ctx_t *ctx) { (void)ctx; }
 #endif
 
-int32_t usb9_fpu_emulate(usb9_fpu_ctx_t *ctx)
+int32_t fpu_emulate(fpu_ctx_t *ctx)
 {
     uint32_t pc = ctx->frame.pc;
     uint16_t op1 = mem_r16(pc);

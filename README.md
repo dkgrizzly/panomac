@@ -46,7 +46,7 @@ This creates:
 - `build/panomac_g1_base.bin` (base flash image without ROM disk)
 - `build/panomac_g1_macrd6.bin` / `build/panomac_g1_macrd7.bin` / `build/panomac_g1_macrd.bin` (flash images with ROM disk, if `.dsk` files exist)
 - `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash bridge bitstream)
-- `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, `build/PanoRAM.bin`, and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, and `PanoRAM` extension)
+- `build/mactools/` (`PanoMac.cdev.bin`, `PanoMacApp.bin`, `PanoRAM.bin`, `PanoMac.cdev.hqx`, `PanoMacApp.hqx`, `PanoRAM.hqx`) and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, and `PanoRAM` extension)
 
 ### Flash Instructions
 
@@ -62,7 +62,7 @@ openFPGALoader -c dirtyJtag -B build/spi_over_jtag_g1.bit -f --verify build/pano
 openFPGALoader -c dirtyJtag -r
 ```
 
-3. *(Optional)* Copy `PanoMac`, `PanoMac App`, or `PanoRAM` from `build/panomac_tools.dsk` (or unpack `build/PanoMac.cdev.bin`, `build/PanoMacApp.bin`, and `build/PanoRAM.bin`) onto Mac OS to switch between `640x480` (RBV or Slot `$C`), `512x384`, and `800x600` (Slot `$C`) video modes, toggle QuickDraw acceleration and hardware cursor, and manage the `4 MB` RAM disk.
+3. *(Optional)* Copy `PanoMac`, `PanoMac App`, or `PanoRAM` from `build/panomac_tools.dsk` (or unpack the `.bin` or `.hqx` files in `build/mactools/`) onto Mac OS to switch between `640x480` (RBV or Slot `$C`), `512x384`, and `800x600` (Slot `$C`) video modes, toggle QuickDraw acceleration and hardware cursor, and manage the `4 MB` RAM disk.
 
 ## License
 

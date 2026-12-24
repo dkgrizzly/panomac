@@ -13,6 +13,7 @@ from pack_fw import lz4_compress_block  # noqa: E402
 PMRM_MAGIC = 0x504D524D  # "PMRM"
 PMDR_MAGIC = 0x504D4452  # "PMDR"
 PMDR_EXT_SLOTC = 0x504D4331  # "PMC1"
+PMDR_EXT_SLOTCD = 0x504D4344  # "PMCD"
 PMRD_MAGIC = 0x504D5244  # "PMRD"
 PTCF_MAGIC = 0x50544346  # "PTCF"
 
@@ -54,6 +55,7 @@ def main() -> int:
     ap.add_argument("--slot9", default=None, help="Optional Slot $9 Decl ROM binary")
     ap.add_argument("--slotA", default=None, help="Optional Slot $A Decl ROM binary")
     ap.add_argument("--slotC", default=None, help="Optional Slot $C Decl ROM binary")
+    ap.add_argument("--slotD", default=None, help="Optional Slot $D Decl ROM binary")
     ap.add_argument("--romdisk", default=None, help="Optional HFS ROM disk image (.dsk/.img) for 0x100000")
     ap.add_argument("--mon-sense", type=int, choices=[2, 6, 10, 11], default=6,
                     help="Display mode (2=512x384@1024x768, 6=640x480 RBV, 10=640x480 SlotC, 11=800x600 SlotC) written to PTCF")
@@ -73,7 +75,8 @@ def main() -> int:
 
     rom_comp = lz4_compress_block(rom_raw)
     rom_hdr = struct.pack(">IIII", PMRM_MAGIC, len(rom_raw), len(rom_comp), word_sum_be(rom_raw))
-    max_rom = MAX_ROM_REGION if (args.slot9 or args.slotA or args.slotC) else (PTCF_OFFSET - ROM_OFFSET)
+    has_decls = any((args.slot9, args.slotA, args.slotC, args.slotD))
+    max_rom = MAX_ROM_REGION if has_decls else (PTCF_OFFSET - ROM_OFFSET)
     if len(rom_hdr) + len(rom_comp) > max_rom:
         print(f"ERROR: compressed ROM {len(rom_hdr) + len(rom_comp)} B > {max_rom} B", file=sys.stderr)
         return 1
@@ -83,20 +86,25 @@ def main() -> int:
     image[ROM_OFFSET : ROM_OFFSET + len(rom_hdr)] = rom_hdr
     image[ROM_OFFSET + len(rom_hdr) : ROM_OFFSET + len(rom_hdr) + len(rom_comp)] = rom_comp
 
-    if args.slot9 or args.slotA or args.slotC:
+    if has_decls:
         s9_raw, s9_comp, s9_sum = prep_decl(args.slot9)
         sa_raw, sa_comp, sa_sum = prep_decl(args.slotA)
         sc_raw, sc_comp, sc_sum = prep_decl(args.slotC)
+        sd_raw, sd_comp, sd_sum = prep_decl(args.slotD)
         s9_pad = s9_comp + b"\x00" * ((4 - len(s9_comp) % 4) % 4)
         sa_pad = sa_comp + b"\x00" * ((4 - len(sa_comp) % 4) % 4)
-        sc_hdr = struct.pack(">III", sc_raw, len(sc_comp), sc_sum) if args.slotC else b""
+        has_sc_blk = bool(args.slotC or args.slotD)
+        sc_hdr = struct.pack(">III", sc_raw, len(sc_comp), sc_sum) if has_sc_blk else b""
         sc_pad = (sc_comp + b"\x00" * ((4 - len(sc_comp) % 4) % 4)) if args.slotC else b""
+        sd_hdr = struct.pack(">III", sd_raw, len(sd_comp), sd_sum) if args.slotD else b""
+        sd_pad = (sd_comp + b"\x00" * ((4 - len(sd_comp) % 4) % 4)) if args.slotD else b""
+        ext_magic = PMDR_EXT_SLOTCD if args.slotD else (PMDR_EXT_SLOTC if args.slotC else 0)
         decl_hdr = struct.pack(
             ">IIIIIIII",
             PMDR_MAGIC, s9_raw, len(s9_comp), s9_sum, sa_raw, len(sa_comp), sa_sum,
-            PMDR_EXT_SLOTC if args.slotC else 0,
+            ext_magic,
         )
-        decl_total = len(decl_hdr) + len(s9_pad) + len(sa_pad) + len(sc_hdr) + len(sc_pad)
+        decl_total = len(decl_hdr) + len(s9_pad) + len(sa_pad) + len(sc_hdr) + len(sc_pad) + len(sd_hdr) + len(sd_pad)
         if decl_total > MAX_DECL_REGION:
             print(f"ERROR: Decl ROM container {decl_total} B > {MAX_DECL_REGION} B", file=sys.stderr)
             return 1
@@ -107,10 +115,15 @@ def main() -> int:
         p += len(s9_pad)
         image[p : p + len(sa_pad)] = sa_pad
         p += len(sa_pad)
-        if args.slotC:
+        if has_sc_blk:
             image[p : p + len(sc_hdr)] = sc_hdr
             p += len(sc_hdr)
             image[p : p + len(sc_pad)] = sc_pad
+            p += len(sc_pad)
+        if args.slotD:
+            image[p : p + len(sd_hdr)] = sd_hdr
+            p += len(sd_hdr)
+            image[p : p + len(sd_pad)] = sd_pad
 
     ptcf = struct.pack(">II", PTCF_MAGIC, args.mon_sense)
     image[PTCF_OFFSET : PTCF_OFFSET + len(ptcf)] = ptcf

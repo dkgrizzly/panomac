@@ -54,6 +54,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_TAP_MASK  (7U << 8)
 #define SYS_SLOTA_EN  (1U << 11)
 #define SYS_SLOTC_EN  (1U << 12)
+#define SYS_SLOTD_EN  (1U << 13)
 #define SYS_LPDDR_RDY (1U << 16)
 #define SYS_FLUSHING  (1U << 17)
 #define SYS_PMMU_EN   (1U << 31)
@@ -65,10 +66,11 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define MAC_ROM_DST    ((uint8_t *)0x40800000U)
 #define MAC_ROM_HDR    ((volatile uint32_t *)0x40800000U)
 
-#define PMRM_MAGIC     0x504D524DU
-#define PMDR_MAGIC     0x504D4452U
-#define PMDR_EXT_SLOTC 0x504D4331U
-#define PMRD_MAGIC     0x504D5244U
+#define PMRM_MAGIC      0x504D524DU
+#define PMDR_MAGIC      0x504D4452U
+#define PMDR_EXT_SLOTC  0x504D4331U
+#define PMDR_EXT_SLOTCD 0x504D4344U
+#define PMRD_MAGIC      0x504D5244U
 #define PRAM_MAGIC     0x5052414DU
 #define PTCF_MAGIC     0x50544346U
 #define WLSC_MAGIC     0x574C5343U
@@ -414,7 +416,7 @@ void boot_main(void)
     if (sum != expect_sum)
         fail_halt("ERR SUM\r\n");
 
-    /* Unpack NuBus Slot $9 / $A / $C Decl ROMs if PMDR container exists */
+    /* Unpack NuBus Slot $9 / $A / $C / $D Decl ROMs if PMDR container exists */
     {
         uint32_t pmdr[8];
         spi_read_flash(decl_off, pmdr, 32U);
@@ -423,12 +425,19 @@ void boot_main(void)
             uint32_t sa_off = s9_off + ((pmdr[2] + 3U) & ~3U);
             load_decl_rom(s9_off, pmdr[1], pmdr[2], pmdr[3], 0xFA000000U, SYS_SLOT9_EN, "SLOT9 OK\r\n");
             load_decl_rom(sa_off, pmdr[4], pmdr[5], pmdr[6], 0xFB000000U, SYS_SLOTA_EN, "SLOTA OK\r\n");
-            if (pmdr[7] == PMDR_EXT_SLOTC) {
+            if (pmdr[7] == PMDR_EXT_SLOTC || pmdr[7] == PMDR_EXT_SLOTCD) {
                 uint32_t sc_hdr[3];
                 uint32_t sc_off = sa_off + ((pmdr[5] + 3U) & ~3U);
                 spi_read_flash(sc_off, sc_hdr, 12U);
                 load_decl_rom(sc_off + 12U, sc_hdr[0], sc_hdr[1], sc_hdr[2],
                               0xFD000000U, SYS_SLOTC_EN, "SLOTC OK\r\n");
+                if (pmdr[7] == PMDR_EXT_SLOTCD) {
+                    uint32_t sd_hdr[3];
+                    uint32_t sd_off = sc_off + 12U + ((sc_hdr[1] + 3U) & ~3U);
+                    spi_read_flash(sd_off, sd_hdr, 12U);
+                    load_decl_rom(sd_off + 12U, sd_hdr[0], sd_hdr[1], sd_hdr[2],
+                                  0xFE000000U, SYS_SLOTD_EN, "SLOTD OK\r\n");
+                }
             }
         }
     }
@@ -523,9 +532,9 @@ void boot_main(void)
         uint32_t is_800 = (sense == 11U) ? 1U : 0U;
         vram_fill_rows(0x01F00000U, 0U, is_800 ? 600U : 480U,
                        is_800 ? 28U : 20U, 0x55555555U, 0xAAAAAAAAU);
-        SYS_VIDEO = (is_800 << 9) | (1U << 8) | (1U << 3) | 7U;
+        SYS_VIDEO = (1U << 10) | (is_800 << 9) | (1U << 8) | (1U << 3) | 7U;
     } else {
-        SYS_VIDEO = (1U << 3) | (sense & 7U);
+        SYS_VIDEO = (1U << 10) | (1U << 3) | (sense & 7U);
     }
 
     cache_flush_sync();

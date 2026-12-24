@@ -20,12 +20,13 @@ module tb_mac_mmu_pmmu;
     reg         slot9_en     = 1'b0;
     reg         slotA_en     = 1'b0;
     reg         slotC_en     = 1'b0;
+    reg         slotD_en     = 1'b0;
     reg  [6:0]  rd_page      = 7'd0;
     reg  [2:0]  slot9_cache_page = 3'd0;
 
     wire        sel_boot_rom, sel_boot_sram, sel_sys_regs;
     wire        sel_gpio, sel_spi, sel_idt, sel_via1, sel_rbv, sel_asc, sel_ariel;
-    wire        sel_slot9_usb, sel_slotA_eth, sel_slotC_qd, sel_io_stubs;
+    wire        sel_slot9_usb, sel_slotA_eth, sel_slotC_qd, sel_slotD_fpu, sel_io_stubs;
     wire        sel_mac_io, sel_berr, sel_lpddr, is_wp;
     wire [24:0] lpddr_addr;
 
@@ -40,6 +41,7 @@ module tb_mac_mmu_pmmu;
         .slot9_en     (slot9_en),
         .slotA_en     (slotA_en),
         .slotC_en     (slotC_en),
+        .slotD_en     (slotD_en),
         .rd_page      (rd_page),
         .slot9_cache_page(slot9_cache_page),
         .sel_boot_rom (sel_boot_rom),
@@ -55,6 +57,7 @@ module tb_mac_mmu_pmmu;
         .sel_slot9_usb(sel_slot9_usb),
         .sel_slotA_eth(sel_slotA_eth),
         .sel_slotC_qd (sel_slotC_qd),
+        .sel_slotD_fpu(sel_slotD_fpu),
         .sel_io_stubs (sel_io_stubs),
         .sel_mac_io   (sel_mac_io),
         .sel_berr     (sel_berr),
@@ -151,6 +154,15 @@ module tb_mac_mmu_pmmu;
         mmu_cpu_addr = 32'hFC00_0000; #1;
         if (!sel_berr || sel_slotC_qd) begin $display("FAIL 32b slotC_en=0 berr"); $finish; end
         slotC_en = 1'b1;
+        slotD_en = 1'b1;
+        mmu_cpu_addr = 32'hFD00_0020; #1;
+        if (!sel_slotD_fpu || sel_berr) begin $display("FAIL 32b slotD fpu"); $finish; end
+        mmu_cpu_addr = 32'hFDFF_0400; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h18F_0400 || !is_wp) begin $display("FAIL 32b slotD rom"); $finish; end
+        slotD_en = 1'b0;
+        mmu_cpu_addr = 32'hFD00_0000; #1;
+        if (!sel_berr || sel_slotD_fpu) begin $display("FAIL 32b slotD_en=0 berr"); $finish; end
+        slotD_en = 1'b1;
         mmu_cpu_addr = 32'h50FF_0000; #1;
         if (!sel_sys_regs) begin $display("FAIL 32b 50FF sys alias"); $finish; end
         mmu_cpu_addr = 32'h50FF_1000; #1;
@@ -210,6 +222,10 @@ module tb_mac_mmu_pmmu;
         if (!sel_lpddr || lpddr_addr !== 25'h18C_0020 || !is_wp) begin $display("FAIL 24b slotA"); $finish; end
         mmu_cpu_addr = 32'hDDA0_0008; #1;
         if (!sel_slotA_eth || sel_berr) begin $display("FAIL 24b slotA eth"); $finish; end
+        mmu_cpu_addr = 32'h00D0_0010; #1;
+        if (!sel_slotD_fpu || sel_berr) begin $display("FAIL 24b slotD fpu"); $finish; end
+        mmu_cpu_addr = 32'h00DF_0100; #1;
+        if (!sel_lpddr || lpddr_addr !== 25'h18F_0100 || !is_wp) begin $display("FAIL 24b slotD rom"); $finish; end
         mmu_cpu_addr = 32'hEEFF_0000; #1;
         if (!sel_sys_regs) begin $display("FAIL 24b FF sys alias"); $finish; end
         mmu_cpu_addr = 32'hEEFF_1000; #1;

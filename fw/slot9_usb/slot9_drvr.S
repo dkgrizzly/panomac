@@ -21,8 +21,6 @@ drvr_open:
     movem.l %d1-%d7/%a0-%a6, -(%sp)
     lea     shutdown_trampoline(%pc), %a3
     move.l  %a3, -(%sp)             /* sd_fn */
-    lea     fpu_fline_trampoline(%pc), %a3
-    move.l  %a3, -(%sp)             /* fpu_fn */
     lea     gne_trampoline(%pc), %a0
     move.l  %a0, -(%sp)             /* gne_fn */
     lea     scsi_dispatch_trampoline(%pc), %a3
@@ -31,7 +29,7 @@ drvr_open:
     move.l  %a2, -(%sp)             /* vbl_fn */
     move.l  %a1, -(%sp)             /* dce_ptr */
     bsr.l   usb9_driver_open
-    lea     24(%sp), %sp
+    lea     20(%sp), %sp
     ext.l   %d0
     movem.l (%sp)+, %d1-%d7/%a0-%a6
     rts
@@ -43,59 +41,6 @@ shutdown_trampoline:
     addq.l  #4, %sp
     movem.l (%sp)+, %d0-%d7/%a0-%a6
     addq.l  #4, %sp                 /* pop st */
-    rts
-
-fpu_fline_trampoline:
-    move.l  %a6, -(%sp)             /* save orig a6; 4(sp)=ctx */
-    movea.l 4(%sp), %a6             /* a6 = &st->fpu */
-    movem.l %d0-%d7/%a0-%a5, (%a6)  /* save d0..d7, a0..a5 -> +0..+52 */
-    move.l  (%sp)+, 56(%a6)         /* save orig a6 -> +56 */
-    addq.l  #4, %sp                 /* pop ctx pushed by stub */
-    move.w  (%sp)+, %d0             /* sr */
-    move.w  %d0, 72(%a6)            /* frame.sr */
-    move.l  (%sp)+, 64(%a6)         /* frame.pc */
-    move.w  (%sp)+, 74(%a6)         /* frame.fmt_vec */
-    move.l  %sp, 68(%a6)            /* frame.orig_ssp (after 8B frame) */
-    btst    #13, %d0
-    bne.s   1f
-    movec   %usp, %a0
-    move.l  %a0, 60(%a6)            /* user mode: a[7] = USP */
-    bra.s   2f
-1:
-    move.l  %sp, 60(%a6)            /* supervisor mode: a[7] = SSP before trap */
-2:
-    ori.w   #0x0700, %sr            /* mask IRQs while using emu_stack */
-    lea     1104(%a6), %sp          /* switch to private ctx->emu_stack */
-    move.l  %a6, -(%sp)
-    bsr.l   usb9_fpu_emulate
-    addq.l  #4, %sp
-    tst.l   %d0
-    bne.s   fpu_passthrough
-    btst    #5, 72(%a6)             /* high byte bit 5 = srSupervisor */
-    bne.s   3f
-    movea.l 60(%a6), %a0
-    movec   %a0, %usp
-    movea.l 68(%a6), %a1            /* orig_ssp */
-    bra.s   4f
-3:
-    movea.l 60(%a6), %a1            /* updated SSP */
-4:
-    move.w  74(%a6), -(%a1)
-    move.l  64(%a6), -(%a1)
-    move.w  72(%a6), -(%a1)
-    movea.l %a1, %sp
-    movem.l (%a6), %d0-%d7/%a0-%a5
-    movea.l 56(%a6), %a6
-    rte
-fpu_passthrough:
-    movea.l 68(%a6), %a1            /* orig_ssp */
-    move.w  74(%a6), -(%a1)
-    move.l  64(%a6), -(%a1)
-    move.w  72(%a6), -(%a1)
-    move.l  76(%a6), -(%a1)         /* ctx->orig_vec11 */
-    movea.l %a1, %sp
-    movem.l (%a6), %d0-%d7/%a0-%a5
-    movea.l 56(%a6), %a6
     rts
 
 scsi_dispatch_trampoline:

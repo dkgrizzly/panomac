@@ -17,6 +17,7 @@ module mac_mmu_addr (
     input  wire        slot9_en,
     input  wire        slotA_en,
     input  wire        slotC_en,
+    input  wire        slotD_en,
     input  wire [6:0]  rd_page,
     input  wire [2:0]  slot9_cache_page,
 
@@ -33,6 +34,7 @@ module mac_mmu_addr (
     output reg         sel_slot9_usb,
     output reg         sel_slotA_eth,
     output reg         sel_slotC_qd,
+    output reg         sel_slotD_fpu,
     output reg         sel_io_stubs,
     output reg         sel_mac_io,
     output reg         sel_berr,
@@ -147,6 +149,7 @@ module mac_mmu_addr (
         sel_slot9_usb = 1'b0;
         sel_slotA_eth = 1'b0;
         sel_slotC_qd  = 1'b0;
+        sel_slotD_fpu = 1'b0;
         sel_io_stubs  = 1'b0;
         sel_mac_io    = 1'b0;
         sel_berr      = 1'b0;
@@ -219,6 +222,12 @@ module mac_mmu_addr (
                     // $00C0_8000 - $00CF_7FFF: 960 KB Slot $C VRAM -> LPDDR $01F0_0000..$01FE_FFFF
                     sel_lpddr  = 1'b1;
                     lpddr_addr = {5'b1_1111, sc_vram_blk24, a24[14:0]};
+                end else if (slotD_en && (a24[23:16] == 8'hD0)) begin
+                    sel_slotD_fpu = 1'b1;
+                end else if (slotD_en && (a24[23:16] == 8'hDF)) begin
+                    sel_lpddr  = 1'b1;
+                    lpddr_addr = {9'b1_1000_1111, a24[15:0]};
+                    is_wp      = rom_wp;
                 end else if (mmu_active && (vram_32k != 5'd0) && (a24[23:20] == 4'hB)) begin
                     translate_rbv_vram(a24[19:0]);
                 end else begin
@@ -297,6 +306,13 @@ module mac_mmu_addr (
             end else if (slotC_en && (cpu_addr[31:16] == 16'hFCFF)) begin
                 sel_lpddr  = 1'b1;
                 lpddr_addr = {9'b1_1000_1110, cpu_addr[15:0]};
+                is_wp      = rom_wp;
+            end else if (slotD_en && (cpu_addr[31:16] == 16'hFD00)) begin
+                // $FD00_0000 - $FD00_FFFF: NuBus Slot $D FPU Math Unit
+                sel_slotD_fpu = 1'b1;
+            end else if (slotD_en && (cpu_addr[31:16] == 16'hFDFF)) begin
+                sel_lpddr  = 1'b1;
+                lpddr_addr = {9'b1_1000_1111, cpu_addr[15:0]};
                 is_wp      = rom_wp;
             end else if (mmu_active && (vram_32k != 5'd0) && (cpu_addr[31:20] == 12'hFBB)) begin
                 // $FBB0_0000 - $FBBF_FFFF: Logical RBV Slot $0 VRAM -> Bank A physical $0000_0000

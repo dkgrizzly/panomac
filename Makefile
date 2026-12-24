@@ -40,6 +40,7 @@ PANOMAC_M1_VERILOG := \
 	rtl/video/mac_blitter.v \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
+	rtl/periph/mac_fpu_math.v \
 	rtl/mem/spi_master.v \
 	rtl/audio/idt_i2c_ctrl.v \
 	rtl/audio/mac_asc.v \
@@ -51,8 +52,8 @@ PANOMAC_M1_VERILOG := \
 	rtl/net/eth_mac.v
 
 .PHONY: help check-rom check-licenses check-privacy check-decl-roms test-smoke smoke-g1-bit tg68k-xst-check \
-        tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl \
-        test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit \
+        tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl \
+        test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit test-fpu-math \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
         panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check panomac-m8-xst-check \
@@ -92,7 +93,7 @@ help:
 	@echo "  make panomac-g1-bit        - Build full Panologic G1 bitstream + compressed .bin"
 	@echo "  make spi-over-jtag-g1-bit  - Build XC3S1600E SPI-over-JTAG bridge bitstream"
 	@echo "  make panomac-g1-images     - Pack 1 MB & 4 MB (macrd/macrd7) SPI flash images"
-	@echo "  make panomac-cdev          - Build PanoMac.cdev.bin & 1.44 MB panomac_tools.dsk"
+	@echo "  make panomac-cdev          - Build build/mactools/*.{bin,hqx} & panomac_tools.dsk"
 	@echo "  make test-cdev-unit        - Verify PanoMac Control Panel resource/HFS packaging"
 	@echo "  make test-romdisk-verilator - Verify PMRD ROM disk boot in Verilator"
 	@echo "  make clean                 - Remove build artifacts"
@@ -282,7 +283,6 @@ SLOT9_DRVR_SRCS := \
 	fw/slot9_usb/usb_scsi_shim.c \
 	fw/slot9_usb/usb_floppy_cache.c \
 	fw/slot9_usb/usb_ramdisk.c \
-	fw/slot9_usb/fpu_emu.c \
 	fw/slot9_usb/usb_mac_shim.c
 
 SLOT9_DRVR_OBJS := \
@@ -293,7 +293,6 @@ SLOT9_DRVR_OBJS := \
 	$(BUILD_DIR)/slot9_usb_scsi_shim.o \
 	$(BUILD_DIR)/slot9_usb_floppy_cache.o \
 	$(BUILD_DIR)/slot9_usb_ramdisk.o \
-	$(BUILD_DIR)/slot9_fpu_emu.o \
 	$(BUILD_DIR)/slot9_usb_mac_shim.o
 
 SLOT9_DRVR_CFLAGS := -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
@@ -309,10 +308,7 @@ $(BUILD_DIR)/slot9_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
 
 $(BUILD_DIR)/slot9_usb_ramdisk.o: $(BUILD_DIR)/panoram_disk_icon.h
 
-$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/common/panomac_dbg.h fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
-	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/slot9_fpu_emu.o: fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h | $(BUILD_DIR)
+$(BUILD_DIR)/slot9_usb_%.o: fw/slot9_usb/usb_%.c fw/common/panomac_dbg.h fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slot9_drvr.elf: $(SLOT9_DRVR_OBJS) fw/slot9_usb/slot9_drvr.ld
@@ -363,8 +359,8 @@ test-m5-unit: $(BUILD_DIR) sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c fw/slo
 	gcc -O2 -Wall -Wextra -Werror sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c -o $(BUILD_DIR)/test_usb_hid
 	$(BUILD_DIR)/test_usb_hid
 
-test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slot9_usb/fpu_emu.c fw/slot9_usb/fpu_emu.h
-	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_fpu_emu.c fw/slot9_usb/fpu_emu.c -lm -o $(BUILD_DIR)/test_fpu_emu
+test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h
+	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c -lm -o $(BUILD_DIR)/test_fpu_emu
 	$(BUILD_DIR)/test_fpu_emu
 
 test-fcache-unit: $(BUILD_DIR) sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb9_state.h
@@ -533,6 +529,54 @@ $(BUILD_DIR)/slotC_decl.bin: $(BUILD_DIR)/slotC_primary.bin $(BUILD_DIR)/slotC_s
 
 slotC-decl: $(BUILD_DIR)/slotC_decl.bin
 
+$(BUILD_DIR)/slotD_primary.bin: $(BUILD_DIR) fw/slotD_fpu/slotD_primary.S
+	$(M68K_AS) -m68020 fw/slotD_fpu/slotD_primary.S -o $(BUILD_DIR)/slotD_primary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slotD_primary.o $@
+
+$(BUILD_DIR)/slotD_secondary.bin: $(BUILD_DIR) fw/slotD_fpu/slotD_secondary.S
+	$(M68K_AS) -m68020 fw/slotD_fpu/slotD_secondary.S -o $(BUILD_DIR)/slotD_secondary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slotD_secondary.o $@
+
+SLOTD_DRVR_OBJS := \
+	$(BUILD_DIR)/slotD_drvr_s.o \
+	$(BUILD_DIR)/slotD_fpu_drvr.o \
+	$(BUILD_DIR)/slotD_fpu_emu.o
+
+$(BUILD_DIR)/slotD_drvr_s.o: fw/slotD_fpu/slotD_drvr.S | $(BUILD_DIR)
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slotD_fpu_drvr.o: fw/slotD_fpu/fpu_drvr.c fw/slotD_fpu/fpu_emu.h | $(BUILD_DIR)
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slotD_fpu_emu.o: fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h | $(BUILD_DIR)
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slotD_drvr.elf: $(SLOTD_DRVR_OBJS) fw/slotD_fpu/slotD_drvr.ld
+	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slotD_fpu/slotD_drvr.ld -Wl,--gc-sections $(SLOTD_DRVR_OBJS) -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/slotD_drvr.bin: $(BUILD_DIR)/slotD_drvr.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/slotD_decl.bin: $(BUILD_DIR)/slotD_primary.bin $(BUILD_DIR)/slotD_secondary.bin $(BUILD_DIR)/slotD_drvr.bin tools/mk_decl_rom.py
+	$(PYTHON) tools/mk_decl_rom.py \
+		--board-name "PanoLogic G1 NuBus FPU" \
+		--board-id 0xD100 \
+		--part PANO-G1-FPU \
+		--func-name PanoFPU \
+		--cat 0x0001 \
+		--ctype 0x0000 \
+		--drsw 0x0103 \
+		--drhw 0x0103 \
+		--flags 0x0006 \
+		--minor-len 0x10000 \
+		--primary $(BUILD_DIR)/slotD_primary.bin \
+		--secondary $(BUILD_DIR)/slotD_secondary.bin \
+		--driver $(BUILD_DIR)/slotD_drvr.bin \
+		-o $@
+
+slotD-decl: $(BUILD_DIR)/slotD_decl.bin
+
 $(BUILD_DIR)/m8_bootblock.bin: $(BUILD_DIR) fw/test_m8/m8_bootblock.S
 	$(M68K_AS) -m68020 fw/test_m8/m8_bootblock.S -o $(BUILD_DIR)/m8_bootblock.o
 	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/m8_bootblock.o $@
@@ -543,6 +587,11 @@ $(BUILD_DIR)/mac_iici_flash_m8.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_d
 	dd if=/dev/zero of=$(BUILD_DIR)/dummy_bit.bin bs=1024 count=4 status=none
 	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/dummy_bit.bin --rom $(MAC_ROM) \
 		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --romdisk $(BUILD_DIR)/m8_test.img --pad-4mb -o $@
+
+test-fpu-math: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_fpu_math.vvp \
+		rtl/periph/mac_fpu_math.v sim/tb/tb_mac_fpu_math.v
+	$(VVP) $(BUILD_DIR)/tb_mac_fpu_math.vvp
 
 test-blitter-unit: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_blitter.vvp \
@@ -559,12 +608,12 @@ $(BUILD_DIR)/blt_bootblock.bin: $(BUILD_DIR) fw/test_blitter/blt_bootblock.S
 	$(M68K_AS) -m68020 fw/test_blitter/blt_bootblock.S -o $(BUILD_DIR)/blt_bootblock.o
 	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/blt_bootblock.o $@
 
-$(BUILD_DIR)/mac_iici_flash_blitter.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/slotA_decl.bin $(BUILD_DIR)/slotC_decl.bin $(BUILD_DIR)/blt_bootblock.bin tools/pack_panomac.py
+$(BUILD_DIR)/mac_iici_flash_blitter.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/slotA_decl.bin $(BUILD_DIR)/slotC_decl.bin $(BUILD_DIR)/slotD_decl.bin $(BUILD_DIR)/blt_bootblock.bin tools/pack_panomac.py
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)
 	$(PYTHON) -c "import struct; d=bytearray(65536); bb=open('$(BUILD_DIR)/blt_bootblock.bin','rb').read(); assert len(bb)<=1024; d[:len(bb)]=bb; struct.pack_into('>HI',d,1024,0x4244,0); open('$(BUILD_DIR)/blt_test.img','wb').write(d)"
 	dd if=/dev/zero of=$(BUILD_DIR)/dummy_bit.bin bs=1024 count=4 status=none
 	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/dummy_bit.bin --rom $(MAC_ROM) \
-		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin \
+		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin \
 		--romdisk $(BUILD_DIR)/blt_test.img --pad-4mb -o $@
 
 $(BUILD_DIR)/mac_iici_flash_sc640.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash.py
@@ -650,21 +699,21 @@ spi-over-jtag-g1-bit: $(BUILD_DIR) rtl/top/spi_over_jtag_g1.v constraints/spi_ov
 	bitgen -w -g StartupClk:JtagClk spi_over_jtag_g1.ncd spi_over_jtag_g1.bit spi_over_jtag_g1.pcf
 	@ls -lh $(BUILD_DIR)/spi_over_jtag_g1.bit
 
-panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/slotA_decl.bin $(BUILD_DIR)/slotC_decl.bin tools/pack_panomac.py
+panomac-g1-images: $(BUILD_DIR)/panomac_g1.bin $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin $(BUILD_DIR)/slotA_decl.bin $(BUILD_DIR)/slotC_decl.bin $(BUILD_DIR)/slotD_decl.bin tools/pack_panomac.py
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)
 	$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin -o $(BUILD_DIR)/panomac_g1_base.bin
+		--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin -o $(BUILD_DIR)/panomac_g1_base.bin
 	@if [ -f $(BUILD_DIR)/macrd.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --romdisk $(BUILD_DIR)/macrd.dsk -o $(BUILD_DIR)/panomac_g1_macrd.bin; \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin --romdisk $(BUILD_DIR)/macrd.dsk -o $(BUILD_DIR)/panomac_g1_macrd.bin; \
 	fi
 	@if [ -f $(BUILD_DIR)/macrd6.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --romdisk $(BUILD_DIR)/macrd6.dsk -o $(BUILD_DIR)/panomac_g1_macrd6.bin; \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin --romdisk $(BUILD_DIR)/macrd6.dsk -o $(BUILD_DIR)/panomac_g1_macrd6.bin; \
 	fi
 	@if [ -f $(BUILD_DIR)/macrd7.dsk ]; then \
 		$(PYTHON) tools/pack_panomac.py --bit $(BUILD_DIR)/panomac_g1.bin --rom $(MAC_ROM) \
-			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
+			--slot9 $(BUILD_DIR)/slot9_decl.bin --slotA $(BUILD_DIR)/slotA_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin --romdisk $(BUILD_DIR)/macrd7.dsk -o $(BUILD_DIR)/panomac_g1_macrd7.bin; \
 	fi
 
 $(BUILD_DIR)/panoram_init.elf: $(BUILD_DIR) fw/init_panoram/init.ld fw/init_panoram/init_entry.S fw/init_panoram/init_main.c fw/common/hfs_fmt.c fw/common/hfs_fmt.h fw/common/mac_rd_client.h
@@ -706,11 +755,14 @@ CDEV_ICONS := \
 
 panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin $(CDEV_ICONS) tools/pnm2icn.py tools/mk_cdev_pkg.py
 	$(PYTHON) tools/mk_cdev_pkg.py --cdev-bin $(BUILD_DIR)/panomac_cdev.bin \
-		--macbin-out $(BUILD_DIR)/PanoMac.cdev.bin \
+		--macbin-out $(BUILD_DIR)/mactools/PanoMac.cdev.bin \
+		--cdev-hqx-out $(BUILD_DIR)/mactools/PanoMac.cdev.hqx \
 		--app-bin $(BUILD_DIR)/panomac_app.bin \
-		--app-macbin-out $(BUILD_DIR)/PanoMacApp.bin \
+		--app-macbin-out $(BUILD_DIR)/mactools/PanoMacApp.bin \
+		--app-hqx-out $(BUILD_DIR)/mactools/PanoMacApp.hqx \
 		--init-bin $(BUILD_DIR)/panoram_init.bin \
-		--init-macbin-out $(BUILD_DIR)/PanoRAM.bin \
+		--init-macbin-out $(BUILD_DIR)/mactools/PanoRAM.bin \
+		--init-hqx-out $(BUILD_DIR)/mactools/PanoRAM.hqx \
 		--cdev-icon-base fw/icons/panomac_cdev \
 		--app-icon-base fw/icons/panomac_app \
 		--init-icon-base fw/icons/panoram_init \

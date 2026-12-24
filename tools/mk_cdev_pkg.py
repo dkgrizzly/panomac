@@ -5,6 +5,7 @@
 import argparse
 import os
 import struct
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +31,9 @@ INIT_NAME = b"PanoRAM"
 VOL_NAME = b"PanoMac Tools"
 MAC_EPOCH_STAMP = 0xA8000000
 
+BINHEX_ALPHABET = "!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr"
+_BINHEX_REV = {ch: idx for idx, ch in enumerate(BINHEX_ALPHABET)}
+
 
 def crc16_ccitt(data: bytes) -> int:
     crc = 0
@@ -43,6 +47,24 @@ def crc16_ccitt(data: bytes) -> int:
 
 def pstr(b: bytes) -> bytes:
     return bytes([len(b)]) + b
+
+
+def detect_git_rev(repo_dir: str = ROOT) -> str:
+    """Return short git tag/commit (with -dirty if modified) or 'nogit'."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", repo_dir, "describe", "--tags", "--always", "--dirty"],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        rev = out.decode("ascii", errors="ignore").strip()
+        return rev[:40] if rev else "nogit"
+    except Exception:
+        return "nogit"
+
+
+def _format_version(git_rev: str) -> str:
+    return f"1.0 ({git_rev})" if git_rev else "1.0"
 
 
 def build_ditl(x_offset: int = 0) -> bytes:
@@ -131,14 +153,15 @@ def assemble_rsrc_fork(resources: list[tuple[bytes, int, int, bytes]]) -> bytes:
     return bytes(hdr) + bytes(data_sec) + bytes(rmap)
 
 
-def build_cdev_rsrc_fork(cdev_code: bytes, icon_base: str = DEFAULT_CDEV_ICON_BASE) -> bytes:
+def build_cdev_rsrc_fork(cdev_code: bytes, icon_base: str = DEFAULT_CDEV_ICON_BASE, git_rev: str = "") -> bytes:
     """Assemble Classic Mac Resource Fork for PanoMac Control Panel ('cdev')."""
     nrct = struct.pack(">Hhhhh", 1, -1, 87, 199, 322)
     mach = struct.pack(">HH", 0x0000, 0xFFFF)  # open on all Macs; cdev shows "PanoMac not detected." if absent
     fref = struct.pack(">4sH", CDEV_TYPE, 0) + b"\x00"
     bndl = struct.pack(">4sHH4sHHh4sHHh", CDEV_CREATOR, 0, 1, b"ICN#", 0, 0, -4064, b"FREF", 0, 0, -4064)
-    owner = pstr(b"PanoMac 1.0")
-    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(b"1.0") + pstr(b"PanoMac 1.0 Control Panel")
+    ver_b = _format_version(git_rev).encode("ascii")
+    owner = pstr(b"PanoMac " + ver_b)
+    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(ver_b) + pstr(b"PanoMac " + ver_b + b" Control Panel")
 
     return assemble_rsrc_fork([
         (b"cdev", -4064, 0x00, cdev_code),
@@ -155,7 +178,7 @@ def build_cdev_rsrc_fork(cdev_code: bytes, icon_base: str = DEFAULT_CDEV_ICON_BA
     ])
 
 
-def build_app_rsrc_fork(app_code: bytes, icon_base: str = DEFAULT_APP_ICON_BASE) -> bytes:
+def build_app_rsrc_fork(app_code: bytes, icon_base: str = DEFAULT_APP_ICON_BASE, git_rev: str = "") -> bytes:
     """Assemble Classic Mac Resource Fork for standalone System 7+ PanoMac App ('APPL')."""
     code0 = struct.pack(">IIIIHHHH", 40, 256, 8, 32, 0x0000, 0x3F3C, 0x0001, 0xA9F0)
     code1 = struct.pack(">HH", 0, 1) + app_code
@@ -163,7 +186,8 @@ def build_app_rsrc_fork(app_code: bytes, icon_base: str = DEFAULT_APP_ICON_BASE)
 
     dlog = struct.pack(">hhhhhBBBBih", 60, 120, 260, 360, 4, 1, 0, 1, 0, 0, 128) + pstr(b"PanoMac")
     alrt = struct.pack(">hhhhhH", 80, 110, 200, 370, 129, 0x5555)
-    about_text = b"PanoMac 1.0\rPanologic G1 Display & PRAM Utility\rGPL-3.0-or-later"
+    ver_b = _format_version(git_rev).encode("ascii")
+    about_text = b"PanoMac " + ver_b + b"\rPanologic G1 Display & PRAM Utility\rGPL-3.0-or-later"
     ditl_about = bytearray(struct.pack(">H", 1))
     ditl_about.extend(struct.pack(">IhhhhBB", 0, 88, 180, 108, 244, 0x04, 2) + b"OK")
     ditl_about.extend(struct.pack(">IhhhhBB", 0, 12, 16, 76, 244, 0x88, len(about_text)) + about_text)
@@ -176,8 +200,8 @@ def build_app_rsrc_fork(app_code: bytes, icon_base: str = DEFAULT_APP_ICON_BASE)
 
     fref = struct.pack(">4sH", APP_TYPE, 0) + b"\x00"
     bndl = struct.pack(">4sHH4sHHh4sHHh", APP_CREATOR, 0, 1, b"ICN#", 0, 0, 128, b"FREF", 0, 0, 128)
-    owner = pstr(b"PanoMac App 1.0")
-    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(b"1.0") + pstr(b"PanoMac App 1.0")
+    owner = pstr(b"PanoMac App " + ver_b)
+    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(ver_b) + pstr(b"PanoMac App " + ver_b)
 
     return assemble_rsrc_fork([
         (b"CODE", 0, 0x00, code0),
@@ -200,12 +224,13 @@ def build_app_rsrc_fork(app_code: bytes, icon_base: str = DEFAULT_APP_ICON_BASE)
     ])
 
 
-def build_init_rsrc_fork(init_code: bytes, icon_base: str = DEFAULT_INIT_ICON_BASE) -> bytes:
+def build_init_rsrc_fork(init_code: bytes, icon_base: str = DEFAULT_INIT_ICON_BASE, git_rev: str = "") -> bytes:
     """Assemble Classic Mac Resource Fork for PanoRAM System Extension ('INIT')."""
     fref = struct.pack(">4sH", INIT_TYPE, 0) + b"\x00"
     bndl = struct.pack(">4sHH4sHHh4sHHh", INIT_CREATOR, 0, 1, b"ICN#", 0, 0, 128, b"FREF", 0, 0, 128)
-    owner = pstr(b"PanoRAM 1.0")
-    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(b"1.0") + pstr(b"PanoRAM 4MB RAM Disk INIT")
+    ver_b = _format_version(git_rev).encode("ascii")
+    owner = pstr(b"PanoRAM " + ver_b)
+    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(ver_b) + pstr(b"PanoRAM " + ver_b + b" 4MB RAM Disk INIT")
     return assemble_rsrc_fork([
         (b"INIT", 128, 0x20, init_code),
         (b"ICN#", 128, 0x20, pnm_to_icn(icon_base + "_icn1.pnm")),
@@ -233,6 +258,158 @@ def build_macbinary2(file_name: bytes, file_type: bytes, creator: bytes, rsrc_fo
     struct.pack_into(">H", hdr, 124, crc16_ccitt(bytes(hdr[:124])))
     pad = (-len(rsrc_fork)) % 128
     return bytes(hdr) + rsrc_fork + (b"\x00" * pad)
+
+
+def _binhex_rle_encode(data: bytes) -> bytes:
+    """Apply BinHex 4.0 byte-level RLE (0x90 marker) to data."""
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        b = data[i]
+        run = 1
+        while i + run < n and data[i + run] == b and run < 255:
+            run += 1
+        if run >= 3:
+            if b == 0x90:
+                out.extend((0x90, 0x00, 0x90, run))
+            else:
+                out.extend((b, 0x90, run))
+        else:
+            for _ in range(run):
+                if b == 0x90:
+                    out.extend((0x90, 0x00))
+                else:
+                    out.append(b)
+        i += run
+    return bytes(out)
+
+
+def _binhex_rle_decode(data: bytes) -> bytes:
+    """Decode BinHex 4.0 0x90-escaped RLE byte stream."""
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        b = data[i]
+        i += 1
+        if b != 0x90:
+            out.append(b)
+        else:
+            if i >= n:
+                raise ValueError("Truncated BinHex RLE escape")
+            cnt = data[i]
+            i += 1
+            if cnt == 0:
+                out.append(0x90)
+            else:
+                if not out:
+                    raise ValueError("BinHex RLE repeat at start of stream")
+                prev = out[-1]
+                out.extend(bytes([prev]) * (cnt - 1))
+    return bytes(out)
+
+
+def build_binhex4(
+    file_name: bytes,
+    file_type: bytes,
+    creator: bytes,
+    rsrc_fork: bytes,
+    data_fork: bytes = b"",
+    finder_flags: int = 0x2000,
+) -> bytes:
+    """Encode Classic Mac forks and metadata as a standard BinHex 4.0 (.hqx) file."""
+    hdr = (
+        bytes([len(file_name)])
+        + file_name
+        + b"\x00"
+        + file_type
+        + creator
+        + struct.pack(">HII", finder_flags, len(data_fork), len(rsrc_fork))
+    )
+    raw = (
+        hdr
+        + struct.pack(">H", crc16_ccitt(hdr))
+        + data_fork
+        + struct.pack(">H", crc16_ccitt(data_fork))
+        + rsrc_fork
+        + struct.pack(">H", crc16_ccitt(rsrc_fork))
+    )
+    rle = _binhex_rle_encode(raw)
+
+    chars = [":"]
+    bits = 0
+    nbits = 0
+    for b in rle:
+        bits = (bits << 8) | b
+        nbits += 8
+        while nbits >= 6:
+            nbits -= 6
+            chars.append(BINHEX_ALPHABET[(bits >> nbits) & 0x3F])
+    if nbits:
+        chars.append(BINHEX_ALPHABET[(bits << (6 - nbits)) & 0x3F])
+    chars.append(":")
+
+    body = "".join(chars)
+    lines = ["(This file must be converted with BinHex 4.0)", ""]
+    for off in range(0, len(body), 64):
+        lines.append(body[off : off + 64])
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def parse_binhex4(hqx_bytes: bytes) -> tuple[bytes, bytes, bytes, int, bytes, bytes]:
+    """Decode and CRC-verify a BinHex 4.0 stream into (name, type, creator, flags, data, rsrc)."""
+    text = hqx_bytes.decode("ascii")
+    start = text.find(":")
+    end = text.rfind(":")
+    if start < 0 or end <= start:
+        raise ValueError("Missing BinHex ':' delimiters")
+    payload_chars = [ch for ch in text[start + 1 : end] if not ch.isspace()]
+
+    raw_rle = bytearray()
+    bits = 0
+    nbits = 0
+    for ch in payload_chars:
+        if ch not in _BINHEX_REV:
+            raise ValueError(f"Invalid BinHex character {ch!r}")
+        bits = (bits << 6) | _BINHEX_REV[ch]
+        nbits += 6
+        if nbits >= 8:
+            nbits -= 8
+            raw_rle.append((bits >> nbits) & 0xFF)
+    raw = _binhex_rle_decode(bytes(raw_rle))
+
+    nlen = raw[0]
+    hdr_len = 1 + nlen + 1 + 4 + 4 + 2 + 4 + 4
+    if len(raw) < hdr_len + 6:
+        raise ValueError("Truncated BinHex stream")
+    hdr = raw[:hdr_len]
+    hdr_crc = struct.unpack_from(">H", raw, hdr_len)[0]
+    if hdr_crc != crc16_ccitt(hdr):
+        raise ValueError(f"BinHex header CRC mismatch: {hdr_crc:#06x} != {crc16_ccitt(hdr):#06x}")
+
+    pos = 1 + nlen
+    file_name = raw[1:pos]
+    pos += 1  # version byte
+    file_type = raw[pos : pos + 4]
+    creator = raw[pos + 4 : pos + 8]
+    finder_flags, data_len, rsrc_len = struct.unpack_from(">HII", raw, pos + 8)
+
+    d_start = hdr_len + 2
+    d_end = d_start + data_len
+    data_fork = raw[d_start:d_end]
+    d_crc = struct.unpack_from(">H", raw, d_end)[0]
+    if d_crc != crc16_ccitt(data_fork):
+        raise ValueError("BinHex data fork CRC mismatch")
+
+    r_start = d_end + 2
+    r_end = r_start + rsrc_len
+    rsrc_fork = raw[r_start:r_end]
+    r_crc = struct.unpack_from(">H", raw, r_end)[0]
+    if r_crc != crc16_ccitt(rsrc_fork):
+        raise ValueError("BinHex resource fork CRC mismatch")
+
+    return file_name, file_type, creator, finder_flags, data_fork, rsrc_fork
 
 
 def build_btree_node(kind: int, height: int, records: list[bytes], fwd: int = 0, bwd: int = 0) -> bytes:
@@ -440,7 +617,8 @@ def self_test() -> None:
     dummy_app = b"\x4e\x75\x4e\x71" * 20
     dummy_init = b"\x4e\x75\x70\x00" * 18
 
-    cdev_rsrc = build_cdev_rsrc_fork(dummy_cdev)
+    test_rev = "abc1234"
+    cdev_rsrc = build_cdev_rsrc_fork(dummy_cdev, git_rev=test_rev)
     c_parsed = parse_rsrc_fork(cdev_rsrc)
     for req_t in (b"cdev", b"DITL", b"nrct", b"mach", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", CDEV_CREATOR, b"vers"):
         if req_t not in c_parsed:
@@ -451,8 +629,10 @@ def self_test() -> None:
         raise AssertionError("cdev payload mismatch")
     if struct.unpack_from(">HH", c_parsed[b"mach"][0][1], 0) != (0x0000, 0xFFFF):
         raise AssertionError("cdev mach mask mismatch")
+    if b"1.0 (abc1234)" not in c_parsed[b"vers"][0][1] or b"1.0 (abc1234)" not in c_parsed[CDEV_CREATOR][0][1]:
+        raise AssertionError("cdev git_rev missing in vers/owner")
 
-    app_rsrc = build_app_rsrc_fork(dummy_app)
+    app_rsrc = build_app_rsrc_fork(dummy_app, git_rev=test_rev)
     a_parsed = parse_rsrc_fork(app_rsrc)
     for req_t in (b"CODE", b"SIZE", b"DLOG", b"DITL", b"ALRT", b"MBAR", b"MENU", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", APP_CREATOR, b"vers"):
         if req_t not in a_parsed:
@@ -466,8 +646,15 @@ def self_test() -> None:
         raise AssertionError("app SIZE flags mismatch")
     if len(a_parsed[b"MENU"]) != 2:
         raise AssertionError("app MENU count mismatch")
+    ditl_ids = {rid: pl for rid, pl in a_parsed[b"DITL"]}
+    if (
+        b"1.0 (abc1234)" not in a_parsed[b"vers"][0][1]
+        or b"1.0 (abc1234)" not in a_parsed[APP_CREATOR][0][1]
+        or b"1.0 (abc1234)" not in ditl_ids[129]
+    ):
+        raise AssertionError("app git_rev missing in vers/owner/DITL 129")
 
-    init_rsrc = build_init_rsrc_fork(dummy_init)
+    init_rsrc = build_init_rsrc_fork(dummy_init, git_rev=test_rev)
     i_parsed = parse_rsrc_fork(init_rsrc)
     for req_t in (b"INIT", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", INIT_CREATOR, b"vers"):
         if req_t not in i_parsed:
@@ -476,6 +663,8 @@ def self_test() -> None:
         raise AssertionError("init icon resource size mismatch")
     if i_parsed[b"INIT"][0][1] != dummy_init:
         raise AssertionError("INIT payload mismatch")
+    if b"1.0 (abc1234)" not in i_parsed[b"vers"][0][1] or b"1.0 (abc1234)" not in i_parsed[INIT_CREATOR][0][1]:
+        raise AssertionError("init git_rev missing in vers/owner")
 
     for name, ftype, creator, rsrc in (
         (CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc),
@@ -487,6 +676,27 @@ def self_test() -> None:
             raise AssertionError(f"Invalid MacBinary header for {name!r}")
         if struct.unpack_from(">H", mb, 124)[0] != crc16_ccitt(mb[:124]):
             raise AssertionError(f"MacBinary CRC mismatch for {name!r}")
+
+        hqx = build_binhex4(name, ftype, creator, rsrc)
+        if not hqx.startswith(b"(This file must be converted with BinHex 4.0)"):
+            raise AssertionError(f"Missing BinHex 4.0 banner for {name!r}")
+        p_name, p_type, p_creator, p_flags, p_data, p_rsrc = parse_binhex4(hqx)
+        if (p_name, p_type, p_creator, p_flags, p_data, p_rsrc) != (name, ftype, creator, 0x2000, b"", rsrc):
+            raise AssertionError(f"BinHex 4.0 round-trip mismatch for {name!r}")
+
+    for edge_rsrc in (
+        b"\x90",
+        b"\x90\x90",
+        b"\x90" * 5,
+        b"\x00" * 300,
+        b"\x01",
+        b"\x01\x02",
+        b"\x01\x02\x03",
+    ):
+        edge_hqx = build_binhex4(b"Edge", b"TEST", b"PANO", edge_rsrc, data_fork=edge_rsrc)
+        _, _, _, _, ep_data, ep_rsrc = parse_binhex4(edge_hqx)
+        if ep_data != edge_rsrc or ep_rsrc != edge_rsrc:
+            raise AssertionError(f"BinHex 4.0 RLE/padding edge mismatch for len={len(edge_rsrc)}")
 
     dsk = build_hfs_floppy(cdev_rsrc, app_rsrc, init_rsrc)
     if len(dsk) != 2880 * 512:
@@ -529,20 +739,32 @@ def self_test() -> None:
         if dsk[r_disk_off : r_disk_off + r_len] != expected_rsrc:
             raise AssertionError(f"HFS resource fork readback mismatch for record {rec_idx}")
 
-    print("PASS: test_cdev_pkg (cdev + APPL + INIT rsrc forks, MacBinary II CRCs, 1.44MB HFS 3-file readback)")
+    print("PASS: test_cdev_pkg (cdev + APPL + INIT rsrc forks, MacBinary II + BinHex 4.0 CRCs, 1.44MB HFS 3-file readback)")
+
+
+def _write_output(path: str | None, payload: bytes) -> None:
+    if not path:
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(payload)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package PanoMac Control Panel, App, and PanoRAM INIT (.bin and .dsk).")
+    ap = argparse.ArgumentParser(description="Package PanoMac Control Panel, App, and PanoRAM INIT (.bin, .hqx, and .dsk).")
     ap.add_argument("--cdev-bin", help="Flat compiled 68k cdev code resource")
     ap.add_argument("--macbin-out", help="Output MacBinary II .bin path for cdev")
+    ap.add_argument("--cdev-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for cdev")
     ap.add_argument("--app-bin", default=None, help="Flat compiled 68k app CODE 1 binary")
     ap.add_argument("--app-macbin-out", default=None, help="Output MacBinary II .bin path for app")
+    ap.add_argument("--app-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for app")
     ap.add_argument("--init-bin", default=None, help="Flat compiled 68k INIT code resource")
     ap.add_argument("--init-macbin-out", default=None, help="Output MacBinary II .bin path for INIT")
+    ap.add_argument("--init-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for INIT")
     ap.add_argument("--cdev-icon-base", default=DEFAULT_CDEV_ICON_BASE, help="Base path for cdev _icn{1,4,8}.pnm")
     ap.add_argument("--app-icon-base", default=DEFAULT_APP_ICON_BASE, help="Base path for app _icn{1,4,8}.pnm")
     ap.add_argument("--init-icon-base", default=DEFAULT_INIT_ICON_BASE, help="Base path for INIT _icn{1,4,8}.pnm")
+    ap.add_argument("--git-rev", default=None, help="Git tag/commit string for vers/owner (default: auto-detect)")
     ap.add_argument("--dsk-out", help="Output 1.44 MB HFS floppy .dsk path")
     ap.add_argument("--self-test", action="store_true", help="Run package self-tests and exit")
     args = ap.parse_args()
@@ -553,34 +775,31 @@ def main() -> int:
     if not args.cdev_bin or not args.macbin_out or not args.dsk_out:
         ap.error("--cdev-bin, --macbin-out, and --dsk-out are required unless --self-test")
 
+    git_rev = args.git_rev if args.git_rev is not None else detect_git_rev()
+
     cdev_code = open(args.cdev_bin, "rb").read()
-    cdev_rsrc = build_cdev_rsrc_fork(cdev_code, args.cdev_icon_base)
+    cdev_rsrc = build_cdev_rsrc_fork(cdev_code, args.cdev_icon_base, git_rev=git_rev)
     cdev_mb = build_macbinary2(CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc)
+    _write_output(args.cdev_hqx_out, build_binhex4(CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc) if args.cdev_hqx_out else b"")
 
     app_rsrc = None
     if args.app_bin:
         app_code = open(args.app_bin, "rb").read()
-        app_rsrc = build_app_rsrc_fork(app_code, args.app_icon_base)
-        if args.app_macbin_out:
-            app_mb = build_macbinary2(APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc)
-            os.makedirs(os.path.dirname(os.path.abspath(args.app_macbin_out)), exist_ok=True)
-            open(args.app_macbin_out, "wb").write(app_mb)
+        app_rsrc = build_app_rsrc_fork(app_code, args.app_icon_base, git_rev=git_rev)
+        _write_output(args.app_macbin_out, build_macbinary2(APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc) if args.app_macbin_out else b"")
+        _write_output(args.app_hqx_out, build_binhex4(APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc) if args.app_hqx_out else b"")
 
     init_rsrc = None
     if args.init_bin:
         init_code = open(args.init_bin, "rb").read()
-        init_rsrc = build_init_rsrc_fork(init_code, args.init_icon_base)
-        if args.init_macbin_out:
-            init_mb = build_macbinary2(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc)
-            os.makedirs(os.path.dirname(os.path.abspath(args.init_macbin_out)), exist_ok=True)
-            open(args.init_macbin_out, "wb").write(init_mb)
+        init_rsrc = build_init_rsrc_fork(init_code, args.init_icon_base, git_rev=git_rev)
+        _write_output(args.init_macbin_out, build_macbinary2(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc) if args.init_macbin_out else b"")
+        _write_output(args.init_hqx_out, build_binhex4(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc) if args.init_hqx_out else b"")
 
     dsk = build_hfs_floppy(cdev_rsrc, app_rsrc, init_rsrc)
 
-    os.makedirs(os.path.dirname(os.path.abspath(args.macbin_out)), exist_ok=True)
-    os.makedirs(os.path.dirname(os.path.abspath(args.dsk_out)), exist_ok=True)
-    open(args.macbin_out, "wb").write(cdev_mb)
-    open(args.dsk_out, "wb").write(dsk)
+    _write_output(args.macbin_out, cdev_mb)
+    _write_output(args.dsk_out, dsk)
     extra = f", app_rsrc={len(app_rsrc)} B" if app_rsrc is not None else ""
     extra += f", init_rsrc={len(init_rsrc)} B" if init_rsrc is not None else ""
     print(f"Generated {args.macbin_out} ({len(cdev_mb)} B) and {args.dsk_out} ({len(dsk)} B, cdev_rsrc={len(cdev_rsrc)} B{extra})")

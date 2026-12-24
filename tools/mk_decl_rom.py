@@ -5,7 +5,23 @@
 import argparse
 import os
 import struct
+import subprocess
 import sys
+
+
+def detect_git_rev() -> str:
+    """Return short git tag/commit (with -dirty if modified) or 'nogit'."""
+    repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", repo_dir, "describe", "--tags", "--always", "--dirty"],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        rev = out.decode("ascii", errors="ignore").strip()
+        return rev[:40] if rev else "nogit"
+    except Exception:
+        return "nogit"
 
 
 def apple_decl_crc(data: bytearray) -> int:
@@ -134,7 +150,7 @@ def main() -> int:
     ap.add_argument("--board-name", default="PanoLogic G1 NuBus USB Host")
     ap.add_argument("--board-id", default="0x9100")
     ap.add_argument("--vendor", default="PanoMac Project")
-    ap.add_argument("--rev", default="Rev 1.0")
+    ap.add_argument("--rev", default=None, help="Board revision string (default: 'Rev 1.0 (<git rev>)')")
     ap.add_argument("--part", default="PANO-G1-USB9")
     ap.add_argument("--func-name", default="PanoUSB9")
     ap.add_argument("--cat", default="0x0001")
@@ -153,6 +169,7 @@ def main() -> int:
     args = ap.parse_args()
 
     board_id = int(args.board_id, 0)
+    rev_str = args.rev if args.rev is not None else f"Rev 1.0 ({detect_git_rev()})"
     cat = int(args.cat, 0)
     ctype = int(args.ctype, 0)
     drsw = int(args.drsw, 0)
@@ -209,7 +226,7 @@ def main() -> int:
     v_id_off = len(buf)
     buf.extend(cstr(args.vendor))
     v_rev_off = len(buf)
-    buf.extend(cstr(args.rev))
+    buf.extend(cstr(rev_str))
     v_part_off = len(buf)
     buf.extend(cstr(args.part))
     buf[vendor_list_off : vendor_list_off + 4] = make_slist_entry(0x01, v_id_off, vendor_list_off)

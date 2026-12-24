@@ -382,7 +382,7 @@ module mac_rbv_video #(
 
     // -------------------------------------------------------------------------
     // 4. pix_clk VESA Timing Generator + 4-Stage Pipelined Pixel/CLUT/Cursor Path
-    //    VMODE_640 (640x480@60Hz):  H 640+16+96+48=800,    V 480+10+2+33=525 (-/-)
+    //    VMODE_640 (640x480@60Hz):  H 640+16+96+48=800,    V 480+14+2+29=525 (-/-)
     //    VMODE_512 (1024x768@60Hz): H 1024+24+136+160=1344, V 768+3+6+29=806  (-/-)
     //    VMODE_800 (800x600@60Hz):  H 800+40+128+88=1056,   V 600+1+4+23=628  (+/+)
     // -------------------------------------------------------------------------
@@ -404,9 +404,9 @@ module mac_rbv_video #(
     wire [9:0]  v_act    = (vmode_lat == VMODE_512) ? 10'd768  :
                            (vmode_lat == VMODE_800) ? 10'd600  : 10'd480;
     wire [9:0]  v_sync_s = (vmode_lat == VMODE_512) ? 10'd771  :
-                           (vmode_lat == VMODE_800) ? 10'd601  : 10'd490;
+                           (vmode_lat == VMODE_800) ? 10'd601  : 10'd494;
     wire [9:0]  v_sync_e = (vmode_lat == VMODE_512) ? 10'd777  :
-                           (vmode_lat == VMODE_800) ? 10'd605  : 10'd492;
+                           (vmode_lat == VMODE_800) ? 10'd605  : 10'd496;
     wire [9:0]  v_tot    = (vmode_lat == VMODE_512) ? 10'd806  :
                            (vmode_lat == VMODE_800) ? 10'd628  : 10'd525;
 
@@ -436,7 +436,7 @@ module mac_rbv_video #(
             if (!vid_en_pix) begin
                 hx              <= 11'd0;
                 vy              <= (vmode_s1 == VMODE_512) ? 10'd771 :
-                                   (vmode_s1 == VMODE_800) ? 10'd601 : 10'd490;
+                                   (vmode_s1 == VMODE_800) ? 10'd601 : 10'd494;
                 vmode_lat       <= vmode_s1;
                 depth_lat       <= depth_s1;
                 sc_en_lat       <= sc_en_pix_s1;
@@ -449,7 +449,7 @@ module mac_rbv_video #(
                     if (vmode_s1 != vmode_lat) begin
                         vmode_lat <= vmode_s1;
                         vy        <= (vmode_s1 == VMODE_512) ? 10'd771 :
-                                     (vmode_s1 == VMODE_800) ? 10'd601 : 10'd490;
+                                     (vmode_s1 == VMODE_800) ? 10'd601 : 10'd494;
                     end
                 end
 

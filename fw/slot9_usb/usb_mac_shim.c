@@ -951,7 +951,69 @@ void usb9_shutdown_flush(usb9_state_t *st)
     usb9_pram_auto_save(st);
 }
 
-int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_fn, void *fpu_fn, void *sd_fn)
+static void open_panofpu_card(void)
+{
+    uint8_t name_buf[256];
+    uint8_t local_se[24];
+    uint8_t sp_blk[56];
+    uint8_t io_pb[56];
+
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(name_buf); i++)
+        name_buf[i] = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(local_se); i++)
+        local_se[i] = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(sp_blk); i++)
+        sp_blk[i] = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(io_pb); i++)
+        io_pb[i] = 0u;
+
+    /* Discover .PanoFPU dynamically (cat=1, ctype=0, drSW=0x0103, drHW=0x0103). */
+    *(uint16_t *)(sp_blk + 40u) = 0x0001u; /* spCategory */
+    *(uint16_t *)(sp_blk + 42u) = 0x0000u; /* spCType */
+    *(uint16_t *)(sp_blk + 44u) = 0x0103u; /* spDrvrSW */
+    *(uint16_t *)(sp_blk + 46u) = 0x0103u; /* spDrvrHW */
+
+    register uint32_t d0 __asm__("d0") = 21u; /* _SGetTypeSRsrc */
+    register void *a0 __asm__("a0") = sp_blk;
+    __asm__ volatile (
+        ".short 0xA06E\n\t"
+        : "+d"(d0), "+a"(a0)
+        :
+        : "d1", "d2", "a1", "cc", "memory"
+    );
+    if ((int16_t)d0 != 0)
+        return;
+
+    *(uint32_t *)(sp_blk + 0u) = (uint32_t)(uintptr_t)name_buf; /* spResult */
+    d0 = 25u; /* _SReadDrvrName */
+    a0 = sp_blk;
+    __asm__ volatile (
+        ".short 0xA06E\n\t"
+        : "+d"(d0), "+a"(a0)
+        :
+        : "d1", "d2", "a1", "cc", "memory"
+    );
+    if ((int16_t)d0 != 0)
+        return;
+
+    local_se[0] = sp_blk[49]; /* seSlot */
+    local_se[1] = sp_blk[50]; /* seRsrcId */
+    *(uint32_t *)(local_se + 12u) = (uint32_t)(uintptr_t)name_buf; /* seDevice */
+
+    *(uint32_t *)(io_pb + 18u) = (uint32_t)(uintptr_t)name_buf; /* ioNamePtr */
+    *(uint16_t *)(io_pb + 32u) = 0x0001u; /* ioFlags = fMulti */
+    *(uint32_t *)(io_pb + 34u) = (uint32_t)(uintptr_t)local_se; /* ioSEBlkPtr */
+
+    a0 = io_pb;
+    __asm__ volatile (
+        ".short 0xA200\n\t" /* _OpenSlot */
+        : "+d"(d0), "+a"(a0)
+        :
+        : "d1", "d2", "a1", "cc", "memory"
+    );
+}
+
+int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_fn, void *sd_fn)
 {
     uint8_t *dce = (uint8_t *)dce_ptr;
     void **h = *(void ***)((uint8_t *)dce + 20u);
@@ -999,12 +1061,6 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
     st->magic          = USB9_STATE_MAGIC;
     st->mouse_btn_down = 0u;
     MAC_MB_STATE       = 0x80u;
-    /* PanoMac .PanoUSB9 installs a full 68882 F-Line trap emulator on
-     * Vector 11 ($002C) so ROM PACK 4/5 (FP881/Elems881), Gestalt('fpu '),
-     * and System 7.1 apps/Installers work cleanly with HWCfgFlags hwCbFPU kept set.
-     */
-    if (fpu_fn)
-        usb9_fpu_install(&st->fpu, clean_mac_ptr(fpu_fn));
 
     if (usb_hw_ok) {
         int rc = usb_isp1760_init(st);
@@ -1063,6 +1119,7 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
         mac_vinstall(&st->vbl);
     }
 
+    open_panofpu_card();
     return 0;
 }
 
@@ -1073,7 +1130,6 @@ uint32_t usb9_gne_poll(usb9_state_t *st)
 
     st->in_gne       = 1u;
 
-    usb9_fpu_ensure_vector(&st->fpu);
     usb9_scsi_ensure_trap(st);
 
     if (!st->sd_installed && st->sd_stub[0] != 0u &&
@@ -1168,7 +1224,6 @@ void usb9_vbl_poll(usb9_state_t *st)
 
     st->in_poll = 1u;
     st->poll_count++;
-    usb9_fpu_ensure_vector(&st->fpu);
     usb9_scsi_ensure_trap(st);
     usb9_gne_ensure_filter(st);
 
@@ -1359,8 +1414,6 @@ int16_t usb9_driver_prime(void *pb_ptr, void *dce_ptr)
     if (!st || !pb_ptr)
         return -17;
 
-    usb9_fpu_ensure_vector(&st->fpu);
-
     uint8_t *pb   = (uint8_t *)pb_ptr;
     uint8_t *dce  = (uint8_t *)dce_ptr;
     uint16_t trap = *(uint16_t *)(pb + 6u);
@@ -1427,8 +1480,6 @@ int16_t usb9_driver_ctl(void *pb_ptr, void *dce_ptr)
     usb9_state_t *st = state_from_dce(dce_ptr);
     if (!st || !pb_ptr)
         return -17;
-
-    usb9_fpu_ensure_vector(&st->fpu);
 
     uint8_t *pb   = (uint8_t *)pb_ptr;
     int16_t  vref = *(int16_t *)(pb + 22u);
@@ -1541,8 +1592,6 @@ int16_t usb9_driver_status(void *pb_ptr, void *dce_ptr)
     if (!st || !pb_ptr)
         return -21; /* statusErr */
 
-    usb9_fpu_ensure_vector(&st->fpu);
-
     uint8_t *pb   = (uint8_t *)pb_ptr;
     int16_t  vref = *(int16_t *)(pb + 22u);
     uint16_t cs   = *(uint16_t *)(pb + 26u);
@@ -1613,7 +1662,6 @@ int16_t usb9_driver_close(void *dce_ptr)
                 MAC_JGNE_FILTER = st->orig_gne;
                 st->orig_gne = 0u;
             }
-            usb9_fpu_uninstall(&st->fpu);
             usb9_scsi_uninstall(st);
             usb_int_in_clear_slots(st);
         }
