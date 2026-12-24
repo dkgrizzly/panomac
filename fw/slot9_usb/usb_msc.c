@@ -195,6 +195,43 @@ int usb_scsi_tib_step(usb_tib_cursor_t *c, uint8_t *buf, uint32_t max_bytes,
         } else if (op == 1u /* scInc */ || op == 2u /* scNoInc */ || op == 8u /* scComp */) {
             uint32_t addr = (op == 2u) ? (p1 + c->elem_off) : p1;
             uint32_t cnt  = p2;
+            if ((op == 1u || op == 2u) && is_write <= 1u) {
+                uint32_t avail_elem = (c->elem_off < cnt) ? (cnt - c->elem_off) : 0u;
+                uint32_t avail_buf  = (offset < max_bytes) ? (max_bytes - offset) : 0u;
+                uint32_t step       = (avail_elem < avail_buf) ? avail_elem : avail_buf;
+                if (step > 0u && buf) {
+                    typedef uint32_t __attribute__((may_alias, aligned(1))) msc_u32_ua_t;
+                    uint8_t *mac_ptr        = (uint8_t *)(uintptr_t)addr;
+                    uint8_t *io_ptr         = buf + offset;
+                    const uint8_t *src_b    = is_write ? mac_ptr : io_ptr;
+                    uint8_t *dst_b          = is_write ? io_ptr : mac_ptr;
+                    const msc_u32_ua_t *s32 = (const msc_u32_ua_t *)src_b;
+                    msc_u32_ua_t *d32       = (msc_u32_ua_t *)dst_b;
+                    uint32_t wcnt           = step >> 2;
+                    uint32_t b_i            = wcnt << 2;
+                    while (wcnt-- > 0u)
+                        *d32++ = *s32++;
+                    while (b_i < step) {
+                        dst_b[b_i] = src_b[b_i];
+                        b_i++;
+                    }
+                }
+                addr        += step;
+                c->elem_off += step;
+                offset      += step;
+                if (c->elem_off < cnt) {
+                    if (op == 1u)
+                        wr32be(c->cur + 2u, addr);
+                    if (out_bytes)
+                        *out_bytes = offset;
+                    return 1;
+                }
+                if (op == 1u)
+                    wr32be(c->cur + 2u, addr);
+                c->cur     += 10u;
+                c->elem_off = 0u;
+                continue;
+            }
             while (c->elem_off < cnt) {
                 if (offset >= max_bytes) {
                     if (op == 1u || op == 8u)
@@ -818,7 +855,7 @@ int usb_msc_rw_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
     usb_device_t *dev = (drv->dev_idx < USB_MAX_DEVS) ? &st->bus.devs[drv->dev_idx] : 0;
 
     while (rem > 0u) {
-        uint32_t max_chunk = drv->is_ufi ? (drv->ufi_max_chunk ? (uint32_t)drv->ufi_max_chunk : 18u) : 32u;
+        uint32_t max_chunk = drv->is_ufi ? (drv->ufi_max_chunk ? (uint32_t)drv->ufi_max_chunk : 18u) : 64u;
         uint32_t chunk = (rem > max_chunk) ? max_chunk : rem;
         int max_try = (drv->is_ufi && chunk > 1u) ? 4 : 3;
         int xrc = -1;
