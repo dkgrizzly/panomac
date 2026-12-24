@@ -1045,16 +1045,21 @@ module panomac_soc #(
     wire [15:0] cache_rdata;
     wire        blt_wcb_drain_req;
     wire        eth_wcb_drain_req;
-    wire        wcb_drain_req = blt_wcb_drain_req || eth_wcb_drain_req;
+    wire        usb_wcb_drain_req;
+    wire        wcb_drain_req = blt_wcb_drain_req || eth_wcb_drain_req || usb_wcb_drain_req;
     wire        wcb_busy;
     wire        blt_inv_valid;
     wire [9:0]  blt_inv_index;
     wire        eth_inv_req;
     wire [9:0]  eth_inv_index;
+    wire        usb_inv_req;
+    wire [9:0]  usb_inv_index;
     wire        snoop_inv_busy;
-    wire        snoop_inv_valid = blt_inv_valid || (eth_inv_req && !snoop_inv_busy);
-    wire [9:0]  snoop_inv_index = blt_inv_valid ? blt_inv_index : eth_inv_index;
+    wire        snoop_inv_valid = blt_inv_valid || (!snoop_inv_busy && (eth_inv_req || usb_inv_req));
+    wire [9:0]  snoop_inv_index = blt_inv_valid ? blt_inv_index :
+                                  (eth_inv_req ? eth_inv_index : usb_inv_index);
     wire        eth_inv_ack     = !blt_inv_valid && !snoop_inv_busy && eth_inv_req;
+    wire        usb_inv_ack     = !blt_inv_valid && !snoop_inv_busy && !eth_inv_req && usb_inv_req;
     wire        cpu_mem_req;
     wire        cpu_mem_we;
     wire        cpu_mem_burst;
@@ -1081,6 +1086,18 @@ module panomac_soc #(
     wire        eth_dma_rvalid;
     wire        eth_dma_ack;
     wire        eth_dma_done;
+
+    wire        usb_dma_req;
+    wire        usb_dma_we;
+    wire        usb_dma_burst;
+    wire [24:2] usb_dma_addr;
+    wire [31:0] usb_dma_wdata0;
+    wire [31:0] usb_dma_wdata1;
+    wire [31:0] usb_dma_wdata2;
+    wire [31:0] usb_dma_wdata3;
+    wire        usb_dma_rvalid;
+    wire        usb_dma_ack;
+    wire        usb_dma_done;
 
     wire        blt_dma_req;
     wire        blt_dma_we;
@@ -1138,48 +1155,56 @@ module panomac_soc #(
         ARB_HOLD = 2'd1,
         ARB_WAIT = 2'd2;
 
-    localparam [1:0]
-        OWN_CPU = 2'd0,
-        OWN_BLT = 2'd1,
-        OWN_VID = 2'd2,
-        OWN_ETH = 2'd3;
+    localparam [2:0]
+        OWN_CPU = 3'd0,
+        OWN_BLT = 3'd1,
+        OWN_VID = 3'd2,
+        OWN_ETH = 3'd3,
+        OWN_USB = 3'd4;
 
     reg [1:0] arb_state = ARB_IDLE;
-    reg [1:0] arb_owner = OWN_CPU;
+    reg [2:0] arb_owner = OWN_CPU;
 
     wire arb_grant_vid = (arb_state == ARB_IDLE) && vid_dma_req;
     wire arb_grant_eth = (arb_state == ARB_IDLE) && !vid_dma_req && eth_dma_req;
-    wire arb_grant_blt = (arb_state == ARB_IDLE) && !vid_dma_req && !eth_dma_req && blt_dma_req;
-    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && !eth_dma_req && !blt_dma_req && cpu_mem_req;
+    wire arb_grant_usb = (arb_state == ARB_IDLE) && !vid_dma_req && !eth_dma_req && usb_dma_req;
+    wire arb_grant_blt = (arb_state == ARB_IDLE) && !vid_dma_req && !eth_dma_req && !usb_dma_req && blt_dma_req;
+    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && !eth_dma_req && !usb_dma_req && !blt_dma_req && cpu_mem_req;
 
-    assign mem_req        = arb_grant_vid || arb_grant_eth || arb_grant_blt || arb_grant_cpu;
+    assign mem_req        = arb_grant_vid || arb_grant_eth || arb_grant_usb || arb_grant_blt || arb_grant_cpu;
     assign mem_we         = arb_grant_vid ? vid_dma_we    :
                             arb_grant_eth ? eth_dma_we    :
+                            arb_grant_usb ? usb_dma_we    :
                             arb_grant_blt ? blt_dma_we    : cpu_mem_we;
     assign mem_burst      = arb_grant_vid ? vid_dma_burst :
                             arb_grant_eth ? eth_dma_burst :
+                            arb_grant_usb ? usb_dma_burst :
                             arb_grant_blt ? blt_dma_burst : cpu_mem_burst;
     assign mem_addr       = arb_grant_vid ? vid_dma_addr  :
                             arb_grant_eth ? eth_dma_addr  :
+                            arb_grant_usb ? usb_dma_addr  :
                             arb_grant_blt ? blt_dma_addr  : cpu_mem_addr;
-    assign mem_wdata      = arb_grant_eth ? eth_dma_wdata0 : (arb_grant_blt ? blt_dma_wdata0 : cpu_mem_wdata);
-    assign mem_wdata1     = arb_grant_eth ? eth_dma_wdata1 : (arb_grant_blt ? blt_dma_wdata1 : cpu_mem_wdata1);
-    assign mem_wdata2     = arb_grant_eth ? eth_dma_wdata2 : (arb_grant_blt ? blt_dma_wdata2 : cpu_mem_wdata2);
-    assign mem_wdata3     = arb_grant_eth ? eth_dma_wdata3 : (arb_grant_blt ? blt_dma_wdata3 : cpu_mem_wdata3);
-    assign mem_wstrb      = arb_grant_eth ? 4'b1111        : (arb_grant_blt ? blt_dma_wstrb0 : cpu_mem_wstrb);
-    assign mem_wstrb1     = arb_grant_eth ? 4'b1111        : (arb_grant_blt ? blt_dma_wstrb1 : cpu_mem_wstrb1);
-    assign mem_wstrb2     = arb_grant_eth ? 4'b1111        : (arb_grant_blt ? blt_dma_wstrb2 : cpu_mem_wstrb2);
-    assign mem_wstrb3     = arb_grant_eth ? 4'b1111        : (arb_grant_blt ? blt_dma_wstrb3 : cpu_mem_wstrb3);
+    assign mem_wdata      = arb_grant_eth ? eth_dma_wdata0 : (arb_grant_usb ? usb_dma_wdata0 : (arb_grant_blt ? blt_dma_wdata0 : cpu_mem_wdata));
+    assign mem_wdata1     = arb_grant_eth ? eth_dma_wdata1 : (arb_grant_usb ? usb_dma_wdata1 : (arb_grant_blt ? blt_dma_wdata1 : cpu_mem_wdata1));
+    assign mem_wdata2     = arb_grant_eth ? eth_dma_wdata2 : (arb_grant_usb ? usb_dma_wdata2 : (arb_grant_blt ? blt_dma_wdata2 : cpu_mem_wdata2));
+    assign mem_wdata3     = arb_grant_eth ? eth_dma_wdata3 : (arb_grant_usb ? usb_dma_wdata3 : (arb_grant_blt ? blt_dma_wdata3 : cpu_mem_wdata3));
+    assign mem_wstrb      = (arb_grant_eth || arb_grant_usb) ? 4'b1111 : (arb_grant_blt ? blt_dma_wstrb0 : cpu_mem_wstrb);
+    assign mem_wstrb1     = (arb_grant_eth || arb_grant_usb) ? 4'b1111 : (arb_grant_blt ? blt_dma_wstrb1 : cpu_mem_wstrb1);
+    assign mem_wstrb2     = (arb_grant_eth || arb_grant_usb) ? 4'b1111 : (arb_grant_blt ? blt_dma_wstrb2 : cpu_mem_wstrb2);
+    assign mem_wstrb3     = (arb_grant_eth || arb_grant_usb) ? 4'b1111 : (arb_grant_blt ? blt_dma_wstrb3 : cpu_mem_wstrb3);
 
     assign vid_dma_ready  = (arb_state == ARB_IDLE) && mem_ready && vid_dma_req;
     assign eth_dma_ack    = arb_grant_eth && mem_ready;
     assign eth_dma_done   = (arb_state == ARB_WAIT) && (arb_owner == OWN_ETH) && mem_ready;
-    assign blt_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !eth_dma_req) ||
+    assign usb_dma_ack    = arb_grant_usb && mem_ready;
+    assign usb_dma_done   = (arb_state == ARB_WAIT) && (arb_owner == OWN_USB) && mem_ready;
+    assign blt_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !eth_dma_req && !usb_dma_req) ||
                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_BLT) && mem_ready);
-    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !eth_dma_req && !blt_dma_req) ||
+    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !eth_dma_req && !usb_dma_req && !blt_dma_req) ||
                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_CPU) && mem_ready);
     assign vid_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_VID) && mem_rvalid;
     assign eth_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH) && mem_rvalid;
+    assign usb_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_USB) && mem_rvalid;
     assign blt_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_BLT) && mem_rvalid;
     assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_CPU) && mem_rvalid;
 
@@ -1190,9 +1215,9 @@ module panomac_soc #(
         end else begin
             case (arb_state)
                 ARB_IDLE: begin
-                    if (mem_ready && (vid_dma_req || eth_dma_req || blt_dma_req || cpu_mem_req)) begin
+                    if (mem_ready && (vid_dma_req || eth_dma_req || usb_dma_req || blt_dma_req || cpu_mem_req)) begin
                         arb_owner <= vid_dma_req ? OWN_VID :
-                                     (eth_dma_req ? OWN_ETH : (blt_dma_req ? OWN_BLT : OWN_CPU));
+                                     (eth_dma_req ? OWN_ETH : (usb_dma_req ? OWN_USB : (blt_dma_req ? OWN_BLT : OWN_CPU)));
                         arb_state <= ARB_HOLD;
                     end
                 end
@@ -1411,6 +1436,27 @@ module panomac_soc #(
         .hresp             (usb_hresp),
         .usb_irq_out       (usb_irq_out),
         .cache_page        (slot9_cache_page),
+        .vram_32k          (vram_32k),
+        .mmu_active        (reg_mmu_active),
+        .mmu_32bit         (reg_mmu_32bit),
+        .wcb_drain_req     (usb_wcb_drain_req),
+        .wcb_busy          (wcb_busy),
+        .inv_req           (usb_inv_req),
+        .inv_index         (usb_inv_index),
+        .inv_ack           (usb_inv_ack),
+        .inv_busy          (snoop_inv_busy),
+        .dma_req           (usb_dma_req),
+        .dma_we            (usb_dma_we),
+        .dma_burst         (usb_dma_burst),
+        .dma_addr          (usb_dma_addr),
+        .dma_wdata0        (usb_dma_wdata0),
+        .dma_wdata1        (usb_dma_wdata1),
+        .dma_wdata2        (usb_dma_wdata2),
+        .dma_wdata3        (usb_dma_wdata3),
+        .dma_rdata         (mem_rdata),
+        .dma_rvalid        (usb_dma_rvalid),
+        .dma_ack           (usb_dma_ack),
+        .dma_done          (usb_dma_done),
         .usb_cs_n          (usb_cs_n),
         .usb_rd_n          (usb_rd_n),
         .usb_wr_n          (usb_wr_n),
