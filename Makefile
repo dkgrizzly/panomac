@@ -556,7 +556,7 @@ $(BUILD_DIR)/slotD_fpu_drvr.o: fw/slotD_fpu/fpu_drvr.c fw/slotD_fpu/fpu_emu.h fw
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_fpu_emu.o: fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h fw/common/fp_math.h | $(BUILD_DIR)
-	$(M68K_CC) $(SLOTD_DRVR_EMU_CFLAGS) -c $< -o $@
+	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_fp_math.o: fw/common/fp_math.c fw/common/fp_math.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOTD_DRVR_EMU_CFLAGS) -c $< -o $@
