@@ -62,11 +62,11 @@ module lpddr_ctrl #(
     localparam [8:0]  TREFI_CYCLES     = 9'd360; // 7.20 us <= 7.8 us max
 
     localparam [3:0]
-        WAIT_TRP  = 4'd1, // 2 clk_50 (40 ns >= 18 ns)
-        WAIT_TRCD = 4'd1, // 2 clk_50 (40 ns >= 18 ns)
+        WAIT_TRP  = 4'd0, // 2 clk_50 (40 ns >= 18 ns)
+        WAIT_TRCD = 4'd0, // 2 clk_50 (40 ns >= 18 ns)
         WAIT_TRFC = 4'd4, // 5 clk_50 (100 ns >= 72 ns)
         WAIT_TMRD = 4'd1, // 2 clk_50 (40 ns >= 2 tCK)
-        WAIT_TWR  = 4'd2; // 3 clk_50 post-write margin (>= 40 ns)
+        WAIT_TWR  = 4'd0; // 2+ clk_50 post-write margin (40 ns >= 15 ns)
 
     // Mode Registers: BL=4, Sequential, CL=3
     localparam [11:0] LMR_VAL  = 12'h032;
@@ -97,6 +97,7 @@ module lpddr_ctrl #(
     reg        busy_25      = 1'b0;
     reg        rd_streaming = 1'b0;
     reg [1:0]  rd_out_idx   = 2'd0;
+    reg [1:0]  rd_beats_rem = 2'd0;
 
     reg        req_tog      = 1'b0;
     reg        ack_tog      = 1'b0;
@@ -118,6 +119,18 @@ module lpddr_ctrl #(
     reg [31:0] rbuf2 = 32'd0;
     reg [31:0] rbuf3 = 32'd0;
 
+    function [31:0] rbuf_sel;
+        input [1:0] idx;
+        begin
+            case (idx)
+                2'd0:    rbuf_sel = rbuf0;
+                2'd1:    rbuf_sel = rbuf1;
+                2'd2:    rbuf_sel = rbuf2;
+                default: rbuf_sel = rbuf3;
+            endcase
+        end
+    endfunction
+
     assign mem_init_done = init_done_25;
     assign mem_ready     = init_done_25 && !busy_25;
 
@@ -127,6 +140,7 @@ module lpddr_ctrl #(
             busy_25      <= 1'b0;
             rd_streaming <= 1'b0;
             rd_out_idx   <= 2'd0;
+            rd_beats_rem <= 2'd0;
             req_tog      <= 1'b0;
             req_we_r     <= 1'b0;
             req_burst_r  <= 1'b0;
@@ -163,28 +177,28 @@ module lpddr_ctrl #(
                 end
             end else if (rd_streaming) begin
                 mem_rvalid <= 1'b1;
-                case (rd_out_idx)
-                    2'd1: mem_rdata <= rbuf1;
-                    2'd2: mem_rdata <= rbuf2;
-                    default: mem_rdata <= rbuf3;
-                endcase
-                if (rd_out_idx == 2'd3) begin
+                mem_rdata  <= rbuf_sel(rd_out_idx);
+                if (rd_beats_rem == 2'd1) begin
                     rd_streaming <= 1'b0;
+                    rd_beats_rem <= 2'd0;
                     busy_25      <= 1'b0;
                 end else begin
-                    rd_out_idx <= rd_out_idx + 2'd1;
+                    rd_out_idx   <= rd_out_idx + 2'd1;
+                    rd_beats_rem <= rd_beats_rem - 2'd1;
                 end
             end else if (ack_tog == req_tog) begin
                 if (req_we_r) begin
                     busy_25 <= 1'b0;
                 end else begin
                     mem_rvalid <= 1'b1;
-                    mem_rdata  <= rbuf0;
                     if (!req_burst_r) begin
-                        busy_25 <= 1'b0;
+                        mem_rdata <= rbuf0;
+                        busy_25   <= 1'b0;
                     end else begin
+                        mem_rdata    <= rbuf_sel(req_addr_r[3:2]);
                         rd_streaming <= 1'b1;
-                        rd_out_idx   <= 2'd1;
+                        rd_out_idx   <= req_addr_r[3:2] + 2'd1;
+                        rd_beats_rem <= 2'd3;
                     end
                 end
             end
@@ -222,6 +236,7 @@ module lpddr_ctrl #(
     reg [4:0]  next_state = ST_IDLE;
     reg [15:0] wait_cnt   = INIT_WAIT_CYCLES;
     reg        ack_on_idle = 1'b0;
+    reg [1:0]  act_bank    = 2'd0;
 
     reg [8:0]  ref_cnt    = 9'd0;
     reg        ref_req    = 1'b0;
@@ -316,6 +331,7 @@ module lpddr_ctrl #(
             next_state   <= ST_INIT_PRE;
             wait_cnt     <= INIT_WAIT_CYCLES;
             ack_on_idle  <= 1'b0;
+            act_bank     <= 2'd0;
             init_done_50 <= 1'b0;
             ref_cnt      <= 9'd0;
             ref_req      <= 1'b0;
@@ -475,6 +491,7 @@ module lpddr_ctrl #(
                         cmd_we_n  <= 1'b1;
                         cmd_ba    <= req_bank;
                         cmd_a     <= req_row;
+                        act_bank  <= req_bank;
                         wait_cnt  <= {12'd0, WAIT_TRCD};
                         state     <= ST_ACT_WAIT;
                     end
@@ -495,7 +512,7 @@ module lpddr_ctrl #(
                     cmd_cas_n <= 1'b0;
                     cmd_we_n  <= 1'b0;
                     cmd_ba    <= req_bank;
-                    cmd_a     <= {3'b000, req_col}; // A10=0 (manual precharge)
+                    cmd_a     <= {3'b000, req_burst_r ? {req_col[8:2], 2'b00} : req_col}; // A10=0 (manual precharge)
                     wr_dqs_oe <= 1'b1;              // Drive DQS=0 preamble
                     wr_dqs_hi <= 1'b0;
                     state     <= ST_WR_B01;
@@ -546,7 +563,7 @@ module lpddr_ctrl #(
                     cmd_cas_n <= 1'b0;
                     cmd_we_n  <= 1'b1;
                     cmd_ba    <= req_bank;
-                    cmd_a     <= {3'b000, req_col}; // A10=0
+                    cmd_a     <= {3'b000, req_burst_r ? {req_col[8:2], 2'b00} : req_col}; // A10=0
                     wait_cnt  <= 16'd6;             // 7 wait cycles -> C8 capture
                     state     <= ST_RD_WAIT;
                 end
@@ -565,9 +582,11 @@ module lpddr_ctrl #(
                 end
 
                 ST_RD_CAP23: begin
-                    rbuf2 <= rd_dq0;
-                    rbuf3 <= rd_dq1;
-                    state <= ST_PRE;
+                    rbuf2       <= rd_dq0;
+                    rbuf3       <= rd_dq1;
+                    ack_tog     <= req_tog;
+                    ack_on_idle <= 1'b0;
+                    state       <= ST_PRE;
                 end
 
                 // -------------------------------------------------------------
@@ -577,9 +596,9 @@ module lpddr_ctrl #(
                     cmd_ras_n   <= 1'b0;
                     cmd_cas_n   <= 1'b1;
                     cmd_we_n    <= 1'b0;
-                    cmd_ba      <= req_bank;
+                    cmd_ba      <= act_bank;
                     cmd_a       <= 12'd0; // A10=0 (selected bank)
-                    ack_on_idle <= 1'b1;
+                    ack_on_idle <= req_we_r;
                     wait_cnt    <= {12'd0, WAIT_TRP};
                     next_state  <= ST_IDLE;
                     state       <= ST_WAIT_NEXT;

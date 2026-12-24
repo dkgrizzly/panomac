@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
                 mem_busy = false;
                 next_ready = 1;
             } else {
-                uint32_t ridx = mem_burst ? ((mem_waddr & ~3u) | static_cast<uint32_t>(burst_idx))
+                uint32_t ridx = mem_burst ? ((mem_waddr & ~3u) | ((mem_waddr + static_cast<uint32_t>(burst_idx)) & 3u))
                                           : mem_waddr;
                 uint32_t val = lpddr[ridx % kLpddrWords];
                 if (top.lpddr_rd_tap < 2 || top.lpddr_rd_tap > 6) {

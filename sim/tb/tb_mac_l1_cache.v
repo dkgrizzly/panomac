@@ -149,7 +149,7 @@ module tb_mac_l1_cache;
             mem_ready <= 1'b1;
         end else begin
             mem_rvalid <= 1'b1;
-            mem_rdata  <= backing[{m_addr[15:4], m_bidx} | (m_burst ? 14'd0 : {12'd0, m_addr[3:2]})];
+            mem_rdata  <= backing[{m_addr[15:4], m_addr[3:2] + m_bidx}];
             if (!m_burst || m_bidx == 2'd3) begin
                 m_busy    <= 1'b0;
                 mem_ready <= 1'b1;
@@ -268,6 +268,7 @@ module tb_mac_l1_cache;
         if (mem_reads !== mr_before + 1) begin $display("FAIL cold miss count"); $finish; end
 
         // 2. Hit in same line should cause 0 extra LPDDR reads and <= 2 cycles
+        repeat (3) @(posedge clk); // Let CWF beats 1..3 finish before timing pure hit latency
         mr_before = mem_reads;
         do_read_timed(25'h0001002, rval, last_ack_cyc);
         if (rval !== 16'h0400) begin $display("FAIL hit lo: %h", rval); $finish; end
@@ -282,6 +283,7 @@ module tb_mac_l1_cache;
         //    plus 3-way LRU eviction at +32 KB (25'h0009000)
         do_read(25'h0005002, rval);
         if (rval !== 16'h1400) begin $display("FAIL way1 fill: %h", rval); $finish; end
+        repeat (3) @(posedge clk); // Let CWF beats 1..3 finish before timing pure hit latency
         mr_before = mem_reads;
         do_read_timed(25'h0001002, rval, last_ack_cyc); // touches Way 0 -> Way 1 (0x5000) is now LRU
         if (rval !== 16'h0400 || mem_reads !== mr_before || last_ack_cyc > 2) begin
@@ -440,7 +442,56 @@ module tb_mac_l1_cache;
             $display("FAIL snoop_inv did not reload way1: %h", rval); $finish;
         end
 
-        $display("PASS: tb_mac_l1_cache (32KB 2-way, 2-cycle hits, LRU, BL=4 burst writes, WCB coalescing, snoop inv)");
+        // 12. Critical-Word-First early req_ack on beat 0 for widx=0..3 + subsequent hits on all 4 words
+        repeat (3) @(posedge clk);
+        backing[14'h1800] = 32'hD000_D001;
+        backing[14'h1801] = 32'hD002_D003;
+        backing[14'h1802] = 32'hD004_D005;
+        backing[14'h1803] = 32'hD006_D007;
+        backing[14'h1804] = 32'hE000_E001;
+        backing[14'h1805] = 32'hE002_E003;
+        backing[14'h1806] = 32'hE004_E005;
+        backing[14'h1807] = 32'hE006_E007;
+        backing[14'h1808] = 32'hF000_F001;
+        backing[14'h1809] = 32'hF002_F003;
+        backing[14'h180A] = 32'hF004_F005;
+        backing[14'h180B] = 32'hF006_F007;
+        backing[14'h180C] = 32'h1000_1001;
+        backing[14'h180D] = 32'h1002_1003;
+        backing[14'h180E] = 32'h1004_1005;
+        backing[14'h180F] = 32'h1006_1007;
+
+        do_read_timed(25'h0006000, rval, last_ack_cyc); // widx=0 hi
+        if (rval !== 16'hD000 || last_ack_cyc !== 8) begin
+            $display("FAIL CWF widx=0: val=%h cyc=%0d", rval, last_ack_cyc); $finish;
+        end
+        repeat (3) @(posedge clk);
+        do_read_timed(25'h0006016, rval, last_ack_cyc); // widx=1 lo
+        if (rval !== 16'hE003 || last_ack_cyc !== 8) begin
+            $display("FAIL CWF widx=1: val=%h cyc=%0d", rval, last_ack_cyc); $finish;
+        end
+        repeat (3) @(posedge clk);
+        do_read_timed(25'h0006028, rval, last_ack_cyc); // widx=2 hi
+        if (rval !== 16'hF004 || last_ack_cyc !== 8) begin
+            $display("FAIL CWF widx=2: val=%h cyc=%0d", rval, last_ack_cyc); $finish;
+        end
+        repeat (3) @(posedge clk);
+        do_read_timed(25'h000603E, rval, last_ack_cyc); // widx=3 lo
+        if (rval !== 16'h1007 || last_ack_cyc !== 8) begin
+            $display("FAIL CWF widx=3: val=%h cyc=%0d", rval, last_ack_cyc); $finish;
+        end
+        // Immediate back-to-back read on next cycle while CWF fill completes
+        mr_before = mem_reads;
+        do_read(25'h0006030, rval);
+        if (rval !== 16'h1000 || mem_reads !== mr_before) begin
+            $display("FAIL CWF back-to-back hit w0: val=%h mr=%0d", rval, mem_reads - mr_before); $finish;
+        end
+        do_read(25'h0006020, rval); if (rval !== 16'hF000) begin $display("FAIL CWF line hit w0"); $finish; end
+        do_read(25'h0006024, rval); if (rval !== 16'hF002) begin $display("FAIL CWF line hit w1"); $finish; end
+        do_read(25'h000602C, rval); if (rval !== 16'hF006) begin $display("FAIL CWF line hit w3"); $finish; end
+        if (mem_reads !== mr_before) begin $display("FAIL CWF line read caused extra LPDDR reads"); $finish; end
+
+        $display("PASS: tb_mac_l1_cache (32KB 2-way, 2-cycle hits, CWF miss ack, LRU, BL=4 burst writes, WCB coalescing, snoop inv)");
         $finish;
     end
 endmodule
