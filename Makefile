@@ -58,7 +58,7 @@ PANOMAC_M1_VERILOG := \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
         panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check panomac-m8-xst-check \
         panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator \
-        panomac-cdev panomath-cdev test-cdev-unit test-panomath-unit clean
+        panomac-cdev panomath-cdev test-cdev-unit test-panomath-unit test-panomath-m68k clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -372,6 +372,10 @@ test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/sl
 test-panomath-unit: $(BUILD_DIR) sim/host/test_panomath.c fw/cdev_panomath/sane_engine.c fw/cdev_panomath/panomath_state.h fw/common/fp_math.c fw/common/fp_math.h
 	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_panomath.c fw/cdev_panomath/sane_engine.c fw/common/fp_math.c -lm -o $(BUILD_DIR)/test_panomath
 	$(BUILD_DIR)/test_panomath
+
+test-panomath-m68k: $(BUILD_DIR) sim/host/test_panomath_m68k.c fw/cdev_panomath/sane_traps.S fw/cdev_panomath/sane_engine.c fw/cdev_panomath/panomath_state.h fw/common/fp_math.c fw/common/fp_math.h
+	$(M68K_CC) -O2 -m68020 -static -DHOST_UNIT_TEST -DM68K_QEMU_TEST -Wall -Wextra -Werror sim/host/test_panomath_m68k.c fw/cdev_panomath/sane_traps.S fw/cdev_panomath/sane_engine.c fw/common/fp_math.c -o $(BUILD_DIR)/test_panomath_m68k
+	qemu-m68k $(BUILD_DIR)/test_panomath_m68k
 
 test-fcache-unit: $(BUILD_DIR) sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb9_state.h
 	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c -o $(BUILD_DIR)/test_floppy_cache
