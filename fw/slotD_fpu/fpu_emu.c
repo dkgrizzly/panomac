@@ -251,7 +251,7 @@ static __attribute__((noinline)) void eval_arith(fpu_ctx_t *ctx, uint8_t op,
         if (out->cls == FPU_CLS_NORM) out->exp--;
         break;
     case 0x0Eu: /* FSIN */
-        fp_sincos_core(&env, src, out, &t1);
+        fp_sincos_core(&env, src, out, 0);
         break;
     case 0x0Fu: /* FTAN */
         fp_sincos_core(&env, src, &t1, &t2);
@@ -318,7 +318,7 @@ static __attribute__((noinline)) void eval_arith(fpu_ctx_t *ctx, uint8_t op,
         fp_sub(&env, out, &t1, &t2, prec);
         break;
     case 0x1Du: /* FCOS */
-        fp_sincos_core(&env, src, &t1, out);
+        fp_sincos_core(&env, src, 0, out);
         break;
     case 0x1Eu: /* FGETEXP */
         if (src->cls == FPU_CLS_NAN) { *out = *src; break; }
@@ -734,6 +734,29 @@ void fpu_install(fpu_ctx_t *ctx, void *tramp_fn) { (void)tramp_fn; fpu_init_ctx(
 void fpu_ensure_vector(fpu_ctx_t *ctx) { (void)ctx; }
 void fpu_uninstall(fpu_ctx_t *ctx) { (void)ctx; }
 #endif
+
+void fpu_fast_reg_alu(fpu_ctx_t *ctx, uint32_t cmd)
+{
+    uint8_t src_reg = (uint8_t)((cmd >> 10) & 7u);
+    uint8_t dst_reg = (uint8_t)((cmd >> 7) & 7u);
+    uint8_t op      = (uint8_t)(cmd & 0x7Fu);
+    fpu_ext_t src   = ctx->fp[src_reg];
+    fpu_ext_t res;
+    fp_env_t env;
+
+    ctx->fpsr &= ~FPSR_EXC_MASK;
+    fpu_env_begin(ctx, &env);
+    switch (op) {
+    case 0x04u: fp_sqrt(&env, &res, &src); break;
+    case 0x20u: fp_div(&env, &res, &ctx->fp[dst_reg], &src, -1); break;
+    case 0x22u: fp_add(&env, &res, &ctx->fp[dst_reg], &src, -1); break;
+    case 0x23u: fp_mul(&env, &res, &ctx->fp[dst_reg], &src, -1); break;
+    default:    fp_sub(&env, &res, &ctx->fp[dst_reg], &src, -1); break; /* 0x28 */
+    }
+    fpu_env_commit(ctx, &env);
+    ctx->fp[dst_reg] = res;
+    update_fpcc(ctx, &res);
+}
 
 int32_t fpu_emulate(fpu_ctx_t *ctx)
 {

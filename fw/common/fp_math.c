@@ -1229,6 +1229,62 @@ __attribute__((noinline)) void fp_encode_packed(fp_env_t *env, const fp_ext_t *v
     *w2 = a2;
 }
 
+typedef struct {
+    uint64_t mant;
+    int16_t  exp;
+} fp_const_t;
+
+static inline void fp_from_const(fp_ext_t *o, const fp_const_t *c)
+{
+    o->mant = c->mant;
+    o->exp  = c->exp;
+    o->sign = 0u;
+    o->cls  = FP_CLS_NORM;
+}
+
+static const fp_const_t k_inv_odd[14] = {
+    { 0xAAAAAAAAAAAAAAABULL, -2 }, /* 1/3 */
+    { 0xCCCCCCCCCCCCCCCDULL, -3 }, /* 1/5 */
+    { 0x9249249249249249ULL, -3 }, /* 1/7 */
+    { 0xE38E38E38E38E38EULL, -4 }, /* 1/9 */
+    { 0xBA2E8BA2E8BA2E8CULL, -4 }, /* 1/11 */
+    { 0x9D89D89D89D89D8AULL, -4 }, /* 1/13 */
+    { 0x8888888888888889ULL, -4 }, /* 1/15 */
+    { 0xF0F0F0F0F0F0F0F1ULL, -5 }, /* 1/17 */
+    { 0xD79435E50D79435EULL, -5 }, /* 1/19 */
+    { 0xC30C30C30C30C30CULL, -5 }, /* 1/21 */
+    { 0xB21642C8590B2164ULL, -5 }, /* 1/23 */
+    { 0xA3D70A3D70A3D70AULL, -5 }, /* 1/25 */
+    { 0x97B425ED097B425FULL, -5 }, /* 1/27 */
+    { 0x8D3DCB08D3DCB08DULL, -5 }, /* 1/29 */
+};
+
+static const fp_const_t k_inv_int[23] = {
+    { 0x8000000000000000ULL, -1 }, /* 1/2 */
+    { 0xAAAAAAAAAAAAAAABULL, -2 }, /* 1/3 */
+    { 0x8000000000000000ULL, -2 }, /* 1/4 */
+    { 0xCCCCCCCCCCCCCCCDULL, -3 }, /* 1/5 */
+    { 0xAAAAAAAAAAAAAAABULL, -3 }, /* 1/6 */
+    { 0x9249249249249249ULL, -3 }, /* 1/7 */
+    { 0x8000000000000000ULL, -3 }, /* 1/8 */
+    { 0xE38E38E38E38E38EULL, -4 }, /* 1/9 */
+    { 0xCCCCCCCCCCCCCCCDULL, -4 }, /* 1/10 */
+    { 0xBA2E8BA2E8BA2E8CULL, -4 }, /* 1/11 */
+    { 0xAAAAAAAAAAAAAAABULL, -4 }, /* 1/12 */
+    { 0x9D89D89D89D89D8AULL, -4 }, /* 1/13 */
+    { 0x9249249249249249ULL, -4 }, /* 1/14 */
+    { 0x8888888888888889ULL, -4 }, /* 1/15 */
+    { 0x8000000000000000ULL, -4 }, /* 1/16 */
+    { 0xF0F0F0F0F0F0F0F1ULL, -5 }, /* 1/17 */
+    { 0xE38E38E38E38E38EULL, -5 }, /* 1/18 */
+    { 0xD79435E50D79435EULL, -5 }, /* 1/19 */
+    { 0xCCCCCCCCCCCCCCCDULL, -5 }, /* 1/20 */
+    { 0xC30C30C30C30C30CULL, -5 }, /* 1/21 */
+    { 0xBA2E8BA2E8BA2E8CULL, -5 }, /* 1/22 */
+    { 0xB21642C8590B2164ULL, -5 }, /* 1/23 */
+    { 0xAAAAAAAAAAAAAAABULL, -5 }, /* 1/24 */
+};
+
 void fp_ln(fp_env_t *env, fp_ext_t *out, const fp_ext_t *xin)
 {
     if (xin->cls == FP_CLS_NAN) { *out = *xin; return; }
@@ -1254,20 +1310,22 @@ void fp_ln(fp_env_t *env, fp_ext_t *out, const fp_ext_t *xin)
         x.exp = -1;
         k++;
     }
-    fp_ext_t one, num, den, u, u2, term, sum, tmp, nv, ln2;
+    fp_ext_t one, num, den, u, u2, inv, sum, tmp, nv, ln2;
     fp_rom_const(&one, 0x32u);
     fp_sub(env, &num, &x, &one, FP_PREC_EXT);
     fp_add(env, &den, &x, &one, FP_PREC_EXT);
     fp_div(env, &u, &num, &den, FP_PREC_EXT);
     fp_mul(env, &u2, &u, &u, FP_PREC_EXT);
-    term = u;
-    sum = u;
-    for (int32_t n = 3; n <= 23; n += 2) {
-        fp_mul(env, &term, &term, &u2, FP_PREC_EXT);
-        fp_ext_from_i32(&nv, n);
-        fp_div(env, &tmp, &term, &nv, FP_PREC_EXT);
-        fp_add(env, &sum, &sum, &tmp, FP_PREC_EXT);
+    /* Horner: u * (1 + u2 * (1/3 + u2 * (1/5 + ... + u2 * 1/23))) */
+    fp_from_const(&sum, &k_inv_odd[10]);
+    for (int32_t i = 9; i >= 0; i--) {
+        fp_mul(env, &tmp, &sum, &u2, FP_PREC_EXT);
+        fp_from_const(&inv, &k_inv_odd[i]);
+        fp_add(env, &sum, &tmp, &inv, FP_PREC_EXT);
     }
+    fp_mul(env, &tmp, &sum, &u2, FP_PREC_EXT);
+    fp_add(env, &sum, &tmp, &one, FP_PREC_EXT);
+    fp_mul(env, &sum, &u, &sum, FP_PREC_EXT);
     sum.exp += 1; /* * 2 */
     if (k != 0) {
         fp_ext_from_i32(&nv, k);
@@ -1307,12 +1365,12 @@ void fp_ln1p(fp_env_t *env, fp_ext_t *out, const fp_ext_t *xin)
         env->rnd  = FP_RND_RN;
         env->prec = FP_PREC_EXT;
 
-        fp_ext_t term = *xin, sum = *xin, tmp, nv;
+        fp_ext_t term = *xin, sum = *xin, tmp, inv;
         for (int32_t n = 2; n <= 24; n++) {
             fp_mul(env, &term, &term, xin, FP_PREC_EXT);
             fp_neg(&term, &term);
-            fp_ext_from_i32(&nv, n);
-            fp_div(env, &tmp, &term, &nv, FP_PREC_EXT);
+            fp_from_const(&inv, &k_inv_int[n - 2]);
+            fp_mul(env, &tmp, &term, &inv, FP_PREC_EXT);
             fp_add(env, &sum, &sum, &tmp, FP_PREC_EXT);
             if (term.cls == FP_CLS_ZERO || term.exp < -70)
                 break;
@@ -1402,14 +1460,14 @@ void fp_exp_core(fp_env_t *env, fp_ext_t *out, const fp_ext_t *x, uint8_t sub_on
     env->rnd  = FP_RND_RN;
     env->prec = FP_PREC_EXT;
 
-    fp_ext_t term, sum, nv, tmp;
+    fp_ext_t term, sum, nv, tmp, inv;
     if (sub_one && x->exp < -4) {
         term = *x;
         sum = *x;
         for (int32_t n = 2; n <= 20; n++) {
             fp_mul(env, &tmp, &term, x, FP_PREC_EXT);
-            fp_ext_from_i32(&nv, n);
-            fp_div(env, &term, &tmp, &nv, FP_PREC_EXT);
+            fp_from_const(&inv, &k_inv_int[n - 2]);
+            fp_mul(env, &term, &tmp, &inv, FP_PREC_EXT);
             fp_add(env, &sum, &sum, &term, FP_PREC_EXT);
             if (term.cls == FP_CLS_ZERO || term.exp < -70)
                 break;
@@ -1435,9 +1493,10 @@ void fp_exp_core(fp_env_t *env, fp_ext_t *out, const fp_ext_t *x, uint8_t sub_on
         return;
     }
 
-    fp_ext_t ln2, qd, kd, r, one;
+    fp_ext_t ln2, log2e, qd, kd, r, one;
     fp_rom_const(&ln2, 0x30u);
-    fp_div(env, &qd, x, &ln2, FP_PREC_EXT);
+    fp_rom_const(&log2e, 0x0Du);
+    fp_mul(env, &qd, x, &log2e, FP_PREC_EXT);
     fp_round_int(env, &kd, &qd, 0u);
     int32_t k = (kd.cls == FP_CLS_NORM && kd.exp >= 0 && kd.exp < 30)
               ? ((kd.sign ? -1 : 1) * (int32_t)(kd.mant >> (63 - kd.exp)))
@@ -1445,15 +1504,18 @@ void fp_exp_core(fp_env_t *env, fp_ext_t *out, const fp_ext_t *x, uint8_t sub_on
     fp_mul(env, &tmp, &kd, &ln2, FP_PREC_EXT);
     fp_sub(env, &r, x, &tmp, FP_PREC_EXT);
     fp_rom_const(&one, 0x32u);
-    term = one;
     sum = one;
-    for (int32_t n = 1; n <= 20; n++) {
-        fp_mul(env, &tmp, &term, &r, FP_PREC_EXT);
-        fp_ext_from_i32(&nv, n);
-        fp_div(env, &term, &tmp, &nv, FP_PREC_EXT);
-        fp_add(env, &sum, &sum, &term, FP_PREC_EXT);
-        if (term.cls == FP_CLS_ZERO || term.exp < -68)
-            break;
+    term = r;
+    fp_add(env, &sum, &sum, &term, FP_PREC_EXT);
+    if (term.cls != FP_CLS_ZERO && term.exp >= -68) {
+        for (int32_t n = 2; n <= 20; n++) {
+            fp_mul(env, &tmp, &term, &r, FP_PREC_EXT);
+            fp_from_const(&inv, &k_inv_int[n - 2]);
+            fp_mul(env, &term, &tmp, &inv, FP_PREC_EXT);
+            fp_add(env, &sum, &sum, &term, FP_PREC_EXT);
+            if (term.cls == FP_CLS_ZERO || term.exp < -68)
+                break;
+        }
     }
     if (sum.cls == FP_CLS_NORM) {
         fp_ext_from_i32(&nv, k);
@@ -1515,34 +1577,78 @@ void fp_exp2_core(fp_env_t *env, fp_ext_t *out, const fp_ext_t *x, uint8_t sub_o
 void fp_sincos_core(fp_env_t *env, const fp_ext_t *x,
                     fp_ext_t *sin_out, fp_ext_t *cos_out)
 {
-    if (x->cls == FP_CLS_NAN) { *sin_out = *x; *cos_out = *x; return; }
+    if (x->cls == FP_CLS_NAN) {
+        if (sin_out) *sin_out = *x;
+        if (cos_out) *cos_out = *x;
+        return;
+    }
     if (x->cls == FP_CLS_INF) {
+        fp_ext_t nval;
         env->exc |= FP_EXC_INVAL;
-        fp_set_nan(sin_out, 0u, 0ULL);
-        *cos_out = *sin_out;
+        fp_set_nan(&nval, 0u, 0ULL);
+        if (sin_out) *sin_out = nval;
+        if (cos_out) *cos_out = nval;
         return;
     }
     if (x->cls == FP_CLS_ZERO) {
-        *sin_out = *x;
-        fp_rom_const(cos_out, 0x32u);
+        if (sin_out) *sin_out = *x;
+        if (cos_out) fp_rom_const(cos_out, 0x32u);
         return;
     }
+
+    static const struct { uint64_t mant; int16_t exp; } k_inv_cos_step[12] = {
+        { 0x8000000000000000ULL,  -1 }, /* 1/2 */
+        { 0xAAAAAAAAAAAAAAABULL,  -4 }, /* 1/12 */
+        { 0x8888888888888889ULL,  -5 }, /* 1/30 */
+        { 0x9249249249249249ULL,  -6 }, /* 1/56 */
+        { 0xB60B60B60B60B60BULL,  -7 }, /* 1/90 */
+        { 0xF83E0F83E0F83E10ULL,  -8 }, /* 1/132 */
+        { 0xB40B40B40B40B40BULL,  -8 }, /* 1/182 */
+        { 0x8888888888888889ULL,  -8 }, /* 1/240 */
+        { 0xD62B80D62B80D62CULL,  -9 }, /* 1/306 */
+        { 0xAC7691840AC76918ULL,  -9 }, /* 1/380 */
+        { 0x8DDA520237694809ULL,  -9 }, /* 1/462 */
+        { 0xED7303B5CC0ED730ULL, -10 }, /* 1/552 */
+    };
+    static const struct { uint64_t mant; int16_t exp; } k_inv_sin_step[12] = {
+        { 0xAAAAAAAAAAAAAAABULL,  -3 }, /* 1/6 */
+        { 0xCCCCCCCCCCCCCCCDULL,  -5 }, /* 1/20 */
+        { 0xC30C30C30C30C30CULL,  -6 }, /* 1/42 */
+        { 0xE38E38E38E38E38EULL,  -7 }, /* 1/72 */
+        { 0x94F2094F2094F209ULL,  -7 }, /* 1/110 */
+        { 0xD20D20D20D20D20DULL,  -8 }, /* 1/156 */
+        { 0x9C09C09C09C09C0AULL,  -8 }, /* 1/210 */
+        { 0xF0F0F0F0F0F0F0F1ULL,  -9 }, /* 1/272 */
+        { 0xBFA02FE80BFA02FFULL,  -9 }, /* 1/342 */
+        { 0x9C09C09C09C09C0AULL,  -9 }, /* 1/420 */
+        { 0x81848DA8FAF0D277ULL,  -9 }, /* 1/506 */
+        { 0xDA740DA740DA740EULL, -10 }, /* 1/600 */
+    };
 
     uint8_t saved_rnd  = env->rnd;
     uint8_t saved_prec = env->prec;
     env->rnd  = FP_RND_RN;
     env->prec = FP_PREC_EXT;
 
-    fp_ext_t half_pi, qd, qf, tmp, r, r2, s_term, s_sum, c_term, c_sum, nv;
+    fp_ext_t half_pi, two_over_pi, qd, qf, tmp, r, r2, s_term, s_sum, c_term, c_sum;
+    fp_ext_t inv = { 0ULL, 0, 0u, FP_CLS_NORM, {0u, 0u} };
     fp_rom_const(&half_pi, 0x00u);
     half_pi.exp -= 1;
+    two_over_pi.mant = 0xA2F9836E4E44152AULL;
+    two_over_pi.exp  = -1;
+    two_over_pi.sign = 0u;
+    two_over_pi.cls  = FP_CLS_NORM;
 
-    fp_div(env, &qd, x, &half_pi, FP_PREC_EXT);
+    fp_mul(env, &qd, x, &two_over_pi, FP_PREC_EXT);
     fp_round_int(env, &qf, &qd, 0u);
     int64_t q = 0;
     if (qf.cls == FP_CLS_NORM && qf.exp >= 0 && qf.exp < 62)
         q = (qf.sign ? -1 : 1) * (int64_t)(qf.mant >> (63 - qf.exp));
     int quad = (int)(q & 3);
+    uint8_t need_s = (uint8_t)(((sin_out != 0) && ((quad & 1) == 0)) ||
+                               ((cos_out != 0) && ((quad & 1) != 0)));
+    uint8_t need_c = (uint8_t)(((cos_out != 0) && ((quad & 1) == 0)) ||
+                               ((sin_out != 0) && ((quad & 1) != 0)));
 
     fp_mul(env, &tmp, &qf, &half_pi, FP_PREC_EXT);
     fp_sub(env, &r, x, &tmp, FP_PREC_EXT);
@@ -1551,18 +1657,23 @@ void fp_sincos_core(fp_env_t *env, const fp_ext_t *x,
     s_term = r; s_sum = r;
     fp_rom_const(&c_term, 0x32u); c_sum = c_term;
     for (int32_t k = 1; k <= 12; k++) {
-        fp_mul(env, &tmp, &c_term, &r2, FP_PREC_EXT);
-        fp_ext_from_i32(&nv, (2 * k - 1) * (2 * k));
-        fp_div(env, &c_term, &tmp, &nv, FP_PREC_EXT);
-        fp_neg(&c_term, &c_term);
-        fp_add(env, &c_sum, &c_sum, &c_term, FP_PREC_EXT);
-
-        fp_mul(env, &tmp, &s_term, &r2, FP_PREC_EXT);
-        fp_ext_from_i32(&nv, (2 * k) * (2 * k + 1));
-        fp_div(env, &s_term, &tmp, &nv, FP_PREC_EXT);
-        fp_neg(&s_term, &s_term);
-        fp_add(env, &s_sum, &s_sum, &s_term, FP_PREC_EXT);
-        if (s_term.exp < -70 && c_term.exp < -70)
+        if (need_c) {
+            fp_mul(env, &tmp, &c_term, &r2, FP_PREC_EXT);
+            inv.mant = k_inv_cos_step[k - 1].mant;
+            inv.exp  = k_inv_cos_step[k - 1].exp;
+            fp_mul(env, &c_term, &tmp, &inv, FP_PREC_EXT);
+            fp_neg(&c_term, &c_term);
+            fp_add(env, &c_sum, &c_sum, &c_term, FP_PREC_EXT);
+        }
+        if (need_s) {
+            fp_mul(env, &tmp, &s_term, &r2, FP_PREC_EXT);
+            inv.mant = k_inv_sin_step[k - 1].mant;
+            inv.exp  = k_inv_sin_step[k - 1].exp;
+            fp_mul(env, &s_term, &tmp, &inv, FP_PREC_EXT);
+            fp_neg(&s_term, &s_term);
+            fp_add(env, &s_sum, &s_sum, &s_term, FP_PREC_EXT);
+        }
+        if ((!need_s || s_term.exp < -70) && (!need_c || c_term.exp < -70))
             break;
     }
 
@@ -1575,8 +1686,10 @@ void fp_sincos_core(fp_env_t *env, const fp_ext_t *x,
     }
     env->rnd  = saved_rnd;
     env->prec = saved_prec;
-    fp_ext_round(env, sin_out, rs.sign, rs.exp, rs.mant, 0u, 0u, -1);
-    fp_ext_round(env, cos_out, rc.sign, rc.exp, rc.mant, 0u, 0u, -1);
+    if (sin_out)
+        fp_ext_round(env, sin_out, rs.sign, rs.exp, rs.mant, 0u, 0u, -1);
+    if (cos_out)
+        fp_ext_round(env, cos_out, rc.sign, rc.exp, rc.mant, 0u, 0u, -1);
 }
 
 void fp_atan(fp_env_t *env, fp_ext_t *out, const fp_ext_t *xin)
@@ -1619,25 +1732,22 @@ void fp_atan(fp_env_t *env, fp_ext_t *out, const fp_ext_t *xin)
         shift6 = 1u;
     }
 
-    fp_ext_t x2, term, sum, tmp, nv;
+    fp_ext_t x2, term, sum, tmp, inv;
     fp_mul(env, &x2, &x, &x, FP_PREC_EXT);
     term = x;
     sum = x;
     for (int32_t n = 3; n <= 29; n += 2) {
         fp_mul(env, &term, &term, &x2, FP_PREC_EXT);
         fp_neg(&term, &term);
-        fp_ext_from_i32(&nv, n);
-        fp_div(env, &tmp, &term, &nv, FP_PREC_EXT);
+        fp_from_const(&inv, &k_inv_odd[(n - 3) >> 1]);
+        fp_mul(env, &tmp, &term, &inv, FP_PREC_EXT);
         fp_add(env, &sum, &sum, &tmp, FP_PREC_EXT);
         if (term.exp < -70)
             break;
     }
 
     if (shift6) {
-        fp_ext_t pi, pi6;
-        fp_rom_const(&pi, 0x00u);
-        fp_ext_from_i32(&nv, 6);
-        fp_div(env, &pi6, &pi, &nv, FP_PREC_EXT);
+        fp_ext_t pi6 = { 0x860A91C16B9B2C23ULL, -1, 0u, FP_CLS_NORM, {0u, 0u} };
         fp_add(env, &sum, &sum, &pi6, FP_PREC_EXT);
     }
     if (recip)

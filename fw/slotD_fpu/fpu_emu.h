@@ -76,5 +76,6 @@ void    fpu_install(fpu_ctx_t *ctx, void *tramp_fn);
 void    fpu_ensure_vector(fpu_ctx_t *ctx);
 void    fpu_uninstall(fpu_ctx_t *ctx);
 int32_t fpu_emulate(fpu_ctx_t *ctx);
+void    fpu_fast_reg_alu(fpu_ctx_t *ctx, uint32_t cmd);
 
 #endif /* FPU_EMU_H */

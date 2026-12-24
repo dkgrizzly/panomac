@@ -57,29 +57,29 @@ _Static_assert(sizeof(panomath_resident_t) == 72u, "panomath_resident_t size");
 
 /* Stack frame layout constructed by sane_traps.S on trap entry */
 typedef struct __attribute__((packed)) {
-    uint32_t d[8];          /* +0..+28:  caller D0..D7 */
-    uint32_t a[7];          /* +32..+56: caller A0..A6 */
-    uint16_t pop_bytes;     /* +60: 2, 6, 10, or 14 bytes (opword + ptrs) */
-    uint16_t new_ccr;       /* +62: CCR word for RTR (FOCMP/FOCPX) */
-    uint16_t new_d0w;       /* +64: D0.W result (FOREM) */
-    uint8_t  do_fallback;   /* +66: 1 -> restore regs and chain to ROM trap */
-    uint8_t  flags;         /* +67: bit 0 = set_ccr, bit 1 = write_d0w */
-    uint32_t ret_pc;        /* +68: caller return PC */
-    uint16_t opword;        /* +72: SANE opword */
-    uint32_t args[3];       /* +74..+85: up to 3 pointer arguments on caller stack */
+    uint32_t d[2];          /* +0..+7:   caller D0..D1 */
+    uint32_t a[2];          /* +8..+15:  caller A0..A1 */
+    uint16_t pop_bytes;     /* +16: 2, 6, 10, or 14 bytes (opword + ptrs) */
+    uint16_t new_ccr;       /* +18: CCR word for RTR (FOCMP/FOCPX) */
+    uint16_t new_d0w;       /* +20: D0.W result (FOREM) */
+    uint8_t  do_fallback;   /* +22: 1 -> restore regs and chain to ROM trap */
+    uint8_t  flags;         /* +23: bit 0 = set_ccr, bit 1 = write_d0w */
+    uint32_t ret_pc;        /* +24: caller return PC */
+    uint16_t opword;        /* +28: SANE opword */
+    uint32_t args[3];       /* +30..+41: up to 3 pointer arguments on caller stack */
 } pm_trap_frame_t;
 
 #define PM_FLAG_SET_CCR   (1u << 0)
 #define PM_FLAG_WRITE_D0W (1u << 1)
 
-_Static_assert(offsetof(pm_trap_frame_t, pop_bytes) == 60u, "pop_bytes offset");
-_Static_assert(offsetof(pm_trap_frame_t, new_ccr) == 62u, "new_ccr offset");
-_Static_assert(offsetof(pm_trap_frame_t, new_d0w) == 64u, "new_d0w offset");
-_Static_assert(offsetof(pm_trap_frame_t, do_fallback) == 66u, "do_fallback offset");
-_Static_assert(offsetof(pm_trap_frame_t, flags) == 67u, "flags offset");
-_Static_assert(offsetof(pm_trap_frame_t, ret_pc) == 68u, "ret_pc offset");
-_Static_assert(offsetof(pm_trap_frame_t, opword) == 72u, "opword offset");
-_Static_assert(offsetof(pm_trap_frame_t, args) == 74u, "args offset");
+_Static_assert(offsetof(pm_trap_frame_t, pop_bytes) == 16u, "pop_bytes offset");
+_Static_assert(offsetof(pm_trap_frame_t, new_ccr) == 18u, "new_ccr offset");
+_Static_assert(offsetof(pm_trap_frame_t, new_d0w) == 20u, "new_d0w offset");
+_Static_assert(offsetof(pm_trap_frame_t, do_fallback) == 22u, "do_fallback offset");
+_Static_assert(offsetof(pm_trap_frame_t, flags) == 23u, "flags offset");
+_Static_assert(offsetof(pm_trap_frame_t, ret_pc) == 24u, "ret_pc offset");
+_Static_assert(offsetof(pm_trap_frame_t, opword) == 28u, "opword offset");
+_Static_assert(offsetof(pm_trap_frame_t, args) == 30u, "args offset");
 
 void pm_handle_fp68k(panomath_resident_t *st, pm_trap_frame_t *tf);
 void pm_handle_elems68k(panomath_resident_t *st, pm_trap_frame_t *tf);

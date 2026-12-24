@@ -21,19 +21,74 @@ _pm_fp68k_entry:
     movea.l (%sp)+, %a0
     rts
 1:
+    cmpi.w  #0x0003, 12(%sp)            /* FOGETENV? */
+    beq.s   pm_fast_getenv
+    cmpi.w  #0x0001, 12(%sp)            /* FOSETENV? */
+    beq.s   pm_fast_setenv
+    cmpi.w  #0x000D, 12(%sp)            /* FONEG? */
+    beq.s   pm_fast_neg
+    cmpi.w  #0x000F, 12(%sp)            /* FOABS? */
+    beq.s   pm_fast_abs
     movea.l (%sp)+, %a0
     subq.l  #4, %sp                     /* total 8 B pm_trap_result above movem */
-    movem.l %d0-%d7/%a0-%a6, -(%sp)     /* pushes 60 B -> sp = pm_trap_frame_t */
+    movem.l %d0-%d1/%a0-%a1, -(%sp)     /* pushes 16 B -> sp = pm_trap_frame_t */
     move.l  %sp, -(%sp)
     move.l  pm_state_ptr(%pc), -(%sp)
     bsr.w   pm_handle_fp68k
     addq.l  #8, %sp
-    tst.b   66(%sp)                     /* do_fallback */
-    beq.s   pm_common_return
+    tst.b   22(%sp)                     /* do_fallback */
+    beq.w   pm_common_return
     movea.l pm_state_ptr(%pc), %a0
-    move.l  8(%a0), 64(%sp)             /* PMTH_OFF_ORIG_FP */
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    move.l  8(%a0), 20(%sp)             /* PMTH_OFF_ORIG_FP */
+    movem.l (%sp)+, %d0-%d1/%a0-%a1
     addq.l  #4, %sp
+    rts
+
+pm_fast_getenv:
+    move.l  %a1, 4(%sp)
+    tst.b   0x0CB2.w
+    bne.s   1f
+    clr.b   14(%sp)
+1:
+    movea.l 14(%sp), %a1
+    move.w  42(%a0), (%a1)
+    bra.s   pm_fast_done6
+
+pm_fast_setenv:
+    move.l  %a1, 4(%sp)
+    tst.b   0x0CB2.w
+    bne.s   1f
+    clr.b   14(%sp)
+1:
+    movea.l 14(%sp), %a1
+    move.w  (%a1), 42(%a0)
+    move.w  (%a1), 0x0A4A.w
+    bra.s   pm_fast_done6
+
+pm_fast_neg:
+    move.l  %a1, 4(%sp)
+    tst.b   0x0CB2.w
+    bne.s   1f
+    clr.b   14(%sp)
+1:
+    movea.l 14(%sp), %a1
+    eori.b  #0x80, (%a1)
+    bra.s   pm_fast_done6
+
+pm_fast_abs:
+    move.l  %a1, 4(%sp)
+    tst.b   0x0CB2.w
+    bne.s   1f
+    clr.b   14(%sp)
+1:
+    movea.l 14(%sp), %a1
+    andi.b  #0x7F, (%a1)
+pm_fast_done6:
+    addq.l  #1, 16(%a0)                 /* fp68k_cnt */
+    move.l  8(%sp), 14(%sp)             /* relocate ret_pc over popped 6B frame */
+    movea.l (%sp)+, %a0
+    movea.l (%sp)+, %a1
+    addq.l  #6, %sp
     rts
 
     .global _pm_elems68k_entry
@@ -49,40 +104,40 @@ _pm_elems68k_entry:
 2:
     movea.l (%sp)+, %a0
     subq.l  #4, %sp
-    movem.l %d0-%d7/%a0-%a6, -(%sp)
+    movem.l %d0-%d1/%a0-%a1, -(%sp)
     move.l  %sp, -(%sp)
     move.l  pm_state_ptr(%pc), -(%sp)
     bsr.w   pm_handle_elems68k
     addq.l  #8, %sp
-    tst.b   66(%sp)                     /* do_fallback */
-    beq.s   pm_common_return
+    tst.b   22(%sp)                     /* do_fallback */
+    beq.w   pm_common_return
     movea.l pm_state_ptr(%pc), %a0
-    move.l  12(%a0), 64(%sp)            /* PMTH_OFF_ORIG_ELEM */
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    move.l  12(%a0), 20(%sp)            /* PMTH_OFF_ORIG_ELEM */
+    movem.l (%sp)+, %d0-%d1/%a0-%a1
     addq.l  #4, %sp
     rts
 
 pm_common_return:
-    btst    #1, 67(%sp)                 /* PM_FLAG_WRITE_D0W */
+    btst    #1, 23(%sp)                 /* PM_FLAG_WRITE_D0W */
     beq.s   1f
-    move.w  64(%sp), 2(%sp)             /* update caller d0.w (low word of d[0]) */
+    move.w  20(%sp), 2(%sp)             /* update caller d0.w (low word of d[0]) */
 1:
     moveq   #0, %d0
-    move.w  60(%sp), %d0                /* pop_bytes (2, 6, 10, 14) */
-    move.l  68(%sp), %d1                /* caller ret_pc */
-    move.l  %d1, 68(%sp, %d0.w)         /* relocate ret_pc to top of popped frame */
+    move.w  16(%sp), %d0                /* pop_bytes (2, 6, 10, 14) */
+    move.l  24(%sp), %d1                /* caller ret_pc */
+    move.l  %d1, 24(%sp, %d0.w)         /* relocate ret_pc to top of popped frame */
     move.w  %d0, %d1
     lsr.w   #2, %d1                     /* idx 0..3 for 2, 6, 10, 14 */
-    btst    #0, 67(%sp)                 /* PM_FLAG_SET_CCR */
+    btst    #0, 23(%sp)                 /* PM_FLAG_SET_CCR */
     beq.s   2f
-    move.w  62(%sp), 66(%sp, %d0.w)     /* new_ccr word directly below ret_pc */
+    move.w  18(%sp), 22(%sp, %d0.w)     /* new_ccr word directly below ret_pc */
     addq.w  #4, %d1                     /* idx 4..7 for RTR exits */
 2:
     add.w   %d1, %d1
     move.w  pm_exit_lut(%pc, %d1.w), %d1
     lea     pm_exit_lut(%pc, %d1.w), %a0
-    move.l  %a0, 60(%sp)                /* target for post-movem rts */
-    movem.l (%sp)+, %d0-%d7/%a0-%a6
+    move.l  %a0, 16(%sp)                /* target for post-movem rts */
+    movem.l (%sp)+, %d0-%d1/%a0-%a1
     rts
 
 pm_exit_lut:

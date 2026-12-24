@@ -1237,8 +1237,8 @@ void pm_handle_elems68k(panomath_resident_t *st, pm_trap_frame_t *tf)
         else if (code == 0x0Au) fp_exp2_core(&env, &res, &x, 0u);
         else if (code == 0x0Cu) fp_exp_core(&env, &res, &x, 1u);
         else if (code == 0x0Eu) fp_exp2_core(&env, &res, &x, 1u);
-        else if (code == 0x18u) fp_sincos_core(&env, &x, &res, &y);
-        else if (code == 0x1Au) fp_sincos_core(&env, &x, &y, &res);
+        else if (code == 0x18u) fp_sincos_core(&env, &x, &res, 0);
+        else if (code == 0x1Au) fp_sincos_core(&env, &x, 0, &res);
         else if (code == 0x1Cu) {
             fp_ext_t s, c;
             fp_sincos_core(&env, &x, &s, &c);

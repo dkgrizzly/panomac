@@ -73,6 +73,16 @@ fpu_fline_trampoline:
     beq.w   fpu_fast_ftst
     cmpi.w  #0x38, %d1
     beq.w   fpu_fast_fcmp
+    cmpi.w  #0x22, %d1              /* FADD.X */
+    beq.w   fpu_fast_alu
+    cmpi.w  #0x28, %d1              /* FSUB.X */
+    beq.w   fpu_fast_alu
+    cmpi.w  #0x23, %d1              /* FMUL.X */
+    beq.w   fpu_fast_alu
+    cmpi.w  #0x20, %d1              /* FDIV.X */
+    beq.w   fpu_fast_alu
+    cmpi.w  #0x04, %d1              /* FSQRT.X */
+    beq.w   fpu_fast_alu
     bra.w   fpu_slow_path
 
 fpu_fast_fbcc:
@@ -273,6 +283,22 @@ fcmp_set_pos:
 fcmp_commit:
     movea.l 20(%sp), %a0            /* reload ctx */
     bra.w   fpu_commit_cc_raw
+
+fpu_fast_alu:
+    move.l  26(%sp), 1240(%a0)      /* ctx->fpiar = pc */
+    addq.l  #4, 26(%sp)             /* frame.pc = pc + 4 */
+    move.b  #1, 1256(%a0)           /* ctx->idle = 1 */
+    move.l  %a2, -(%sp)             /* save caller a2 on supervisor stack */
+    movea.l %sp, %a2                /* save SSP in callee-saved a2 */
+    ori.w   #0x0700, %sr            /* mask IRQs while using emu_stack */
+    lea     1104(%a0), %sp          /* switch to private ctx->emu_stack */
+    andi.l  #0xFFFF, %d0
+    move.l  %d0, -(%sp)             /* arg2: (uint32_t)cmd */
+    move.l  %a0, -(%sp)             /* arg1: ctx */
+    bsr.w   fpu_fast_reg_alu
+    movea.l %a2, %sp
+    movea.l (%sp)+, %a2
+    bra.w   fpu_fast_ret
 
 fpu_slow_path:
     movem.l (%sp)+, %d0-%d2/%a0-%a1
