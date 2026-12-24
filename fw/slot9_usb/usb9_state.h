@@ -76,6 +76,7 @@ typedef struct {
 typedef struct {
     uint32_t     chip_id;
     uint8_t      dcm_locked;
+    uint8_t      has_hw_swap;
     uint8_t      root_connected;
     uint8_t      root_enabled;
     uint8_t      root_speed;

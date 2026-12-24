@@ -185,6 +185,15 @@ module tb_slot9_usb;
         rd32(32'hF904_000C, v);
         if (v !== 32'h0000_0005 || cache_page !== 3'd5) begin $display("FAIL cache_page=%h wire=%h", v, cache_page); $fatal(1); end
 
+        // 5. Hardware byte-swap alias capability & SRAM access ($F905_0400)
+        rd32(32'hF904_0004, v);
+        if ((v & 32'h0000_0020) === 32'd0) begin $display("FAIL cap_swap missing status=%h", v); $fatal(1); end
+        wr32(32'hF905_0400, 32'h1122_3344);
+        rd32(32'hF900_0400, v);
+        if (v !== 32'h4433_2211) begin $display("FAIL swap wr normal rd=%h", v); $fatal(1); end
+        rd32(32'hF905_0400, v);
+        if (v !== 32'h1122_3344) begin $display("FAIL swap rd=%h", v); $fatal(1); end
+
         $display("PASS: tb_slot9_usb");
         $finish;
     end

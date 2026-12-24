@@ -137,7 +137,8 @@ module isp1760_bridge (
     };
 
     wire [31:0] bridge_status_word = {
-        27'd0,
+        26'd0,
+        1'b1,              // bit 5: HW byte-swap alias (+0x50000..+0x5FFFF) present
         uhub_sda_sync[1],
         uhub_scl_sync[1],
         uhub_hs_sync[1],
@@ -171,6 +172,7 @@ module isp1760_bridge (
     reg        ext_word32    = 1'b0;
     reg        ext_hi_phase  = 1'b0;
     reg        ext_is_mem    = 1'b0;
+    reg        ext_swap      = 1'b0;
     reg [2:0]  ws_cnt        = 3'd0;
 
     wire [2:0] cur_ws_raw = ext_write ? (ext_is_mem ? cfg_mem_wr_ws : cfg_reg_ws)
@@ -178,14 +180,23 @@ module isp1760_bridge (
     wire [2:0] cur_ws_eff = (cur_ws_raw == 3'd0) ? 3'd1 : cur_ws_raw;
     wire [2:0] rec_ws_eff = (cfg_rec_ws == 2'd0) ? 3'd1 : {1'b0, cfg_rec_ws};
 
-    wire       req_valid  = hsel && htrans[1] && hready_in;
-    wire       req_is_reg = haddr[18];
-    wire       req_word32 = (hsize == 3'b010);
-    wire [17:1] req_a17_1 = req_word32 ? {haddr[17:2], 1'b0} : haddr[17:1];
+    wire        req_valid   = hsel && htrans[1] && hready_in;
+    wire        req_is_reg  = (haddr[18:16] == 3'b100);
+    wire        req_is_swap = (haddr[18:16] == 3'b101);
+    wire        req_word32  = (hsize == 3'b010);
+    wire [17:1] req_a_base  = req_is_swap ? {2'b00, haddr[15:1]} : haddr[17:1];
+    wire [17:1] req_a17_1   = req_word32 ? {req_a_base[17:2], 1'b0} : req_a_base;
+
+    wire [31:0] wdata_eff = ext_swap
+        ? {hwdata[7:0], hwdata[15:8], hwdata[23:16], hwdata[31:24]}
+        : hwdata;
+    wire [31:0] ext_rdata_eff = ext_swap
+        ? {ext_rdata[7:0], ext_rdata[15:8], ext_rdata[23:16], ext_rdata[31:24]}
+        : ext_rdata;
 
     assign hreadyout = !ext_busy;
     assign hresp     = 1'b0;
-    assign hrdata    = dph_is_ext ? ext_rdata : reg_rdata;
+    assign hrdata    = dph_is_ext ? ext_rdata_eff : reg_rdata;
 
     initial begin
         usb_cs_n = 1'b1;
@@ -227,6 +238,7 @@ module isp1760_bridge (
             ext_word32        <= 1'b0;
             ext_hi_phase      <= 1'b0;
             ext_is_mem        <= 1'b0;
+            ext_swap          <= 1'b0;
             ws_cnt            <= 3'd0;
 
             usb_cs_n          <= 1'b1;
@@ -295,7 +307,8 @@ module isp1760_bridge (
                             ext_write    <= hwrite;
                             ext_word32   <= req_word32;
                             ext_hi_phase <= 1'b0;
-                            ext_is_mem   <= (haddr[17:10] != 8'd0);
+                            ext_is_mem   <= req_is_swap ? (haddr[15:10] != 6'd0) : (haddr[17:10] != 8'd0);
+                            ext_swap     <= req_is_swap;
                             if (hwrite) begin
                                 state <= ST_WDATA_CAP;
                             end else begin
@@ -308,9 +321,9 @@ module isp1760_bridge (
                 end
 
                 ST_WDATA_CAP: begin
-                    ext_wdata <= hwdata;
+                    ext_wdata <= wdata_eff;
                     usb_a     <= ext_addr;
-                    usb_d_o   <= (ext_word32 || !ext_addr[1]) ? hwdata[15:0] : hwdata[31:16];
+                    usb_d_o   <= (ext_word32 || !ext_addr[1]) ? wdata_eff[15:0] : wdata_eff[31:16];
                     usb_d_oe  <= 1'b1;
                     usb_cs_n  <= 1'b0;
                     state     <= ST_SETUP;

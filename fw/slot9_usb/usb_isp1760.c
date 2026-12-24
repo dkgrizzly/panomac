@@ -21,15 +21,17 @@
 #define ISP_MEMORY_REG     0x033Cu
 #define ISP_PORT1_CTRL     0x0374u
 
-#define USB_BRIDGE_CTRL    0x40000u
-#define USB_BRIDGE_STATUS  0x40004u
-#define USB_BRIDGE_DCM_OK  (1u << 0)
-#define USB_BRIDGE_WS_FAST 0x0249u /* reg=1, mem_rd=1, mem_wr=1, rec=1 (60ns @ 16.67 MHz) */
-#define USB_BRIDGE_WS_SAFE 0x0251u /* reg=1, mem_rd=2, mem_wr=1, rec=1 (120ns rd fallback) */
-#define USB_BRIDGE_WS_DEF  0x029Au /* RTL reset default */
-#define UHUB_I2C_OUT       0x40008u
-#define UHUB_I2C_SCL_OE_N  (1u << 0)
-#define UHUB_I2C_SDA_OE_N  (1u << 1)
+#define USB_BRIDGE_CTRL     0x40000u
+#define USB_BRIDGE_STATUS   0x40004u
+#define USB_BRIDGE_DCM_OK   (1u << 0)
+#define USB_BRIDGE_CAP_SWAP (1u << 5)
+#define USB_BRIDGE_WS_FAST  0x0249u /* reg=1, mem_rd=1, mem_wr=1, rec=1 (60ns @ 16.67 MHz) */
+#define USB_BRIDGE_WS_SAFE  0x0251u /* reg=1, mem_rd=2, mem_wr=1, rec=1 (120ns rd fallback) */
+#define USB_BRIDGE_WS_DEF   0x029Au /* RTL reset default */
+#define UHUB_I2C_OUT        0x40008u
+#define UHUB_I2C_SCL_OE_N   (1u << 0)
+#define UHUB_I2C_SDA_OE_N   (1u << 1)
+#define ISP_SWAP_OFF        0x50000u
 
 #define SYS_TIME_US_OFF    0x001Cu
 
@@ -303,22 +305,30 @@ static void isp_mem_write(const usb9_state_t *st, uint16_t off, const void *src,
     uint32_t i       = 0u;
 
     if ((off & 3u) == 0u) {
-        volatile uint32_t *dst   = (volatile uint32_t *)(uintptr_t)(sbase + off);
         const isp_u32_ua_t *src32 = (const isp_u32_ua_t *)src;
-        uint32_t nwords          = len >> 2;
-        while (nwords >= 4u) {
-            dst[0] = bswap32(src32[0]);
-            dst[1] = bswap32(src32[1]);
-            dst[2] = bswap32(src32[2]);
-            dst[3] = bswap32(src32[3]);
-            dst   += 4;
-            src32 += 4;
-            nwords -= 4u;
-            i     += 16u;
-        }
-        while (nwords-- > 0u) {
-            *dst++ = bswap32(*src32++);
-            i += 4u;
+        uint32_t nwords           = len >> 2;
+        if (st->bus.has_hw_swap) {
+            volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)(sbase + ISP_SWAP_OFF + off);
+            while (nwords >= 4u) {
+                dst[0] = src32[0];
+                dst[1] = src32[1];
+                dst[2] = src32[2];
+                dst[3] = src32[3];
+                dst   += 4;
+                src32 += 4;
+                nwords -= 4u;
+                i     += 16u;
+            }
+            while (nwords-- > 0u) {
+                *dst++ = *src32++;
+                i += 4u;
+            }
+        } else {
+            volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)(sbase + off);
+            while (nwords-- > 0u) {
+                *dst++ = bswap32(*src32++);
+                i += 4u;
+            }
         }
     }
 
@@ -340,26 +350,34 @@ static void isp_mem_read(const usb9_state_t *st, uint16_t off, void *dst, uint32
     delay_us(2u);
 
     if ((off & 7u) == 0u) {
-        volatile uint32_t *sram = (volatile uint32_t *)(uintptr_t)(sbase + off);
-        isp_u32_ua_t *dst32     = (isp_u32_ua_t *)dst;
-        uint32_t nwords         = len >> 2;
-        uint32_t done           = 0u;
-        while (nwords >= 4u) {
-            dst32[0] = bswap32(sram[0]);
-            dst32[1] = bswap32(sram[1]);
-            dst32[2] = bswap32(sram[2]);
-            dst32[3] = bswap32(sram[3]);
-            sram   += 4;
-            dst32  += 4;
-            nwords -= 4u;
-            done   += 16u;
-        }
-        while (nwords-- > 0u) {
-            *dst32++ = bswap32(*sram++);
-            done += 4u;
+        isp_u32_ua_t *dst32 = (isp_u32_ua_t *)dst;
+        uint32_t nwords     = len >> 2;
+        uint32_t done       = 0u;
+        if (st->bus.has_hw_swap) {
+            volatile uint32_t *sram = (volatile uint32_t *)(uintptr_t)(sbase + ISP_SWAP_OFF + off);
+            while (nwords >= 4u) {
+                dst32[0] = sram[0];
+                dst32[1] = sram[1];
+                dst32[2] = sram[2];
+                dst32[3] = sram[3];
+                sram   += 4;
+                dst32  += 4;
+                nwords -= 4u;
+                done   += 16u;
+            }
+            while (nwords-- > 0u) {
+                *dst32++ = *sram++;
+                done += 4u;
+            }
+        } else {
+            volatile uint32_t *sram = (volatile uint32_t *)(uintptr_t)(sbase + off);
+            while (nwords-- > 0u) {
+                *dst32++ = bswap32(*sram++);
+                done += 4u;
+            }
         }
         if (done < len) {
-            uint32_t w = *sram;
+            uint32_t w = *(volatile uint32_t *)(uintptr_t)(sbase + off + done);
             for (uint32_t b = 0u; done < len; b++, done++)
                 p[done] = (uint8_t)(w >> (b * 8u));
         }
@@ -1148,7 +1166,9 @@ int usb_isp1760_init(usb9_state_t *st)
         return -1;
     mem_zero(&st->bus, (uint32_t)sizeof(st->bus));
 
-    st->bus.dcm_locked = (uint8_t)((isp_rd32(st, USB_BRIDGE_STATUS) & USB_BRIDGE_DCM_OK) != 0u);
+    uint32_t bstat = isp_rd32(st, USB_BRIDGE_STATUS);
+    st->bus.dcm_locked  = (uint8_t)((bstat & USB_BRIDGE_DCM_OK) != 0u);
+    st->bus.has_hw_swap = (uint8_t)((bstat & USB_BRIDGE_CAP_SWAP) != 0u);
     if (!st->bus.dcm_locked) {
         usb_uart_puts("USB: ERR dcm unlocked\r\n");
         return -1;
