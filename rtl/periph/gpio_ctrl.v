@@ -38,7 +38,8 @@ module gpio_ctrl #(
 );
 
     localparam [15:0] DEFAULT_BAUD_DIV = (CLK_MHZ >= 50) ? 16'd433 :
-                                         (CLK_MHZ >= 20) ? 16'd216 :
+                                         (CLK_MHZ >= 24) ? 16'd216 :
+                                         (CLK_MHZ >= 19) ? 16'd173 :
                                                            16'd144;
 
     reg [6:0]  gpio_out = 7'b000_0000;

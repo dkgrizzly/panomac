@@ -7,7 +7,8 @@
 `timescale 1ns / 1ps
 
 module mac_rbv #(
-    parameter integer SIM_FAST_TICK = 0
+    parameter integer SIM_FAST_TICK = 0,
+    parameter integer CPU_CLK_MHZ   = 25
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -34,7 +35,10 @@ module mac_rbv #(
 );
 
     // 60.15 Hz slot VBL tick at clk_25 (~415,627 cycles)
-    localparam [18:0] VBL_CYCS = (SIM_FAST_TICK != 0) ? 19'd16000 : 19'd415627;
+    localparam [18:0] VBL_CYCS = (SIM_FAST_TICK != 0) ? 19'd16000 :
+                                 (CPU_CLK_MHZ <= 18)  ? 19'd277085 :
+                                 (CPU_CLK_MHZ <= 22)  ? 19'd332502 :
+                                                        19'd415627;
 
     reg [7:0]  buf_b = 8'hFF;
     reg [7:0]  mon_p = 8'h30;      // [5:3] = mon_sense (13" 640x480 = 3'b110), [2:0] depth

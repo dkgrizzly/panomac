@@ -110,15 +110,21 @@ module mac_asc #(
     localparam [23:0] INC_22K25_17 = 24'd22403;
     localparam [23:0] INC_22K05_17 = 24'd22197;
     localparam [23:0] INC_44K10_17 = 24'd44394;
+    localparam [23:0] INC_22K25_20 = 24'd18668;
+    localparam [23:0] INC_22K05_20 = 24'd18497;
+    localparam [23:0] INC_44K10_20 = 24'd36994;
     localparam [23:0] INC_22K25_25 = 24'd14935;
     localparam [23:0] INC_22K05_25 = 24'd14798;
     localparam [23:0] INC_44K10_25 = 24'd29595;
 
     wire [23:0] rate_inc =
         (SIM_FAST_TICK != 0) ? INC_FAST :
-        (CPU_CLK_MHZ <= 20)  ? (
+        (CPU_CLK_MHZ <= 18)  ? (
             (asc_clkrate == 2'd3) ? INC_44K10_17 :
             (asc_clkrate == 2'd2) ? INC_22K05_17 : INC_22K25_17
+        ) : (CPU_CLK_MHZ <= 22) ? (
+            (asc_clkrate == 2'd3) ? INC_44K10_20 :
+            (asc_clkrate == 2'd2) ? INC_22K05_20 : INC_22K25_20
         ) : (
             (asc_clkrate == 2'd3) ? INC_44K10_25 :
             (asc_clkrate == 2'd2) ? INC_22K05_25 : INC_22K25_25

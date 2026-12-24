@@ -853,7 +853,8 @@ module panomac_soc #(
     );
 
     mac_via1 #(
-        .SIM_FAST_TICK (SIM_FAST_TICK)
+        .SIM_FAST_TICK (SIM_FAST_TICK),
+        .CPU_CLK_MHZ   (CPU_CLK_MHZ)
     ) u_via1 (
         .clk         (clk_25),
         .rst_n       (mac_warm_rst_n),
@@ -887,7 +888,8 @@ module panomac_soc #(
     assign dbg_eth_irq = eth_irq;
 
     mac_rbv #(
-        .SIM_FAST_TICK (SIM_FAST_TICK)
+        .SIM_FAST_TICK (SIM_FAST_TICK),
+        .CPU_CLK_MHZ   (CPU_CLK_MHZ)
     ) u_rbv (
         .clk          (clk_25),
         .rst_n        (mac_warm_rst_n),

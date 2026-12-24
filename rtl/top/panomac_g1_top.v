@@ -116,7 +116,7 @@ module panomac_g1_top #(
 `endif
 
     clock_reset_gen #(
-        .CLKDV_DIV (3.0)
+        .CLKDV_DIV (2.5)
     ) u_clk_rst (
         .clk_100_in     (clk_100_in),
         .ext_rst_n      (1'b1),
@@ -377,7 +377,7 @@ module panomac_g1_top #(
     panomac_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
         .SIM_FAST_TICK (0),
-        .CPU_CLK_MHZ   (17),
+        .CPU_CLK_MHZ   (20),
         .VID_FAST_DMA  (1)
     ) u_soc (
         .clk_25          (clk_25),

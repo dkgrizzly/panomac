@@ -7,7 +7,8 @@
 `timescale 1ns / 1ps
 
 module mac_via1 #(
-    parameter integer SIM_FAST_TICK = 0
+    parameter integer SIM_FAST_TICK = 0,
+    parameter integer CPU_CLK_MHZ   = 25
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -35,8 +36,14 @@ module mac_via1 #(
 );
 
     // 781.25 kHz E-clock (clk_25 / 32), 60.15 Hz VBL (~13000 E-clocks), 1 Hz (~781250 E-clocks)
-    localparam [19:0] VBL_PERIOD = (SIM_FAST_TICK != 0) ? 20'd500  : 20'd13000;
-    localparam [19:0] HZ_PERIOD  = (SIM_FAST_TICK != 0) ? 20'd2000 : 20'd781250;
+    localparam [19:0] VBL_PERIOD = (SIM_FAST_TICK != 0) ? 20'd500 :
+                                   (CPU_CLK_MHZ <= 18)  ? 20'd8667 :
+                                   (CPU_CLK_MHZ <= 22)  ? 20'd10391 :
+                                                          20'd13000;
+    localparam [19:0] HZ_PERIOD  = (SIM_FAST_TICK != 0) ? 20'd2000 :
+                                   (CPU_CLK_MHZ <= 18)  ? 20'd520833 :
+                                   (CPU_CLK_MHZ <= 22)  ? 20'd625000 :
+                                                          20'd781250;
 
     reg [7:0]  out_b = 8'hFF;
     reg [7:0]  out_a = 8'hFF;
