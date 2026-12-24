@@ -12,6 +12,7 @@ SECTIONS
         *(.text.init_entry)
         *(.text*)
         *(.rodata*)
+        . = ALIGN(2);
     }
     .data : { *(.data*) }
     .bss  : { *(.bss*) *(COMMON) }

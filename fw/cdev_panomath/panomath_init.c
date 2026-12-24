@@ -146,16 +146,15 @@ static void mac_set_tool_trap(uint16_t trap_num, uint32_t addr)
     );
 }
 
-static uint16_t read_rom_sane_env(uint32_t orig_fp68k)
+static uint16_t read_rom_sane_env(void)
 {
     uint16_t env = 0u;
     __asm__ volatile (
         "move.l %0, -(%%sp)\n\t"
-        "move.w #0x0003, -(%%sp)\n\t" /* FOGETENV */
-        "movea.l %1, %%a0\n\t"
-        "jsr    (%%a0)\n\t"
+        "move.w #0x0003, -(%%sp)\n\t" /* FOGETENV via unpatched _FP68K */
+        ".short 0xA9EB\n\t"
         :
-        : "r"(&env), "r"(orig_fp68k)
+        : "r"(&env)
         : "d0", "d1", "d2", "a0", "a1", "cc", "memory"
     );
     return env;
@@ -183,19 +182,24 @@ static void show_init_icon(void)
 
     void *old_port = 0;
     void *wmgr_port = 0;
-    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA874\n\t"
+    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA874\n\t" /* _GetPort */
                       : : "r"(&old_port) : "d0", "d1", "d2", "a0", "a1", "memory");
-    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA854\n\t" /* _GetWMgrPort */
+    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA910\n\t" /* _GetWMgrPort */
                       : : "r"(&wmgr_port) : "d0", "d1", "d2", "a0", "a1", "memory");
     if (!wmgr_port) {
         mac_release_resource(icn_h);
         return;
     }
 
+    int16_t scr_b = *(const int16_t *)((const uint8_t *)wmgr_port + 20u); /* portRect.bottom */
+    int16_t scr_r = *(const int16_t *)((const uint8_t *)wmgr_port + 22u); /* portRect.right */
+    if (scr_r < 64 || scr_b < 64) {
+        mac_release_resource(icn_h);
+        return;
+    }
+
     mac_hlock(icn_h);
     const qd_bitmap_t *port_bits = (const qd_bitmap_t *)((const uint8_t *)wmgr_port + 2u);
-    int16_t scr_r = port_bits->right;
-    int16_t scr_b = port_bits->bottom;
 
     volatile int16_t  *cur_x_p = (volatile int16_t *)0x092Cu;
     volatile uint16_t *chk_p   = (volatile uint16_t *)0x092Eu;
@@ -207,9 +211,11 @@ static void show_init_icon(void)
     qd_rect_t src_r = { 0, 0, 32, 32 };
     qd_rect_t dst_r = { (int16_t)(scr_b - 40), x, (int16_t)(scr_b - 8), (int16_t)(x + 32) };
 
-    const uint8_t *raw = (const uint8_t *)(*icn_h);
-    qd_bitmap_t src_bm  = { (uint32_t)(uintptr_t)raw, 4, 0, 0, 32, 32 };
-    qd_bitmap_t mask_bm = { (uint32_t)(uintptr_t)(raw + 128u), 4, 0, 0, 32, 32 };
+    uintptr_t raw_addr = (uintptr_t)(*icn_h);
+    if ((*(volatile uint8_t *)0x0CB2u) == 0u)
+        raw_addr &= 0x00FFFFFFu;
+    qd_bitmap_t src_bm  = { (uint32_t)raw_addr, 4, 0, 0, 32, 32 };
+    qd_bitmap_t mask_bm = { (uint32_t)(raw_addr + 128u), 4, 0, 0, 32, 32 };
 
     __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA873\n\t" /* _SetPort */
                       : : "r"(wmgr_port) : "d0", "d1", "d2", "a0", "a1", "memory");
@@ -332,7 +338,7 @@ void panomath_init_main(void)
 
     st->orig_fp68k    = mac_get_tool_trap(0xA9EBu);
     st->orig_elems68k = mac_get_tool_trap(0xA9ECu);
-    st->sane_env      = read_rom_sane_env(st->orig_fp68k);
+    st->sane_env      = read_rom_sane_env();
     st->enabled       = pref_enabled;
 
     mac_set_tool_trap(0xA9EBu, st->fp68k_entry);
