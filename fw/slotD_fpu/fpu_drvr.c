@@ -152,8 +152,12 @@ int16_t fpu_driver_open(void *pb_ptr, void *dce_ptr, void *tramp_fn, void *vbl_f
     if (tramp_fn)
         fpu_install(&st->ctx, fpu_clean_ptr(tramp_fn));
 
-    st->ctx.slot = slot;
-    uint32_t base = fpu_slot_base(slot);
+    st->ctx.slot       = slot;
+    st->ctx.hw_base_32 = 0xF0000000u | ((uint32_t)slot << 24);
+    st->ctx.hw_base_24 = ((uint32_t)slot << 20);
+    uint32_t base = st->ctx.hw_base_32;
+    if (!fpu_mmu32())
+        base = st->ctx.hw_base_24;
     if (*(volatile uint32_t *)(uintptr_t)(base + FPU_HW_ID) == FPU_HW_ID_MAGIC) {
         *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_STATUS) = FPU_STAT_RESET;
         st->ctx.hw_present = 1u;

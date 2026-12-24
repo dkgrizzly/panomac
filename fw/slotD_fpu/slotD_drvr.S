@@ -39,6 +39,243 @@ vbl_trampoline:
     rts
 
 fpu_fline_trampoline:
+    /* Quick 5-register fast path for FBcc / FNOP / FMOVE.X / FABS.X / FNEG.X / FTST.X / FCMP.X
+     * Entry stack: 0(sp)=ctx, 4(sp)=sr, 6(sp)=pc, 10(sp)=fmt_vec
+     * After movem: 20(sp)=ctx, 24(sp)=sr, 26(sp)=pc, 30(sp)=fmt_vec */
+    movem.l %d0-%d2/%a0-%a1, -(%sp)
+    movea.l 20(%sp), %a0            /* a0 = ctx */
+    movea.l 26(%sp), %a1            /* a1 = pc */
+    move.w  (%a1), %d0              /* d0.w = op1 */
+
+    move.w  %d0, %d1
+    andi.w  #0xFF80, %d1
+    cmpi.w  #0xF280, %d1
+    beq.s   fpu_fast_fbcc
+
+    move.w  %d0, %d1
+    andi.w  #0xFFC0, %d1
+    cmpi.w  #0xF200, %d1
+    bne.w   fpu_slow_path
+
+    move.w  2(%a1), %d0             /* d0.w = cmd */
+    move.w  %d0, %d1
+    andi.w  #0xE000, %d1
+    bne.w   fpu_slow_path           /* grp != 0 */
+
+    move.w  %d0, %d1
+    andi.w  #0x007F, %d1            /* d1.w = op */
+    beq.w   fpu_fast_fmove
+    cmpi.w  #0x18, %d1
+    beq.w   fpu_fast_fabs
+    cmpi.w  #0x1A, %d1
+    beq.w   fpu_fast_fneg
+    cmpi.w  #0x3A, %d1
+    beq.w   fpu_fast_ftst
+    cmpi.w  #0x38, %d1
+    beq.w   fpu_fast_fcmp
+    bra.w   fpu_slow_path
+
+fpu_fast_fbcc:
+    btst    #4, %d0                 /* IEEE-aware predicate? */
+    beq.s   1f
+    btst    #0, 1236(%a0)           /* FPSR NAN set -> let C raise BSUN */
+    bne.w   fpu_slow_path
+1:
+    moveq   #0, %d1
+    move.b  1236(%a0), %d1
+    andi.w  #0x000D, %d1            /* idx = (N<<3)|(Z<<2)|NAN */
+    move.w  %d0, %d2
+    andi.w  #0x000F, %d2
+    add.w   %d2, %d2
+    move.w  fbcc_lut(%pc,%d2.w), %d2
+    move.b  #1, 1256(%a0)           /* ctx->idle = 1 */
+    btst    %d1, %d2
+    bne.s   2f
+    btst    #6, %d0
+    bne.s   3f
+    addq.l  #4, 26(%sp)             /* FBcc.W not taken (also FNOP) */
+    bra.s   fpu_fast_ret
+3:
+    addq.l  #6, 26(%sp)             /* FBcc.L not taken */
+    bra.s   fpu_fast_ret
+2:
+    btst    #6, %d0
+    bne.s   4f
+    move.w  2(%a1), %d1
+    ext.l   %d1
+    lea     2(%a1,%d1.l), %a1
+    move.l  %a1, 26(%sp)            /* FBcc.W taken */
+    bra.s   fpu_fast_ret
+4:
+    move.l  2(%a1), %d1
+    lea     2(%a1,%d1.l), %a1
+    move.l  %a1, 26(%sp)            /* FBcc.L taken */
+fpu_fast_ret:
+    movem.l (%sp)+, %d0-%d2/%a0-%a1
+    addq.l  #4, %sp
+    rte
+
+fbcc_lut:
+    .short  0x0000, 0xF0F0, 0x0005, 0xF0F5
+    .short  0x0500, 0xF5F0, 0x0505, 0x5555
+    .short  0xAAAA, 0xFAFA, 0xAAAF, 0xFAFF
+    .short  0xAFAA, 0xFFFA, 0x0F0F, 0xFFFF
+
+fpu_fast_fmove:
+    move.b  1235(%a0), %d1
+    andi.b  #0xC0, %d1              /* require extended FPCR prec == 0 */
+    bne.w   fpu_slow_path
+    moveq   #0, %d1                 /* d1 = mode 0: FMOVE */
+    bra.s   fpu_fast_copy_common
+
+fpu_fast_fabs:
+    move.b  1235(%a0), %d1
+    andi.b  #0xC0, %d1              /* require extended FPCR prec == 0 */
+    bne.w   fpu_slow_path
+    moveq   #1, %d1                 /* d1 = mode 1: FABS */
+    bra.s   fpu_fast_copy_common
+
+fpu_fast_fneg:
+    moveq   #2, %d1                 /* d1 = mode 2: FNEG */
+
+fpu_fast_copy_common:
+    /* d0.w = cmd, d1.w = mode (0=FMOVE, 1=FABS, 2=FNEG), a0 = ctx */
+    move.w  %d1, -(%sp)             /* save mode temporarily on stack */
+    move.w  %d0, %d1
+    lsr.w   #6, %d1
+    andi.w  #0x70, %d1              /* d1 = src_reg * 16 */
+    move.w  %d0, %d2
+    lsr.w   #3, %d2
+    andi.w  #0x70, %d2              /* d2 = dst_reg * 16 */
+    lea     1104(%a0), %a1
+    adda.w  %d1, %a1                /* a1 = &ctx->fp[src] */
+    move.w  (%sp)+, %d0             /* d0.w = mode (0,1,2) */
+    cmpi.w  #2, %d0
+    beq.s   2f                      /* FNEG never calls ext_round */
+    cmpi.b  #1, 13(%a1)             /* NORM? */
+    bne.s   2f
+    tst.b   (%a1)                   /* MSB of normalized mantissa must be 1 */
+    bpl.w   fpu_slow_path
+    cmpi.l  #-16382, 8(%a1)
+    blt.w   fpu_slow_path
+    cmpi.l  #16383, 8(%a1)
+    bgt.w   fpu_slow_path
+2:
+    lea     1104(%a0), %a0
+    adda.w  %d2, %a0                /* a0 = &ctx->fp[dst] */
+    move.l  (%a1), (%a0)
+    move.l  4(%a1), 4(%a0)
+    move.l  8(%a1), 8(%a0)
+    move.l  12(%a1), 12(%a0)
+    tst.w   %d0
+    beq.s   3f                      /* FMOVE */
+    cmpi.b  #3, 13(%a0)             /* NAN keeps its sign */
+    beq.s   3f
+    cmpi.w  #1, %d0
+    beq.s   4f
+    eori.b  #1, 12(%a0)             /* FNEG */
+    bra.s   3f
+4:
+    clr.b   12(%a0)                 /* FABS */
+3:
+    move.b  12(%a0), %d1            /* sign */
+    moveq   #0, %d2
+    move.b  13(%a0), %d2            /* cls */
+    movea.l 20(%sp), %a0            /* reload ctx */
+    bra.s   fpu_commit_fpcc
+
+fpu_fast_ftst:
+    move.w  %d0, %d1
+    lsr.w   #6, %d1
+    andi.w  #0x70, %d1
+    lea     1104(%a0), %a1
+    adda.w  %d1, %a1                /* a1 = &ctx->fp[src] */
+    move.b  12(%a1), %d1            /* sign */
+    moveq   #0, %d2
+    move.b  13(%a1), %d2            /* cls */
+
+fpu_commit_fpcc:
+    /* d1.b = sign, d2.w = cls (0..3), a0 = ctx */
+    move.b  cls_cc_lut(%pc,%d2.w), %d0
+    tst.b   %d1
+    beq.s   fpu_commit_cc_raw
+    ori.b   #0x08, %d0
+fpu_commit_cc_raw:
+    move.l  26(%sp), 1240(%a0)      /* ctx->fpiar = pc */
+    addq.l  #4, 26(%sp)             /* frame.pc = pc + 4 */
+    move.b  #1, 1256(%a0)           /* ctx->idle = 1 */
+    clr.b   1238(%a0)               /* clear FPSR_EXC_MASK */
+    move.b  1236(%a0), %d1
+    andi.b  #0xF0, %d1
+    or.b    %d0, %d1
+    move.b  %d1, 1236(%a0)
+    bra.w   fpu_fast_ret
+
+cls_cc_lut:
+    .byte   0x04, 0x00, 0x02, 0x01  /* ZERO, NORM, INF, NAN */
+    .balign 2
+
+fpu_fast_fcmp:
+    move.b  1235(%a0), %d1
+    andi.b  #0x30, %d1              /* require RN rounding mode for zero sign consistency */
+    bne.w   fpu_slow_path
+    move.w  %d0, %d1
+    lsr.w   #6, %d1
+    andi.w  #0x70, %d1              /* d1 = src * 16 */
+    move.w  %d0, %d2
+    lsr.w   #3, %d2
+    andi.w  #0x70, %d2              /* d2 = dst * 16 */
+    lea     1104(%a0), %a1
+    adda.w  %d1, %a1                /* a1 = &ctx->fp[src] */
+    lea     1104(%a0), %a0
+    adda.w  %d2, %a0                /* a0 = &ctx->fp[dst] */
+    cmpi.b  #1, 13(%a0)             /* dst NORM? */
+    bne.w   fpu_slow_path
+    cmpi.b  #1, 13(%a1)             /* src NORM? */
+    bne.w   fpu_slow_path
+    cmpi.l  #-16318, 8(%a0)
+    blt.w   fpu_slow_path
+    cmpi.l  #-16318, 8(%a1)
+    blt.w   fpu_slow_path
+
+    move.b  12(%a0), %d1            /* d1.b = dst.sign */
+    cmp.b   12(%a1), %d1
+    beq.s   1f
+    tst.b   %d1
+    bne.s   fcmp_set_n
+    bra.s   fcmp_set_pos
+1:
+    move.l  8(%a0), %d0
+    cmp.l   8(%a1), %d0
+    bgt.s   fcmp_mag_gt
+    blt.s   fcmp_mag_lt
+    move.l  (%a0), %d0
+    cmp.l   (%a1), %d0
+    bhi.s   fcmp_mag_gt
+    blo.s   fcmp_mag_lt
+    move.l  4(%a0), %d0
+    cmp.l   4(%a1), %d0
+    bhi.s   fcmp_mag_gt
+    blo.s   fcmp_mag_lt
+    moveq   #0x04, %d0              /* Z */
+    bra.s   fcmp_commit
+fcmp_mag_gt:
+    tst.b   %d1
+    beq.s   fcmp_set_pos
+fcmp_set_n:
+    moveq   #0x08, %d0              /* N */
+    bra.s   fcmp_commit
+fcmp_mag_lt:
+    tst.b   %d1
+    beq.s   fcmp_set_n
+fcmp_set_pos:
+    moveq   #0x00, %d0
+fcmp_commit:
+    movea.l 20(%sp), %a0            /* reload ctx */
+    bra.w   fpu_commit_cc_raw
+
+fpu_slow_path:
+    movem.l (%sp)+, %d0-%d2/%a0-%a1
     move.l  %a6, -(%sp)             /* save orig a6; 4(sp)=ctx */
     movea.l 4(%sp), %a6             /* a6 = &st->ctx */
     movem.l %d0-%d7/%a0-%a5, (%a6)  /* save d0..d7, a0..a5 -> +0..+52 */

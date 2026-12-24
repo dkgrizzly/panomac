@@ -42,6 +42,7 @@ typedef struct {
     int32_t  exp;
     uint8_t  sign;
     uint8_t  cls;
+    uint8_t  pad[2];
 } fpu_ext_t;
 
 /* Exact layout shared with slotD_drvr.S fpu_fline_trampoline (76 bytes) */
@@ -71,6 +72,8 @@ typedef struct {
     uint32_t         hw_mul_cnt;
     uint32_t         hw_div_cnt;
     uint32_t         hw_sqrt_cnt;
+    uint32_t         hw_base_32;
+    uint32_t         hw_base_24;
 } fpu_ctx_t;
 
 void    fpu_init_ctx(fpu_ctx_t *ctx);

@@ -13,6 +13,14 @@ _Static_assert(offsetof(fpu_regs_frame_t, fmt_vec) == 74u, "frame.fmt_vec offset
 _Static_assert(offsetof(fpu_ctx_t, frame) == 0u, "ctx.frame offset mismatch");
 _Static_assert(offsetof(fpu_ctx_t, orig_vec11) == 76u, "ctx.orig_vec11 offset mismatch");
 _Static_assert(offsetof(fpu_ctx_t, emu_stack) == 80u, "ctx.emu_stack offset mismatch");
+#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
+_Static_assert(sizeof(fpu_ext_t) == 16u, "fpu_ext_t size mismatch");
+_Static_assert(offsetof(fpu_ctx_t, fp) == 1104u, "ctx.fp offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, fpcr) == 1232u, "ctx.fpcr offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, fpsr) == 1236u, "ctx.fpsr offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, fpiar) == 1240u, "ctx.fpiar offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, idle) == 1256u, "ctx.idle offset mismatch");
+#endif
 
 #define FPCR_PREC_SHIFT  6u
 #define FPCR_RND_SHIFT   4u
@@ -61,25 +69,25 @@ static inline void     mem_w8(uint32_t addr, uint8_t v)   { fpu_host_write8(addr
 static inline void     mem_w16(uint32_t addr, uint16_t v) { fpu_host_write16(addr, v); }
 static inline void     mem_w32(uint32_t addr, uint32_t v) { fpu_host_write32(addr, v); }
 
-static inline void fpu_hw_mul64(uint8_t slot, uint64_t a, uint64_t b,
+static inline void fpu_hw_mul64(const fpu_ctx_t *ctx, uint64_t a, uint64_t b,
                                 uint64_t *hi_out, uint64_t *lo_out)
 {
-    (void)slot;
+    (void)ctx;
     fpu_host_math_mul64(a, b, hi_out, lo_out);
 }
 
-static inline void fpu_hw_div64(uint8_t slot, uint64_t a, uint64_t b,
+static inline void fpu_hw_div64(const fpu_ctx_t *ctx, uint64_t a, uint64_t b,
                                 uint64_t *q_out, uint8_t *guard_out,
                                 uint8_t *sticky_out, uint8_t *shift_out)
 {
-    (void)slot;
+    (void)ctx;
     fpu_host_math_div64(a, b, q_out, guard_out, sticky_out, shift_out);
 }
 
-static inline void fpu_hw_sqrt64(uint8_t slot, uint64_t x_hi, uint64_t *q_out,
+static inline void fpu_hw_sqrt64(const fpu_ctx_t *ctx, uint64_t x_hi, uint64_t *q_out,
                                  uint8_t *guard_out, uint8_t *sticky_out)
 {
-    (void)slot;
+    (void)ctx;
     fpu_host_math_sqrt64(x_hi, q_out, guard_out, sticky_out);
 }
 #else
@@ -97,11 +105,11 @@ static inline uint32_t read_vbr(void)
     return vbr;
 }
 
-static inline uint32_t fpu_hw_base(uint8_t slot)
+static inline uint32_t fpu_hw_base(const fpu_ctx_t *ctx)
 {
-    return ((*(volatile uint8_t *)0x0CB2u) != 0u)
-         ? (0xF0000000u | ((uint32_t)slot << 24))
-         : ((uint32_t)slot << 20);
+    if ((*(volatile uint8_t *)0x0CB2u) != 0u)
+        return ctx->hw_base_32 ? ctx->hw_base_32 : (0xF0000000u | ((uint32_t)ctx->slot << 24));
+    return ctx->hw_base_24 ? ctx->hw_base_24 : ((uint32_t)ctx->slot << 20);
 }
 
 static uint32_t fpu_hw_wait(uint32_t base)
@@ -113,29 +121,33 @@ static uint32_t fpu_hw_wait(uint32_t base)
     return st;
 }
 
-static void fpu_hw_mul64(uint8_t slot, uint64_t a, uint64_t b,
+static void fpu_hw_mul64(const fpu_ctx_t *ctx, uint64_t a, uint64_t b,
                          uint64_t *hi_out, uint64_t *lo_out)
 {
-    uint32_t base = fpu_hw_base(slot);
+    uint32_t base = fpu_hw_base(ctx);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_HI) = (uint32_t)(a >> 32);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_LO) = (uint32_t)a;
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_HI) = (uint32_t)(b >> 32);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_LO) = (uint32_t)b;
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_CMD)  = FPU_CMD_MUL64;
-    (void)fpu_hw_wait(base);
+    /* ST_MUL completes in 5 clocks; m68k AHB latency + 2 nops covers it without polling STATUS */
+    __asm__ volatile ("nop\n\tnop" ::: "memory");
     uint32_t r3 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES3);
     uint32_t r2 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES2);
     uint32_t r1 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES1);
-    uint32_t r0 = *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES0);
+    /* fp_mul only uses r0 for sticky when r1[29:0] are all zero */
+    uint32_t r0 = ((r1 & 0x3FFFFFFFu) == 0u)
+                ? *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_RES0)
+                : 0u;
     *hi_out = ((uint64_t)r3 << 32) | (uint64_t)r2;
     *lo_out = ((uint64_t)r1 << 32) | (uint64_t)r0;
 }
 
-static void fpu_hw_div64(uint8_t slot, uint64_t a, uint64_t b,
+static void fpu_hw_div64(const fpu_ctx_t *ctx, uint64_t a, uint64_t b,
                          uint64_t *q_out, uint8_t *guard_out,
                          uint8_t *sticky_out, uint8_t *shift_out)
 {
-    uint32_t base = fpu_hw_base(slot);
+    uint32_t base = fpu_hw_base(ctx);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_HI) = (uint32_t)(a >> 32);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_LO) = (uint32_t)a;
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_B_HI) = (uint32_t)(b >> 32);
@@ -150,10 +162,10 @@ static void fpu_hw_div64(uint8_t slot, uint64_t a, uint64_t b,
     *shift_out  = (uint8_t)((st & FPU_STAT_DIV_SHIFT) != 0u);
 }
 
-static void fpu_hw_sqrt64(uint8_t slot, uint64_t x_hi, uint64_t *q_out,
+static void fpu_hw_sqrt64(const fpu_ctx_t *ctx, uint64_t x_hi, uint64_t *q_out,
                           uint8_t *guard_out, uint8_t *sticky_out)
 {
-    uint32_t base = fpu_hw_base(slot);
+    uint32_t base = fpu_hw_base(ctx);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_HI) = (uint32_t)(x_hi >> 32);
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_A_LO) = (uint32_t)x_hi;
     *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_CMD)  = FPU_CMD_SQRT64;
@@ -184,8 +196,22 @@ static inline void set_nan(fpu_ext_t *out, uint8_t sign, uint64_t payload)
     out->cls  = FPU_CLS_NAN;
 }
 
-static uint32_t clz64(uint64_t x)
+static inline uint32_t clz64(uint64_t x)
 {
+#if defined(__m68k__) && !defined(HOST_UNIT_TEST)
+    uint32_t hi = (uint32_t)(x >> 32);
+    uint32_t n;
+    if (hi != 0u) {
+        __asm__ ("bfffo %1{#0:#32}, %0" : "=d"(n) : "d"(hi));
+        return n;
+    }
+    uint32_t lo = (uint32_t)x;
+    if (lo != 0u) {
+        __asm__ ("bfffo %1{#0:#32}, %0" : "=d"(n) : "d"(lo));
+        return n + 32u;
+    }
+    return 64u;
+#else
     uint32_t n = 0u;
     if (x == 0ULL)
         return 64u;
@@ -196,6 +222,37 @@ static uint32_t clz64(uint64_t x)
     if ((x >> 62) == 0ULL) { n += 2u;  x <<= 2; }
     if ((x >> 63) == 0ULL) { n += 1u; }
     return n;
+#endif
+}
+
+static inline uint64_t shl64_fast(uint64_t v, uint32_t s)
+{
+    if (s == 0u)
+        return v;
+    uint32_t hi = (uint32_t)(v >> 32);
+    uint32_t lo = (uint32_t)v;
+    if (s >= 32u) {
+        uint32_t k = s - 32u;
+        return ((uint64_t)(k ? (lo << k) : lo)) << 32;
+    }
+    uint32_t rhi = (hi << s) | (lo >> (32u - s));
+    uint32_t rlo = lo << s;
+    return ((uint64_t)rhi << 32) | (uint64_t)rlo;
+}
+
+static inline uint64_t shr64_fast(uint64_t v, uint32_t s)
+{
+    if (s == 0u)
+        return v;
+    uint32_t hi = (uint32_t)(v >> 32);
+    uint32_t lo = (uint32_t)v;
+    if (s >= 32u) {
+        uint32_t k = s - 32u;
+        return (uint64_t)(k ? (hi >> k) : hi);
+    }
+    uint32_t rlo = (lo >> s) | (hi << (32u - s));
+    uint32_t rhi = hi >> s;
+    return ((uint64_t)rhi << 32) | (uint64_t)rlo;
 }
 
 static void ext_make_raw(fpu_ext_t *out, uint8_t sign, int32_t exp, uint64_t mant)
@@ -288,7 +345,7 @@ static void ext_round(fpu_ctx_t *ctx, fpu_ext_t *out, uint8_t sign, int32_t exp,
 
     uint32_t lz = clz64(mant);
     if (lz > 0u) {
-        mant <<= lz;
+        mant = shl64_fast(mant, lz);
         if (lz == 1u && guard) {
             mant |= 1ULL;
             guard = 0u;
@@ -305,17 +362,24 @@ static void ext_round(fpu_ctx_t *ctx, fpu_ext_t *out, uint8_t sign, int32_t exp,
 
     if (exp < min_exp) {
         int32_t shift = min_exp - exp;
-        if (shift > 65) {
+        if (shift > 64) {
             sticky |= (mant != 0ULL || guard != 0u) ? 1u : 0u;
             guard = 0u;
             mant = 0ULL;
             exp = min_exp;
+        } else if (shift == 64) {
+            uint8_t new_g = (uint8_t)(mant >> 63);
+            uint8_t new_s = guard | sticky | (((mant << 1) != 0ULL) ? 1u : 0u);
+            mant = 0ULL;
+            guard = new_g;
+            sticky = new_s;
+            exp = min_exp;
         } else {
-            uint64_t lost = (shift == 64) ? mant : (mant << (64 - shift));
-            uint8_t new_g = (shift == 64) ? (uint8_t)(mant >> 63)
-                                          : (uint8_t)((mant >> (shift - 1)) & 1ULL);
+            uint32_t sh = (uint32_t)shift;
+            uint64_t lost = shl64_fast(mant, 64u - sh);
+            uint8_t new_g = (uint8_t)(shr64_fast(mant, sh - 1u) & 1ULL);
             uint8_t new_s = guard | sticky | (((lost << 1) != 0ULL) ? 1u : 0u);
-            mant = (shift == 64) ? 0ULL : (mant >> shift);
+            mant = shr64_fast(mant, sh);
             guard = new_g;
             sticky = new_s;
             exp = min_exp;
@@ -595,14 +659,19 @@ static void fp_add(fpu_ctx_t *ctx, fpu_ext_t *out,
     int32_t diff = a.exp - b.exp;
     uint64_t bm = b.mant;
     uint8_t guard = 0u, sticky = 0u;
-    if (diff > 65) {
+    if (diff > 64) {
         sticky = 1u;
         bm = 0ULL;
+    } else if (diff == 64) {
+        guard = (uint8_t)(bm >> 63);
+        sticky = ((bm << 1) != 0ULL) ? 1u : 0u;
+        bm = 0ULL;
     } else if (diff > 0) {
-        uint64_t lost = (diff == 64) ? bm : (bm << (64 - diff));
-        guard = (diff == 64) ? (uint8_t)(bm >> 63) : (uint8_t)((bm >> (diff - 1)) & 1ULL);
+        uint32_t d = (uint32_t)diff;
+        uint64_t lost = shl64_fast(bm, 64u - d);
+        guard = (uint8_t)(shr64_fast(bm, d - 1u) & 1ULL);
         sticky = ((lost << 1) != 0ULL) ? 1u : 0u;
-        bm = (diff == 64) ? 0ULL : (bm >> diff);
+        bm = shr64_fast(bm, d);
     }
 
     if (a.sign == b.sign) {
@@ -647,13 +716,13 @@ static void fp_add(fpu_ctx_t *ctx, fpu_ext_t *out,
                 exp -= 64;
             }
             uint32_t lz = clz64(res);
-            res <<= lz;
+            res = shl64_fast(res, lz);
             if (lz == 1u) {
                 res |= (uint64_t)new_g;
                 new_g = new_s;
                 new_s = 0u;
             } else if (lz >= 2u) {
-                res |= extra << (lz - 2u);
+                res |= shl64_fast(extra, lz - 2u);
                 new_g = 0u;
                 new_s = 0u;
             }
@@ -702,7 +771,7 @@ static void fp_mul(fpu_ctx_t *ctx, fpu_ext_t *out,
 
     uint64_t hi = 0ULL, lo = 0ULL;
     if (ctx->hw_enabled) {
-        fpu_hw_mul64(ctx->slot, a->mant, b->mant, &hi, &lo);
+        fpu_hw_mul64(ctx, a->mant, b->mant, &hi, &lo);
         ctx->hw_mul_cnt++;
     } else {
         mul64x64_128(a->mant, b->mant, &hi, &lo);
@@ -744,7 +813,7 @@ static void fp_div(fpu_ctx_t *ctx, fpu_ext_t *out,
 
     if (ctx->hw_enabled) {
         uint8_t shift = 0u;
-        fpu_hw_div64(ctx->slot, a->mant, b->mant, &q, &guard, &sticky, &shift);
+        fpu_hw_div64(ctx, a->mant, b->mant, &q, &guard, &sticky, &shift);
         ctx->hw_div_cnt++;
         exp -= (int32_t)shift;
         ext_round(ctx, out, sign, exp, q, guard, sticky, prec_ovr);
@@ -804,7 +873,7 @@ static void fp_sqrt(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *a)
     uint64_t q = 0ULL;
     if (ctx->hw_enabled) {
         uint8_t guard = 0u, sticky = 0u;
-        fpu_hw_sqrt64(ctx->slot, x_hi, &q, &guard, &sticky);
+        fpu_hw_sqrt64(ctx, x_hi, &q, &guard, &sticky);
         ctx->hw_sqrt_cnt++;
         ext_round(ctx, out, 0u, exp, q, guard, sticky, -1);
         return;
@@ -1214,7 +1283,7 @@ static void fp_ln(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
     ctx->fpcr = 0u;
     int32_t k = x.exp;
     x.exp = 0;
-    fpu_ext_t sqrt2 = { 0xB504F333F9DE6484ULL, 0, 0u, FPU_CLS_NORM };
+    fpu_ext_t sqrt2 = { 0xB504F333F9DE6484ULL, 0, 0u, FPU_CLS_NORM, {0u, 0u} };
     if (cmp_mag(&x, &sqrt2) > 0) {
         x.exp = -1;
         k++;
@@ -1412,9 +1481,9 @@ static void fp_atan(fpu_ctx_t *ctx, fpu_ext_t *out, const fpu_ext_t *xin)
     }
 
     uint8_t shift6 = 0u;
-    fpu_ext_t tan_pi12 = { 0x8930A2F4F66B4E5FULL, -2, 0u, FPU_CLS_NORM };
+    fpu_ext_t tan_pi12 = { 0x8930A2F4F66B4E5FULL, -2, 0u, FPU_CLS_NORM, {0u, 0u} };
     if (cmp_mag(&x, &tan_pi12) > 0) {
-        fpu_ext_t sqrt3 = { 0xDDB3D742C265539EULL, 0, 0u, FPU_CLS_NORM };
+        fpu_ext_t sqrt3 = { 0xDDB3D742C265539EULL, 0, 0u, FPU_CLS_NORM, {0u, 0u} };
         fpu_ext_t num, den;
         fp_mul(ctx, &num, &x, &sqrt3, 0);
         fp_sub(ctx, &num, &num, &one, 0);
@@ -1962,6 +2031,8 @@ void fpu_init_ctx(fpu_ctx_t *ctx)
     ctx->hw_mul_cnt = 0u;
     ctx->hw_div_cnt = 0u;
     ctx->hw_sqrt_cnt = 0u;
+    ctx->hw_base_32 = 0u;
+    ctx->hw_base_24 = 0u;
 }
 
 #ifndef HOST_UNIT_TEST

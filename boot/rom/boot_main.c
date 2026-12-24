@@ -374,7 +374,7 @@ void boot_main(void)
     if (hdr[0] != PMRM_MAGIC)
         fail_halt("ERR HDR\r\n");
 
-    decl_off = rom_off + 0x00058000U;
+    decl_off = rom_off + 0x00056000U;
     ptcf_off = rom_off + 0x0006A000U;
     pram_off = rom_off + 0x0006B000U;
     rd_off   = rom_off + 0x00070000U;

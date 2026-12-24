@@ -542,6 +542,8 @@ SLOTD_DRVR_OBJS := \
 	$(BUILD_DIR)/slotD_fpu_drvr.o \
 	$(BUILD_DIR)/slotD_fpu_emu.o
 
+SLOTD_DRVR_EMU_CFLAGS := $(patsubst -Os,-O2,$(SLOT9_DRVR_CFLAGS))
+
 $(BUILD_DIR)/slotD_drvr_s.o: fw/slotD_fpu/slotD_drvr.S | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
@@ -549,7 +551,7 @@ $(BUILD_DIR)/slotD_fpu_drvr.o: fw/slotD_fpu/fpu_drvr.c fw/slotD_fpu/fpu_emu.h | 
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_fpu_emu.o: fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h | $(BUILD_DIR)
-	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
+	$(M68K_CC) $(SLOTD_DRVR_EMU_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_drvr.elf: $(SLOTD_DRVR_OBJS) fw/slotD_fpu/slotD_drvr.ld
 	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slotD_fpu/slotD_drvr.ld -Wl,--gc-sections $(SLOTD_DRVR_OBJS) -lgcc -o $@
