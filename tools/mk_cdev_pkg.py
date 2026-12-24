@@ -15,6 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CDEV_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomac_cdev")
 DEFAULT_APP_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomac_app")
 DEFAULT_INIT_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panoram_init")
+DEFAULT_MATH_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomath_cdev")
 
 CDEV_CREATOR = b"PnMc"
 CDEV_TYPE = b"cdev"
@@ -27,6 +28,10 @@ APP_NAME = b"PanoMac App"
 INIT_CREATOR = b"PnRm"
 INIT_TYPE = b"INIT"
 INIT_NAME = b"PanoRAM"
+
+MATH_CREATOR = b"PMTH"
+MATH_TYPE = b"cdev"
+MATH_NAME = b"PanoMath"
 
 VOL_NAME = b"PanoMac Tools"
 MAC_EPOCH_STAMP = 0xA8000000
@@ -239,6 +244,65 @@ def build_init_rsrc_fork(init_code: bytes, icon_base: str = DEFAULT_INIT_ICON_BA
         (b"FREF", 128, 0x00, fref),
         (b"BNDL", 128, 0x00, bndl),
         (INIT_CREATOR, 0, 0x00, owner),
+        (b"vers", 1, 0x00, vers),
+    ])
+
+
+def build_panomath_ditl() -> bytes:
+    """Build Classic Mac DITL (-4064) for PanoMath SANE Accelerator Control Panel items 1..9."""
+    items = [
+        ((4, 98, 19, 312), 0x88, b"PanoMath SANE Accelerator"),
+        ((24, 98, 40, 250), 0x05, b"Enable PanoMath"),
+        ((44, 98, 59, 312), 0x88, b"FPU HW: Checking..."),
+        ((64, 98, 79, 312), 0x88, b"FP68K: 0"),
+        ((82, 98, 97, 312), 0x88, b"Elems68K: 0   ROM: 0"),
+        ((106, 98, 126, 200), 0x04, b"Reset Stats"),
+        ((106, 208, 126, 312), 0x04, b"Self-Test"),
+        ((134, 98, 150, 312), 0x88, b"Ready."),
+        ((174, 98, 190, 312), 0x88, b""),
+    ]
+    out = bytearray(struct.pack(">H", len(items) - 1))
+    for rect, kind, text in items:
+        out.extend(struct.pack(">IhhhhBB", 0, *rect, kind, len(text)))
+        out.extend(text)
+        if len(text) & 1:
+            out.append(0)
+    return bytes(out)
+
+
+def build_panomath_rsrc_fork(
+    cdev_code: bytes,
+    init_code: bytes,
+    engine_code: bytes,
+    icon_base: str = DEFAULT_MATH_ICON_BASE,
+    git_rev: str = "",
+) -> bytes:
+    """Assemble Classic Mac Resource Fork for PanoMath SANE Accelerator ('cdev' + 'INIT')."""
+    nrct = struct.pack(">Hhhhh", 1, -1, 87, 199, 322)
+    mach = struct.pack(">HH", 0x0000, 0xFFFF)
+    fref = struct.pack(">4sH", MATH_TYPE, 0) + b"\x00"
+    bndl = struct.pack(">4sHH4sHHh4sHHh", MATH_CREATOR, 0, 1, b"ICN#", 0, 0, -4064, b"FREF", 0, 0, -4064)
+    ver_b = _format_version(git_rev).encode("ascii")
+    owner = pstr(b"PanoMath " + ver_b)
+    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(ver_b) + pstr(b"PanoMath " + ver_b + b" SANE Accelerator")
+    pref = struct.pack(">H", 1)
+    sysz = struct.pack(">I", 65536)
+
+    return assemble_rsrc_fork([
+        (b"cdev", -4064, 0x00, cdev_code),
+        (b"DITL", -4064, 0x00, build_panomath_ditl()),
+        (b"nrct", -4064, 0x00, nrct),
+        (b"mach", -4064, 0x00, mach),
+        (b"INIT", 128, 0x20, init_code),
+        (MATH_CREATOR, 128, 0x00, pref),
+        (MATH_CREATOR, 129, 0x20, engine_code),
+        (b"sysz", 0, 0x00, sysz),
+        (b"ICN#", -4064, 0x20, pnm_to_icn(icon_base + "_icn1.pnm")),
+        (b"icl4", -4064, 0x20, pnm_to_icl4(icon_base + "_icn4.pnm")),
+        (b"icl8", -4064, 0x20, pnm_to_icl8(icon_base + "_icn8.pnm")),
+        (b"FREF", -4064, 0x00, fref),
+        (b"BNDL", -4064, 0x00, bndl),
+        (MATH_CREATOR, 0, 0x00, owner),
         (b"vers", 1, 0x00, vers),
     ])
 
@@ -666,10 +730,25 @@ def self_test() -> None:
     if b"1.0 (abc1234)" not in i_parsed[b"vers"][0][1] or b"1.0 (abc1234)" not in i_parsed[INIT_CREATOR][0][1]:
         raise AssertionError("init git_rev missing in vers/owner")
 
+    dummy_eng = b"\x50\x4d\x54\x48\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00\x10" + dummy_init
+    math_rsrc = build_panomath_rsrc_fork(dummy_cdev, dummy_init, dummy_eng, git_rev=test_rev)
+    m_parsed = parse_rsrc_fork(math_rsrc)
+    for req_t in (b"cdev", b"DITL", b"nrct", b"mach", b"INIT", b"sysz", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", MATH_CREATOR, b"vers"):
+        if req_t not in m_parsed:
+            raise AssertionError(f"Missing PanoMath resource {req_t!r}")
+    pmth_ids = {rid: pl for rid, pl in m_parsed[MATH_CREATOR]}
+    if pmth_ids[128] != b"\x00\x01" or pmth_ids[129] != dummy_eng or b"1.0 (abc1234)" not in pmth_ids[0]:
+        raise AssertionError("PanoMath PMTH resource mismatch")
+    if struct.unpack_from(">I", m_parsed[b"sysz"][0][1], 0)[0] != 65536:
+        raise AssertionError("PanoMath sysz mismatch")
+    if b"1.0 (abc1234)" not in m_parsed[b"vers"][0][1]:
+        raise AssertionError("PanoMath vers git_rev missing")
+
     for name, ftype, creator, rsrc in (
         (CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc),
         (APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc),
         (INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc),
+        (MATH_NAME, MATH_TYPE, MATH_CREATOR, math_rsrc),
     ):
         mb = build_macbinary2(name, ftype, creator, rsrc)
         if len(mb) % 128 != 0 or mb[65:73] != ftype + creator:
@@ -761,6 +840,12 @@ def main() -> int:
     ap.add_argument("--init-bin", default=None, help="Flat compiled 68k INIT code resource")
     ap.add_argument("--init-macbin-out", default=None, help="Output MacBinary II .bin path for INIT")
     ap.add_argument("--init-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for INIT")
+    ap.add_argument("--math-cdev-bin", default=None, help="Flat compiled 68k PanoMath cdev code resource")
+    ap.add_argument("--math-init-bin", default=None, help="Flat compiled 68k PanoMath INIT code resource")
+    ap.add_argument("--math-engine-bin", default=None, help="Flat compiled 68k PanoMath SANE engine resource")
+    ap.add_argument("--math-icon-base", default=DEFAULT_MATH_ICON_BASE, help="Base path for PanoMath _icn{1,4,8}.pnm")
+    ap.add_argument("--math-macbin-out", default=None, help="Output MacBinary II .bin path for PanoMath")
+    ap.add_argument("--math-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for PanoMath")
     ap.add_argument("--cdev-icon-base", default=DEFAULT_CDEV_ICON_BASE, help="Base path for cdev _icn{1,4,8}.pnm")
     ap.add_argument("--app-icon-base", default=DEFAULT_APP_ICON_BASE, help="Base path for app _icn{1,4,8}.pnm")
     ap.add_argument("--init-icon-base", default=DEFAULT_INIT_ICON_BASE, help="Base path for INIT _icn{1,4,8}.pnm")
@@ -796,12 +881,22 @@ def main() -> int:
         _write_output(args.init_macbin_out, build_macbinary2(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc) if args.init_macbin_out else b"")
         _write_output(args.init_hqx_out, build_binhex4(INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc) if args.init_hqx_out else b"")
 
+    math_rsrc = None
+    if args.math_cdev_bin and args.math_init_bin and args.math_engine_bin:
+        mc = open(args.math_cdev_bin, "rb").read()
+        mi = open(args.math_init_bin, "rb").read()
+        me = open(args.math_engine_bin, "rb").read()
+        math_rsrc = build_panomath_rsrc_fork(mc, mi, me, args.math_icon_base, git_rev=git_rev)
+        _write_output(args.math_macbin_out, build_macbinary2(MATH_NAME, MATH_TYPE, MATH_CREATOR, math_rsrc) if args.math_macbin_out else b"")
+        _write_output(args.math_hqx_out, build_binhex4(MATH_NAME, MATH_TYPE, MATH_CREATOR, math_rsrc) if args.math_hqx_out else b"")
+
     dsk = build_hfs_floppy(cdev_rsrc, app_rsrc, init_rsrc)
 
     _write_output(args.macbin_out, cdev_mb)
     _write_output(args.dsk_out, dsk)
     extra = f", app_rsrc={len(app_rsrc)} B" if app_rsrc is not None else ""
     extra += f", init_rsrc={len(init_rsrc)} B" if init_rsrc is not None else ""
+    extra += f", math_rsrc={len(math_rsrc)} B" if math_rsrc is not None else ""
     print(f"Generated {args.macbin_out} ({len(cdev_mb)} B) and {args.dsk_out} ({len(dsk)} B, cdev_rsrc={len(cdev_rsrc)} B{extra})")
     return 0
 

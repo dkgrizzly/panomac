@@ -58,7 +58,7 @@ PANOMAC_M1_VERILOG := \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
         panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check panomac-m8-xst-check \
         panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator \
-        panomac-cdev test-cdev-unit clean
+        panomac-cdev panomath-cdev test-cdev-unit test-panomath-unit clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -359,9 +359,13 @@ test-m5-unit: $(BUILD_DIR) sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c fw/slo
 	gcc -O2 -Wall -Wextra -Werror sim/host/test_usb_hid.c fw/slot9_usb/usb_hid.c -o $(BUILD_DIR)/test_usb_hid
 	$(BUILD_DIR)/test_usb_hid
 
-test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h
-	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c -lm -o $(BUILD_DIR)/test_fpu_emu
+test-fpu-unit: $(BUILD_DIR) sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h fw/common/fp_math.c fw/common/fp_math.h
+	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_fpu_emu.c fw/slotD_fpu/fpu_emu.c fw/common/fp_math.c -lm -o $(BUILD_DIR)/test_fpu_emu
 	$(BUILD_DIR)/test_fpu_emu
+
+test-panomath-unit: $(BUILD_DIR) sim/host/test_panomath.c fw/cdev_panomath/sane_engine.c fw/cdev_panomath/panomath_state.h fw/common/fp_math.c fw/common/fp_math.h
+	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_panomath.c fw/cdev_panomath/sane_engine.c fw/common/fp_math.c -lm -o $(BUILD_DIR)/test_panomath
+	$(BUILD_DIR)/test_panomath
 
 test-fcache-unit: $(BUILD_DIR) sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb9_state.h
 	gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra -Werror sim/host/test_floppy_cache.c fw/slot9_usb/usb_floppy_cache.c -o $(BUILD_DIR)/test_floppy_cache
@@ -540,17 +544,21 @@ $(BUILD_DIR)/slotD_secondary.bin: $(BUILD_DIR) fw/slotD_fpu/slotD_secondary.S
 SLOTD_DRVR_OBJS := \
 	$(BUILD_DIR)/slotD_drvr_s.o \
 	$(BUILD_DIR)/slotD_fpu_drvr.o \
-	$(BUILD_DIR)/slotD_fpu_emu.o
+	$(BUILD_DIR)/slotD_fpu_emu.o \
+	$(BUILD_DIR)/slotD_fp_math.o
 
 SLOTD_DRVR_EMU_CFLAGS := $(patsubst -Os,-O2,$(SLOT9_DRVR_CFLAGS))
 
 $(BUILD_DIR)/slotD_drvr_s.o: fw/slotD_fpu/slotD_drvr.S | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/slotD_fpu_drvr.o: fw/slotD_fpu/fpu_drvr.c fw/slotD_fpu/fpu_emu.h | $(BUILD_DIR)
+$(BUILD_DIR)/slotD_fpu_drvr.o: fw/slotD_fpu/fpu_drvr.c fw/slotD_fpu/fpu_emu.h fw/common/fp_math.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOT9_DRVR_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/slotD_fpu_emu.o: fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h | $(BUILD_DIR)
+$(BUILD_DIR)/slotD_fpu_emu.o: fw/slotD_fpu/fpu_emu.c fw/slotD_fpu/fpu_emu.h fw/common/fp_math.h | $(BUILD_DIR)
+	$(M68K_CC) $(SLOTD_DRVR_EMU_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slotD_fp_math.o: fw/common/fp_math.c fw/common/fp_math.h | $(BUILD_DIR)
 	$(M68K_CC) $(SLOTD_DRVR_EMU_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/slotD_drvr.elf: $(SLOTD_DRVR_OBJS) fw/slotD_fpu/slotD_drvr.ld
@@ -758,9 +766,59 @@ $(BUILD_DIR)/panomac_app.bin: $(BUILD_DIR)/panomac_app.elf
 CDEV_ICONS := \
 	fw/icons/panomac_cdev_icn1.pnm fw/icons/panomac_cdev_icn4.pnm fw/icons/panomac_cdev_icn8.pnm \
 	fw/icons/panomac_app_icn1.pnm fw/icons/panomac_app_icn4.pnm fw/icons/panomac_app_icn8.pnm \
-	fw/icons/panoram_init_icn1.pnm fw/icons/panoram_init_icn4.pnm fw/icons/panoram_init_icn8.pnm
+	fw/icons/panoram_init_icn1.pnm fw/icons/panoram_init_icn4.pnm fw/icons/panoram_init_icn8.pnm \
+	fw/icons/panomath_cdev_icn1.pnm fw/icons/panomath_cdev_icn4.pnm fw/icons/panomath_cdev_icn8.pnm
 
-panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin $(CDEV_ICONS) tools/pnm2icn.py tools/mk_cdev_pkg.py
+PMTH_ENGINE_CFLAGS := -m68020 -O2 -mpcrel -ffreestanding -nostdlib -fno-builtin \
+	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer \
+	-ffunction-sections -fdata-sections --param=min-pagesize=0 \
+	-Wall -Wextra -Werror
+
+PMTH_ENGINE_OBJS := \
+	$(BUILD_DIR)/pmth_sane_traps.o \
+	$(BUILD_DIR)/pmth_sane_engine.o \
+	$(BUILD_DIR)/pmth_fp_math.o
+
+$(BUILD_DIR)/pmth_sane_traps.o: fw/cdev_panomath/sane_traps.S | $(BUILD_DIR)
+	$(M68K_CC) $(PMTH_ENGINE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/pmth_sane_engine.o: fw/cdev_panomath/sane_engine.c fw/cdev_panomath/panomath_state.h fw/common/fp_math.h | $(BUILD_DIR)
+	$(M68K_CC) $(PMTH_ENGINE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/pmth_fp_math.o: fw/common/fp_math.c fw/common/fp_math.h | $(BUILD_DIR)
+	$(M68K_CC) $(PMTH_ENGINE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/panomath_engine.elf: $(PMTH_ENGINE_OBJS) fw/cdev_panomath/pmth.ld
+	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/cdev_panomath/pmth.ld -Wl,--gc-sections \
+		$(PMTH_ENGINE_OBJS) -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panomath_engine.bin: $(BUILD_DIR)/panomath_engine.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/panomath_init.elf: $(BUILD_DIR) fw/cdev_panomath/init.ld fw/cdev_panomath/init_entry.S fw/cdev_panomath/panomath_init.c fw/cdev_panomath/panomath_state.h fw/common/fp_math.h fw/common/mac_rd_client.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panomath/init.ld fw/cdev_panomath/init_entry.S fw/cdev_panomath/panomath_init.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panomath_init.bin: $(BUILD_DIR)/panomath_init.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/panomath_cdev.elf: $(BUILD_DIR) fw/cdev_panomath/cdev.ld fw/cdev_panomath/cdev_entry.S fw/cdev_panomath/panomath_cdev.c fw/cdev_panomath/panomath_state.h fw/common/mac_rd_client.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panomath/cdev.ld fw/cdev_panomath/cdev_entry.S fw/cdev_panomath/panomath_cdev.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panomath_cdev.bin: $(BUILD_DIR)/panomath_cdev.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+panomath-cdev: $(BUILD_DIR)/panomath_cdev.bin $(BUILD_DIR)/panomath_init.bin $(BUILD_DIR)/panomath_engine.bin
+
+panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin $(BUILD_DIR)/panomath_cdev.bin $(BUILD_DIR)/panomath_init.bin $(BUILD_DIR)/panomath_engine.bin $(CDEV_ICONS) tools/pnm2icn.py tools/mk_cdev_pkg.py
 	$(PYTHON) tools/mk_cdev_pkg.py --cdev-bin $(BUILD_DIR)/panomac_cdev.bin \
 		--macbin-out $(BUILD_DIR)/mactools/PanoMac.cdev.bin \
 		--cdev-hqx-out $(BUILD_DIR)/mactools/PanoMac.cdev.hqx \
@@ -770,6 +828,12 @@ panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD
 		--init-bin $(BUILD_DIR)/panoram_init.bin \
 		--init-macbin-out $(BUILD_DIR)/mactools/PanoRAM.bin \
 		--init-hqx-out $(BUILD_DIR)/mactools/PanoRAM.hqx \
+		--math-cdev-bin $(BUILD_DIR)/panomath_cdev.bin \
+		--math-init-bin $(BUILD_DIR)/panomath_init.bin \
+		--math-engine-bin $(BUILD_DIR)/panomath_engine.bin \
+		--math-icon-base fw/icons/panomath_cdev \
+		--math-macbin-out $(BUILD_DIR)/mactools/PanoMath.bin \
+		--math-hqx-out $(BUILD_DIR)/mactools/PanoMath.hqx \
 		--cdev-icon-base fw/icons/panomac_cdev \
 		--app-icon-base fw/icons/panomac_app \
 		--init-icon-base fw/icons/panoram_init \
