@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PanoMac Slot $D Hardware Mantissa Math Unit (.PanoFPU Accelerator)
 // Accelerates 68881/68882 extended-precision mantissa cores:
-//   - OP_MUL64  (1): 64x64 -> 128 unsigned multiply (pipelined 4x MULT18X18SIO)
-//   - OP_DIV64  (2): 65-cycle restoring 64-bit mantissa divide + guard/sticky
-//   - OP_SQRT64 (3): 65-cycle restoring 64-bit mantissa sqrt + guard/sticky
+//   - OP_MUL64  (1): 64x64 -> 128 unsigned multiply (pipelined 8x MULT18X18SIO, 3 cycles)
+//   - OP_DIV64  (2): 33-cycle radix-4 restoring 64-bit mantissa divide + guard/sticky
+//   - OP_SQRT64 (3): 33-cycle radix-4 restoring 64-bit mantissa sqrt + guard/sticky
 //   - CLZ64        : combinational 64-bit leading-zero count (FPU_CLZ)
-// Uses 0 RAMB16 blocks and 4x MULT18X18SIO multipliers.
+// Uses 0 RAMB16 blocks and 8x MULT18X18SIO multipliers.
 
 `timescale 1ns / 1ps
 
@@ -65,45 +65,55 @@ module mac_fpu_math (
     endfunction
     wire [6:0] clz_val = calc_clz64(op_a);
 
-    // Single 32x32 -> 64 pipelined unsigned multiplier using 4x MULT18X18SIO
-    wire [31:0] mul_x = iter[1] ? op_a[63:32] : op_a[31:0];
-    wire [31:0] mul_y = iter[0] ? op_b[63:32] : op_b[31:0];
+    // Dual 32x32 -> 64 pipelined unsigned multipliers using 8x MULT18X18SIO
+    wire [31:0] mul_x = iter[0] ? op_a[63:32] : op_a[31:0];
 
     wire signed [17:0] ax_lo = {2'b00, mul_x[15:0]};
     wire signed [17:0] ax_hi = {2'b00, mul_x[31:16]};
-    wire signed [17:0] by_lo = {2'b00, mul_y[15:0]};
-    wire signed [17:0] by_hi = {2'b00, mul_y[31:16]};
+    wire signed [17:0] blo_lo = {2'b00, op_b[15:0]};
+    wire signed [17:0] blo_hi = {2'b00, op_b[31:16]};
+    wire signed [17:0] bhi_lo = {2'b00, op_b[47:32]};
+    wire signed [17:0] bhi_hi = {2'b00, op_b[63:48]};
 
-    reg signed [35:0] p_ll = 36'sd0;
-    reg signed [35:0] p_lh = 36'sd0;
-    reg signed [35:0] p_hl = 36'sd0;
-    reg signed [35:0] p_hh = 36'sd0;
+    reg signed [35:0] pA_ll = 36'sd0;
+    reg signed [35:0] pA_lh = 36'sd0;
+    reg signed [35:0] pA_hl = 36'sd0;
+    reg signed [35:0] pA_hh = 36'sd0;
+    reg signed [35:0] pB_ll = 36'sd0;
+    reg signed [35:0] pB_lh = 36'sd0;
+    reg signed [35:0] pB_hl = 36'sd0;
+    reg signed [35:0] pB_hh = 36'sd0;
 
-    wire [63:0] mul_prod64 = {32'd0, p_ll[31:0]} +
-                             {16'd0, p_lh[31:0], 16'd0} +
-                             {16'd0, p_hl[31:0], 16'd0} +
-                             {p_hh[31:0], 32'd0};
+    wire [63:0] mul_prodA = {32'd0, pA_ll[31:0]} +
+                            {16'd0, pA_lh[31:0], 16'd0} +
+                            {16'd0, pA_hl[31:0], 16'd0} +
+                            {pA_hh[31:0], 32'd0};
 
-    reg [127:0] mul_add_term;
-    always @(*) begin
-        case (iter[2:0])
-            3'd1:    mul_add_term = {64'd0, mul_prod64};
-            3'd2:    mul_add_term = {32'd0, mul_prod64, 32'd0};
-            3'd3:    mul_add_term = {32'd0, mul_prod64, 32'd0};
-            3'd4:    mul_add_term = {mul_prod64, 64'd0};
-            default: mul_add_term = 128'd0;
-        endcase
-    end
+    wire [63:0] mul_prodB = {32'd0, pB_ll[31:0]} +
+                            {16'd0, pB_lh[31:0], 16'd0} +
+                            {16'd0, pB_hl[31:0], 16'd0} +
+                            {pB_hh[31:0], 32'd0};
 
-    // Restoring 64-bit mantissa division step (matching fpu_emu.c fp_div)
-    wire        div_ge  = (rem[64:0] >= {1'b0, op_b});
-    wire [64:0] div_sub = div_ge ? (rem[64:0] - {1'b0, op_b}) : rem[64:0];
+    wire [95:0] mul_row_sum = {mul_prodB, 32'd0} + {32'd0, mul_prodA};
 
-    // Restoring 64-bit mantissa square-root step (matching fpu_emu.c fp_sqrt)
-    wire [66:0] sqrt_rem_in = {rem[64:0], acc[63:62]};
-    wire [66:0] sqrt_trial  = {1'b0, acc[127:64], 2'b01};
-    wire        sqrt_ge     = (sqrt_rem_in >= sqrt_trial);
-    wire [66:0] sqrt_sub    = sqrt_ge ? (sqrt_rem_in - sqrt_trial) : sqrt_rem_in;
+    // Radix-4 (2-bit/cycle) restoring 64-bit mantissa division step
+    wire        div_ge1  = (rem[64:0] >= {1'b0, op_b});
+    wire [64:0] div_sub1 = div_ge1 ? (rem[64:0] - {1'b0, op_b}) : rem[64:0];
+    wire [64:0] div_rem1 = {div_sub1[63:0], 1'b0};
+    wire        div_ge2  = (div_rem1 >= {1'b0, op_b});
+    wire [64:0] div_sub2 = div_ge2 ? (div_rem1 - {1'b0, op_b}) : div_rem1;
+
+    // Radix-4 (2-bit/cycle) restoring 64-bit mantissa square-root step
+    wire [66:0] sqrt_rem_in1 = {rem[64:0], acc[63:62]};
+    wire [66:0] sqrt_trial1  = {1'b0, acc[127:64], 2'b01};
+    wire        sqrt_ge1     = (sqrt_rem_in1 >= sqrt_trial1);
+    wire [66:0] sqrt_sub1    = sqrt_ge1 ? (sqrt_rem_in1 - sqrt_trial1) : sqrt_rem_in1;
+    wire [63:0] sqrt_q1      = {acc[126:64], sqrt_ge1};
+
+    wire [66:0] sqrt_rem_in2 = {sqrt_sub1[64:0], acc[61:60]};
+    wire [66:0] sqrt_trial2  = {1'b0, sqrt_q1, 2'b01};
+    wire        sqrt_ge2     = (sqrt_rem_in2 >= sqrt_trial2);
+    wire [66:0] sqrt_sub2    = sqrt_ge2 ? (sqrt_rem_in2 - sqrt_trial2) : sqrt_rem_in2;
 
     wire res_lo_nz = (acc[63:0] != 64'd0);
 
@@ -139,10 +149,14 @@ module mac_fpu_math (
             dph_act        <= 1'b0;
             dph_wr         <= 1'b0;
             dph_addr       <= 6'd0;
-            p_ll           <= 36'sd0;
-            p_lh           <= 36'sd0;
-            p_hl           <= 36'sd0;
-            p_hh           <= 36'sd0;
+            pA_ll          <= 36'sd0;
+            pA_lh          <= 36'sd0;
+            pA_hl          <= 36'sd0;
+            pA_hh          <= 36'sd0;
+            pB_ll          <= 36'sd0;
+            pB_lh          <= 36'sd0;
+            pB_hl          <= 36'sd0;
+            pB_hh          <= 36'sd0;
         end else begin
             if (hready_in) begin
                 dph_act  <= hsel && htrans[1];
@@ -150,11 +164,15 @@ module mac_fpu_math (
                 dph_addr <= haddr[7:2];
             end
 
-            // Registered multiplier output stage for 4x MULT18X18SIO inference
-            p_ll <= ax_lo * by_lo;
-            p_lh <= ax_lo * by_hi;
-            p_hl <= ax_hi * by_lo;
-            p_hh <= ax_hi * by_hi;
+            // Registered multiplier output stage for 8x MULT18X18SIO inference
+            pA_ll <= ax_lo * blo_lo;
+            pA_lh <= ax_lo * blo_hi;
+            pA_hl <= ax_hi * blo_lo;
+            pA_hh <= ax_hi * blo_hi;
+            pB_ll <= ax_lo * bhi_lo;
+            pB_lh <= ax_lo * bhi_hi;
+            pB_hl <= ax_hi * bhi_lo;
+            pB_hh <= ax_hi * bhi_hi;
 
             case (state)
                 ST_IDLE: begin
@@ -162,38 +180,40 @@ module mac_fpu_math (
                 end
 
                 ST_MUL: begin
-                    if (iter != 7'd0)
-                        acc <= acc + mul_add_term;
-                    if (iter == 7'd4) begin
-                        busy  <= 1'b0;
-                        state <= ST_IDLE;
-                    end else begin
-                        iter <= iter + 7'd1;
+                    if (iter == 7'd1) begin
+                        acc <= {32'd0, mul_row_sum};
+                    end else if (iter == 7'd2) begin
+                        acc[127:32] <= acc[127:32] + mul_row_sum;
+                        busy        <= 1'b0;
+                        state       <= ST_IDLE;
                     end
+                    if (iter != 7'd2)
+                        iter <= iter + 7'd1;
                 end
 
                 ST_DIV: begin
-                    if (iter < 7'd64) begin
-                        acc[127:64] <= {acc[126:64], div_ge};
-                        rem[64:0]   <= {div_sub[63:0], 1'b0};
+                    if (iter < 7'd32) begin
+                        acc[127:64] <= {acc[125:64], div_ge1, div_ge2};
+                        rem[64:0]   <= {div_sub2[63:0], 1'b0};
                         iter        <= iter + 7'd1;
                     end else begin
-                        flag_guard  <= div_ge;
-                        flag_sticky <= (div_sub != 65'd0);
+                        flag_guard  <= div_ge1;
+                        flag_sticky <= (div_sub1 != 65'd0);
                         busy        <= 1'b0;
                         state       <= ST_IDLE;
                     end
                 end
 
                 ST_SQRT: begin
-                    acc[63:0] <= {acc[61:0], 2'b00};
-                    if (iter < 7'd64) begin
-                        acc[127:64] <= {acc[126:64], sqrt_ge};
-                        rem         <= sqrt_sub;
+                    if (iter < 7'd32) begin
+                        acc[127:64] <= {acc[125:64], sqrt_ge1, sqrt_ge2};
+                        acc[63:0]   <= {acc[59:0], 4'b0000};
+                        rem         <= sqrt_sub2;
                         iter        <= iter + 7'd1;
                     end else begin
-                        flag_guard  <= sqrt_ge;
-                        flag_sticky <= (sqrt_sub != 67'd0);
+                        acc[63:0]   <= {acc[61:0], 2'b00};
+                        flag_guard  <= sqrt_ge1;
+                        flag_sticky <= (sqrt_sub1 != 67'd0);
                         busy        <= 1'b0;
                         state       <= ST_IDLE;
                     end

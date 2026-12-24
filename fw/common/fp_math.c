@@ -96,7 +96,7 @@ static void fp_hw_mul64(const fp_env_t *env, uint64_t a, uint64_t b,
     *(volatile uint32_t *)(uintptr_t)(base + FP_HW_B_HI) = (uint32_t)(b >> 32);
     *(volatile uint32_t *)(uintptr_t)(base + FP_HW_B_LO) = (uint32_t)b;
     *(volatile uint32_t *)(uintptr_t)(base + FP_HW_CMD)  = FP_CMD_MUL64;
-    __asm__ volatile ("nop\n\tnop" ::: "memory");
+    __asm__ volatile ("" ::: "memory");
     uint32_t r3 = *(volatile uint32_t *)(uintptr_t)(base + FP_HW_RES3);
     uint32_t r2 = *(volatile uint32_t *)(uintptr_t)(base + FP_HW_RES2);
     uint32_t r1 = *(volatile uint32_t *)(uintptr_t)(base + FP_HW_RES1);

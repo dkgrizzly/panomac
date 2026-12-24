@@ -69,20 +69,33 @@ module tb_mac_fpu_math;
         end
     endtask
 
-    task wait_idle;
+    task wait_idle_cycs;
         output [31:0] stat;
-        integer guard;
+        output integer busy_cycs;
         begin
-            guard = 0;
-            ahb_read(32'h04, stat);
+            busy_cycs = 0;
+            @(negedge clk);
+            hsel   = 1'b1;
+            htrans = 2'b10;
+            hwrite = 1'b0;
+            haddr  = 32'h04;
+            @(posedge clk);
+            @(negedge clk);
+            hsel   = 1'b0;
+            htrans = 2'b00;
+            #1;
+            stat = hrdata;
             while (stat[0]) begin
-                guard = guard + 1;
-                if (guard > 200) begin
+                busy_cycs = busy_cycs + 1;
+                if (busy_cycs > 200) begin
                     $display("FAIL timeout waiting for idle stat=%x", stat);
                     $finish;
                 end
-                ahb_read(32'h04, stat);
+                @(posedge clk);
+                #1;
+                stat = hrdata;
             end
+            @(posedge clk);
         end
     endtask
 
@@ -92,13 +105,18 @@ module tb_mac_fpu_math;
         reg [127:0] exp_prod;
         reg [31:0]  stat, r3, r2, r1, r0;
         reg [127:0] got;
+        integer cycs;
         begin
             ahb_write(32'h10, a[63:32]);
             ahb_write(32'h14, a[31:0]);
             ahb_write(32'h18, b[63:32]);
             ahb_write(32'h1C, b[31:0]);
             ahb_write(32'h08, 32'd1); // OP_MUL64
-            wait_idle(stat);
+            wait_idle_cycs(stat, cycs);
+            if (cycs > 4) begin
+                $display("FAIL MUL cycle budget: cycs=%0d > 4", cycs);
+                $finish;
+            end
             ahb_read(32'h20, r3);
             ahb_read(32'h24, r2);
             ahb_read(32'h28, r1);
@@ -123,7 +141,7 @@ module tb_mac_fpu_math;
         reg [63:0]  exp_q;
         reg         exp_shift, exp_g, exp_s;
         reg [31:0]  stat, r3, r2;
-        integer     i;
+        integer     i, cycs;
         begin
             exp_shift = (a < b);
             rem = exp_shift ? {a, 1'b0} : {1'b0, a};
@@ -145,7 +163,11 @@ module tb_mac_fpu_math;
             ahb_write(32'h18, b[63:32]);
             ahb_write(32'h1C, b[31:0]);
             ahb_write(32'h08, 32'd2); // OP_DIV64
-            wait_idle(stat);
+            wait_idle_cycs(stat, cycs);
+            if (cycs > 34) begin
+                $display("FAIL DIV cycle budget: cycs=%0d > 34", cycs);
+                $finish;
+            end
             ahb_read(32'h20, r3);
             ahb_read(32'h24, r2);
             if ({r3, r2} !== exp_q || stat[3] !== exp_shift || stat[1] !== exp_g || stat[2] !== exp_s) begin
@@ -162,7 +184,7 @@ module tb_mac_fpu_math;
         reg [63:0] q, in_hi;
         reg        ge, exp_g, exp_s;
         reg [31:0] stat, r3, r2;
-        integer    i;
+        integer    i, cycs;
         begin
             rem = 67'd0;
             q = 64'd0;
@@ -185,7 +207,11 @@ module tb_mac_fpu_math;
             ahb_write(32'h10, x_hi[63:32]);
             ahb_write(32'h14, x_hi[31:0]);
             ahb_write(32'h08, 32'd3); // OP_SQRT64
-            wait_idle(stat);
+            wait_idle_cycs(stat, cycs);
+            if (cycs > 34) begin
+                $display("FAIL SQRT cycle budget: cycs=%0d > 34", cycs);
+                $finish;
+            end
             ahb_read(32'h20, r3);
             ahb_read(32'h24, r2);
             if ({r3, r2} !== q || stat[1] !== exp_g || stat[2] !== exp_s) begin
@@ -258,7 +284,7 @@ module tb_mac_fpu_math;
         ahb_read(32'h20, tmp);
         if (tmp !== 32'd0) begin $display("FAIL soft reset acc=%h", tmp); $finish; end
 
-        $display("PASS: tb_mac_fpu_math");
+        $display("PASS: tb_mac_fpu_math (MUL64 <= 4 cyc, DIV64/SQRT64 <= 34 cyc, CLZ64)");
         $finish;
     end
 endmodule
