@@ -1076,7 +1076,7 @@ __attribute__((noinline, optimize("Os"))) void fp_pow10_int(fp_env_t *env, fp_ex
 {
     fp_ext_t one, c;
     fp_rom_const(&one, 0x32u);
-    *out = one;
+    fp_rom_const(out, 0x32u);
     uint8_t neg = 0u;
     uint32_t ue;
     if (e < 0) {
