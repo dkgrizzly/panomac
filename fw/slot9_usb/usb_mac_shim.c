@@ -713,39 +713,40 @@ usb_msc_drive_t *usb9_register_romdisk_drive(usb9_state_t *st, uint32_t rd_block
     return drv;
 }
 
+extern void usb9_copy_fast(void *dst, const void *src, uint32_t n);
+
 int usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write)
 {
     uint32_t sys_base  = usb9_sys_base();
-    uint32_t rd_blocks = (*(volatile uint32_t *)(sys_base + 0x0020u)) & SYS_RD_BLKS_MASK;
+    uint32_t rd_blocks = (*(volatile uint32_t *)(uintptr_t)(sys_base + 0x0020u)) & SYS_RD_BLKS_MASK;
     if (!buf || lba + blocks > rd_blocks)
         return -1;
 
+    volatile uint32_t *rd_page_reg = (volatile uint32_t *)(uintptr_t)(sys_base + 0x0024u);
     uint8_t *ptr = (uint8_t *)buf;
-    for (uint32_t b = 0u; b < blocks; b++) {
-        uint32_t cur = lba + b;
-        *(volatile uint32_t *)(sys_base + 0x0024u) = (cur >> 6);
-        uint32_t win_addr = sys_base + 0x8000u + ((cur & 63u) << 9);
-        if ((((uintptr_t)ptr) & 3u) == 0u) {
-            volatile uint32_t *w32 = (volatile uint32_t *)win_addr;
-            uint32_t *b32 = (uint32_t *)ptr;
-            if (is_write) {
-                for (uint32_t w = 0u; w < 128u; w++)
-                    w32[w] = b32[w];
-            } else {
-                for (uint32_t w = 0u; w < 128u; w++)
-                    b32[w] = w32[w];
-            }
-        } else {
-            volatile uint8_t *w8 = (volatile uint8_t *)win_addr;
-            if (is_write) {
-                for (uint32_t k = 0u; k < 512u; k++)
-                    w8[k] = ptr[k];
-            } else {
-                for (uint32_t k = 0u; k < 512u; k++)
-                    ptr[k] = w8[k];
-            }
-        }
-        ptr += 512u;
+    uint32_t cur = lba;
+    uint32_t rem = blocks;
+
+    while (rem > 0u) {
+        uint32_t page       = cur >> 6;
+        uint32_t off_blks   = cur & 63u;
+        uint32_t chunk_blks = 64u - off_blks;
+        if (chunk_blks > rem)
+            chunk_blks = rem;
+
+        *rd_page_reg = page;
+        __asm__ volatile ("" ::: "memory");
+
+        uint8_t *win   = (uint8_t *)(uintptr_t)(sys_base + 0x8000u + (off_blks << 9));
+        uint32_t bytes = chunk_blks << 9;
+        if (is_write)
+            usb9_copy_fast(win, ptr, bytes);
+        else
+            usb9_copy_fast(ptr, win, bytes);
+
+        ptr += bytes;
+        cur += chunk_blks;
+        rem -= chunk_blks;
     }
     return 0;
 }

@@ -88,8 +88,15 @@ static inline void bm_clr(uint8_t *bm, uint32_t idx)
     bm[idx >> 3] &= (uint8_t)~(1u << (idx & 7u));
 }
 
+#ifndef HOST_UNIT_TEST
+extern void usb9_copy_fast(void *dst, const void *src, uint32_t n);
+#endif
+
 static void copy512(uint8_t *dst, const uint8_t *src)
 {
+#ifndef HOST_UNIT_TEST
+    usb9_copy_fast(dst, src, 512u);
+#else
     if ((((uintptr_t)dst | (uintptr_t)src) & 3u) == 0u) {
         volatile uint32_t *d32 = (volatile uint32_t *)dst;
         const volatile uint32_t *s32 = (const volatile uint32_t *)src;
@@ -101,6 +108,7 @@ static void copy512(uint8_t *dst, const uint8_t *src)
         for (uint32_t i = 0u; i < 512u; i++)
             d8[i] = s8[i];
     }
+#endif
 }
 
 void usb9_fcache_invalidate(usb9_state_t *st, uint8_t warn_dirty)

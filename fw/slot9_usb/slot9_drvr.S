@@ -153,17 +153,60 @@ memset:
     movea.l %d0, %a0
     rts
 
-    .global memcpy
-memcpy:
-    movea.l 4(%sp), %a0             /* dst */
-    movea.l 8(%sp), %a1             /* src */
-    move.l  12(%sp), %d1            /* len */
-    beq.s   2f
-1:
-    move.b  (%a1)+, (%a0)+
+/* Fast 68020 block copy core (32-byte movem.l loop, arbitrary alignment & length).
+ * In:  A0 = src, A1 = dst, D0.l = len (> 0).
+ * Out: A0 += len, A1 += len; clobbers D0, D1. Preserves D2-D7/A2-A6.
+ */
+usb9_copy_core:
+    cmpi.l  #32, %d0
+    blo.s   .Lu9_tail
+    move.l  %a1, %d1
+    btst    #0, %d1
+    beq.s   .Lu9_even
+    move.b  (%a0)+, (%a1)+
+    subq.l  #1, %d0
+.Lu9_even:
+    move.l  %d0, %d1
+    lsr.l   #5, %d1                 /* 32-byte blocks */
+    beq.s   .Lu9_tail
+    andi.l  #31, %d0
+    movem.l %d2-%d7/%a2/%a5, -(%sp) /* 8 regs = 32 bytes */
+.Lu9_blk32:
+    movem.l (%a0)+, %d2-%d7/%a2/%a5
+    movem.l %d2-%d7/%a2/%a5, (%a1)
+    lea     32(%a1), %a1
     subq.l  #1, %d1
-    bne.s   1b
-2:
+    bne.s   .Lu9_blk32
+    movem.l (%sp)+, %d2-%d7/%a2/%a5
+.Lu9_tail:
+    move.l  %d0, %d1
+    lsr.l   #2, %d1
+    beq.s   .Lu9_bytes
+    subq.l  #1, %d1
+.Lu9_lw:
+    move.l  (%a0)+, (%a1)+
+    dbf     %d1, .Lu9_lw
+.Lu9_bytes:
+    btst    #1, %d0
+    beq.s   .Lu9_b1
+    move.w  (%a0)+, (%a1)+
+.Lu9_b1:
+    btst    #0, %d0
+    beq.s   .Lu9_done
+    move.b  (%a0)+, (%a1)+
+.Lu9_done:
+    rts
+
+    .global usb9_copy_fast
+    .global memcpy
+usb9_copy_fast:
+memcpy:
+    move.l  12(%sp), %d0            /* len */
+    beq.s   1f
+    movea.l 4(%sp), %a1             /* dst */
+    movea.l 8(%sp), %a0             /* src */
+    bsr.s   usb9_copy_core
+1:
     move.l  4(%sp), %d0
     movea.l %d0, %a0
     rts
