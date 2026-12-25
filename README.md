@@ -4,14 +4,15 @@
 
 ## What Works
 
-- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `32 KB` 2-way L1 cache (2-cycle hits), `16 B` write-combining buffer (`BL=4` LPDDR burst writes), `68030` PMMU instruction stub, `68882` F-Line FPU emulator in `.PanoUSB9`, and `24-bit` (`8 MB`) / `32-bit` (`24 MB`) addressing.
+- **CPU and Memory:** `TG68K.C` 68020 core (`25 MHz`) with a `32 KB` 2-way L1 cache (2-cycle hits and critical-word-first miss fills), `16 B` posted write-combining buffer (`BL=4` LPDDR burst writes) with tightened LPDDR read latency, `68030` PMMU instruction stub, and `24-bit` (`8 MB`) / `32-bit` (`24 MB`) addressing.
+- **Floating-Point and SANE Acceleration:** NuBus Slot `$D` hardware mantissa math accelerator (`mac_fpu_math.v` using `8×` `MULT18X18SIO` multipliers for 3-cycle `64×64 -> 128` multiply, 33-cycle radix-4 `64-bit` divide/sqrt, and combinational `CLZ64`) with the slot-independent `.PanoFPU` `68882` F-Line coprocessor driver (`68020` fast paths) and the Classic Mac OS `PanoMath` Control Panel / `INIT` accelerating SANE `_FP68K` (`PACK 4`) and `_Elems68K` (`PACK 5`) with `68020` assembly fast paths.
 - **Macintosh IIci ROM and Operating Systems:** Boots an unpatched user-supplied `512 KB` Macintosh IIci ROM (`368CADFE`), Macintosh **System 6**, and Macintosh **System 7**.
-- **Video and 2D QuickDraw Acceleration:** Native RBV Slot `$0` video (`640x480` and `512x384` doubled to `1024x768`, `1-bit` to `8-bit` color and grayscale), NuBus Slot `$C` video (`.Display_Video_Pano`, `640x480` at `60 Hz` and `800x600` at `60 Hz`, `1-bit` to `16-bit` RGB555 with a `16x16` hardware cursor overlay), and the Slot `$C` hardware 2D QuickDraw blitter (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`, cached `OP_SCALE`, `16-bit` `addPin`/`subPin`/`blend`, and BT.601 YUV-to-RGB conversion) with the `.PanoQD` driver and Control Panel toggles.
+- **Video and 2D QuickDraw Acceleration:** Native RBV Slot `$0` video (`640x480` and `512x384` doubled to `1024x768`, `1-bit` to `8-bit` color and grayscale), NuBus Slot `$C` video (`.Display_Video_Pano`, `512x384` pixel-doubled to `1024x768` at `60 Hz`, `640x480` at `60 Hz`, and `800x600` at `60 Hz`, `1-bit` to `16-bit` RGB555 with a `16x16` hardware cursor overlay), and the Slot `$C` hardware 2D QuickDraw blitter (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`, cached `OP_SCALE`, `16-bit` `addPin`/`subPin`/`blend`, and BT.601 YUV-to-RGB conversion) with the `.PanoQD` driver (`EraseRect`, `PaintRect`, `InvertRect`, `FillRect`, `FrameRect`, `ScrollRect`, `LineTo`, `Line`, `CopyBits`, `Color2Index` caching, and Control Panel toggles).
 - **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
-- **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
-- **USB Drives and 4 MB RAM/ROM Disk:** Supports USB flash drives (`_SCSIDispatch`, multi-partition Apple Partition Map support, DDM driver detection, and Blue read / Red write activity LEDs), USB floppy drives (read, write, format, `2 MB` read-ahead/write-back cache, and boot auto-mount), and an up to `4 MB` warm-persistent LPDDR RAM disk loaded on demand from SPI flash when you hold `'R'` at startup or press `'R'` at the `"Press R for ROM Disk"` prompt (with progress bar).
+- **USB Keyboard, Mouse, and UART KVM:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`, backed by a hardware byte-swap MMIO alias and `16 B` burst LPDDR DMA engine) supports USB hubs, USB keyboards, USB mice, composite HID devices, Logitech Unifying receivers, and framed binary **UART KVM** keyboard/mouse/control injection.
+- **USB Drives and 4 MB RAM/ROM Disk:** Supports USB flash drives (`_SCSIDispatch`, `32-bit` PIO / `16 B` burst LPDDR DMA, `32 KB` BOT transfers, multi-partition Apple Partition Map support, DDM driver detection, and Blue read / Red write activity LEDs), USB floppy drives (read, write, format, `2 MB` read-ahead/write-back cache, and boot auto-mount), and an up to `4 MB` warm-persistent LPDDR RAM disk loaded on demand from SPI flash when you hold `'R'` at startup or press `'R'` at the `"Press R for ROM Disk"` prompt (with progress bar).
 - **Ethernet and AppleTalk:** NuBus Slot `$A` `KSZ8721BL` `10/100` MII controller (`8 RX / 1 TX` BRAM slots, hardware big-endian mode, DDP checksum check, and LPDDR burst DMA) and interrupt-driven `.ENET` driver (`EGetInfo`, `EWrite`, `ERead`, protocol handlers, multicast filters, and EtherTalk / AFP networking).
-- **Power, Reset, Extensions, and Settings:** Supports Restart (keeping RAM disk contents), Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), automatic persistent `256 B` PRAM in SPI flash, compile-time and PRAM-gated UART debug controls, the `PanoRAM` system extension, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for video mode, QuickDraw acceleration, hardware cursor, UART debug, and RAM disk control.
+- **Power, Reset, Extensions, and Settings:** Supports Restart (keeping RAM disk contents), Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), automatic persistent `256 B` PRAM in SPI flash, compile-time and PRAM-gated UART debug controls, the `PanoRAM` system extension, the `PanoMath` SANE accelerator Control Panel / `INIT`, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for video mode, QuickDraw acceleration, hardware cursor, UART debug, and RAM disk control.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for full roadmap status.
 
@@ -23,7 +24,7 @@ Install these tools on your build host:
 
 - **Xilinx ISE 14.7** (must include `xst`, `ngdbuild`, `map`, `par`, `trce`, and `bitgen`, sourced from `/opt/Xilinx/14.7/ISE_DS/settings64.sh`)
 - **68k Cross-Compiler:** `gcc-m68k-linux-gnu` and `binutils-m68k-linux-gnu` (`m68k-linux-gnu-gcc`, `m68k-linux-gnu-as`, `m68k-linux-gnu-objcopy`)
-- **Build Utilities:** GNU `make` and `python3`
+- **Build Utilities:** GNU `make` and `python3` (optional `python3-lz4` enables LZ4HC level 12 flash packing; a pure-Python LZ4 fallback is built in)
 - **FPGA Programmer:** `openFPGALoader`
 
 ### Required Hardware and ROM
@@ -38,7 +39,7 @@ Install these tools on your build host:
 3. Run the build targets:
 
 ```sh
-make panomac-g1-bit slot9-decl slotA-decl slotC-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
+make panomac-g1-bit slot9-decl slotA-decl slotC-decl slotD-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
 ```
 
 This creates:
@@ -46,7 +47,7 @@ This creates:
 - `build/panomac_g1_base.bin` (base flash image without ROM disk)
 - `build/panomac_g1_macrd6.bin` / `build/panomac_g1_macrd7.bin` / `build/panomac_g1_macrd.bin` (flash images with ROM disk, if `.dsk` files exist)
 - `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash bridge bitstream)
-- `build/mactools/` (`PanoMac.cdev.bin`, `PanoMacApp.bin`, `PanoRAM.bin`, `PanoMac.cdev.hqx`, `PanoMacApp.hqx`, `PanoRAM.hqx`) and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, and `PanoRAM` extension)
+- `build/mactools/` (`PanoMac.cdev.bin`, `PanoMacApp.bin`, `PanoRAM.bin`, `PanoMath.bin`, `PanoMac.cdev.hqx`, `PanoMacApp.hqx`, `PanoRAM.hqx`, `PanoMath.hqx`) and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, `PanoRAM` extension, and `PanoMath` SANE accelerator Control Panel / `INIT`)
 
 ### Flash Instructions
 
@@ -62,7 +63,7 @@ openFPGALoader -c dirtyJtag -B build/spi_over_jtag_g1.bit -f --verify build/pano
 openFPGALoader -c dirtyJtag -r
 ```
 
-3. *(Optional)* Copy `PanoMac`, `PanoMac App`, or `PanoRAM` from `build/panomac_tools.dsk` (or unpack the `.bin` or `.hqx` files in `build/mactools/`) onto Mac OS to switch between `640x480` (RBV or Slot `$C`), `512x384`, and `800x600` (Slot `$C`) video modes, toggle QuickDraw acceleration and hardware cursor, and manage the `4 MB` RAM disk.
+3. *(Optional)* Copy `PanoMac`, `PanoMac App`, `PanoRAM`, or `PanoMath` from `build/panomac_tools.dsk` (or unpack the `.bin` or `.hqx` files in `build/mactools/`) onto Mac OS to switch between `640x480` (RBV or Slot `$C`), `512x384` (RBV or Slot `$C` 2x), and `800x600` (Slot `$C`) video modes, toggle QuickDraw acceleration and hardware cursor, accelerate SANE floating-point math, and manage the `4 MB` RAM disk.
 
 ## License
 
