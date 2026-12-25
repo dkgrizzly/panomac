@@ -19,17 +19,27 @@ typedef struct {
 } enet_ph_t;
 
 typedef struct {
-    uint8_t   ph_tramp[16]; /* offset 0: ReadPacket(+0)/ReadRest(+2) A4 trampolines */
+    uint8_t   ph_tramp[16]; /* +0:  ReadPacket(+0)/ReadRest(+2) A4 trampolines */
+    const uint8_t *rx_cur_ptr; /* +16: next unread RX byte (used by slotA_drvr.S) */
+    uint16_t  rx_rem;       /* +20: unread bytes remaining (used by slotA_drvr.S) */
+    uint16_t  rx_pad22;     /* +22 */
     uint8_t   vbl_task[14];
     void     *st_ptr;
     uint8_t   slot_iqe[16]; /* SlotIntQElement (16 bytes) */
     uint32_t  magic;
+    uint32_t  eth_base_32;
+    uint32_t  eth_base_24;
+    uint32_t  dma_mmu_key;
+    uint32_t  tx_phys;
+    uint32_t  rx_phys[ENET_SW_RX_SLOTS];
     uint8_t   slot;
     uint8_t   general_mode;
     uint8_t   link_up;
     uint8_t   vbl_installed;
     uint8_t   isr_installed;
     uint8_t   in_rx_poll;
+    uint8_t   active_ph_cnt;
+    uint8_t   tx_dma_pend;
     uint8_t   rx_q_head;
     uint8_t   rx_q_tail;
     uint8_t   rx_q_cnt;

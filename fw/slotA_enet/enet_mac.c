@@ -28,6 +28,7 @@
 #define ETH_DMA_BUSY      (1u << 0)
 #define ETH_DMA_TX        (1u << 16)
 #define ETH_DMA_AUTO      (1u << 17)
+#define ETH_DMA_MMU_MASK  0x0007F000u /* bits [18:12]: mmu_32bit, mmu_active, vram_32k */
 
 #define CS_EDELMULTI      245u
 #define CS_EADDMULTI      246u
@@ -51,6 +52,7 @@
 extern void enet_call_ph(void *fn, uint16_t ethertype, uint16_t rem_len,
                          const uint8_t *rha_ptr, const uint8_t *data_ptr,
                          enet_state_t *st);
+extern void enet_memcpy_fast(uint8_t *dst, const uint8_t *src, uint32_t n);
 
 static inline void **mac_new_ptr_clear(uint32_t bytes, enet_state_t **out_ptr)
 {
@@ -157,6 +159,11 @@ static inline uint32_t enet_slot_base(uint8_t slot)
                         : ((uint32_t)slot << 20);
 }
 
+static inline uint32_t enet_eth_base(const enet_state_t *st)
+{
+    return enet_mmu32() ? st->eth_base_32 : st->eth_base_24;
+}
+
 static inline uint32_t enet_sys_base(void)
 {
     return enet_mmu32() ? 0x50FF0000u : 0x00FF0000u;
@@ -173,18 +180,7 @@ static inline uint32_t enet_rbv_base(void)
 }
 
 typedef uint32_t u32_unaligned __attribute__((aligned(1)));
-
-static inline void enet_copy_fast(uint8_t *dst, const uint8_t *src, uint32_t n)
-{
-    u32_unaligned *d32 = (u32_unaligned *)dst;
-    const u32_unaligned *s32 = (const u32_unaligned *)src;
-    uint32_t words = n >> 2;
-    for (uint32_t i = 0u; i < words; i++)
-        d32[i] = s32[i];
-    uint32_t off = words << 2;
-    for (uint32_t i = off; i < n; i++)
-        dst[i] = src[i];
-}
+typedef uint16_t u16_unaligned __attribute__((aligned(1)));
 
 static inline void *enet_clean_ptr(const void *p)
 {
@@ -314,36 +310,41 @@ static int enet_translate_span(uint32_t log_addr, uint32_t span_bytes,
     return 0;
 }
 
-uint32_t enet_ph_read(enet_state_t *st, uint32_t req_len, uint8_t *dst, uint32_t *a3_adv_out)
+static void enet_refresh_dma_phys(enet_state_t *st, uint32_t dma_stat)
 {
-    uint32_t rem = (st && st->rx_off < st->rx_len) ? (uint32_t)(st->rx_len - st->rx_off) : 0u;
-    uint32_t n = (req_len > rem) ? rem : req_len;
-    uint8_t *cdst = (uint8_t *)enet_clean_ptr(dst);
-    if (cdst && n > 0u)
-        enet_copy_fast(cdst, st->rx_ring[st->cur_rx_slot] + st->rx_off, n);
-    if (st && n > 0u)
-        st->rx_off = (uint16_t)(st->rx_off + n);
-    *a3_adv_out = cdst ? n : 0u;
-    uint32_t rem_after = (st && st->rx_off < st->rx_len) ? (uint32_t)(st->rx_len - st->rx_off) : 0u;
-    int16_t d3_rem = (int16_t)((int32_t)req_len - (int32_t)n);
-    return (rem_after << 16) | (uint16_t)d3_rem;
+    uint32_t key = (dma_stat & ETH_DMA_MMU_MASK) | 1u;
+    if (st->dma_mmu_key == key)
+        return;
+
+    uint32_t phys = 0u;
+    if (enet_translate_span((uint32_t)(uintptr_t)st->tx_pkt, ENET_MAX_FRAME, dma_stat, &phys) &&
+        ((phys & 15u) == 0u)) {
+        st->tx_phys = phys;
+    } else {
+        st->tx_phys = 0xFFFFFFFFu;
+    }
+
+    for (uint32_t i = 0u; i < ENET_SW_RX_SLOTS; i++) {
+        if (enet_translate_span((uint32_t)(uintptr_t)st->rx_ring[i], ENET_MAX_FRAME, dma_stat, &phys) &&
+            ((phys & 15u) == 0u)) {
+            st->rx_phys[i] = phys;
+        } else {
+            st->rx_phys[i] = 0xFFFFFFFFu;
+        }
+    }
+    st->dma_mmu_key = key;
 }
 
-uint32_t enet_ph_read_rest(enet_state_t *st, uint32_t req_len, uint8_t *dst, uint32_t *a3_adv_out)
+static inline void eth_wait_dma_idle(enet_state_t *st, uint32_t eth_base)
 {
-    uint32_t rem_before = (st && st->rx_off < st->rx_len) ? (uint32_t)(st->rx_len - st->rx_off) : 0u;
-    uint32_t n = (req_len > rem_before) ? rem_before : req_len;
-    uint8_t *cdst = (uint8_t *)enet_clean_ptr(dst);
-    if (cdst && n > 0u)
-        enet_copy_fast(cdst, st->rx_ring[st->cur_rx_slot] + st->rx_off, n);
-    if (st)
-        st->rx_off = st->rx_len;
-    *a3_adv_out = cdst ? n : 0u;
-    int16_t d3_diff = (int16_t)((int32_t)req_len - (int32_t)rem_before);
-    return (uint16_t)d3_diff;
+    if (st->tx_dma_pend) {
+        while (eth_rd32(eth_base, ETH_REG_DMA_CMD) & ETH_DMA_BUSY) {
+        }
+        st->tx_dma_pend = 0u;
+    }
 }
 
-static void eth_write_frame(enet_state_t *st, const uint8_t *frame, uint16_t len)
+static void eth_write_frame(enet_state_t *st, uint32_t eth_base, uint16_t len, uint8_t sync_wait)
 {
     if (len < 60u) {
         for (uint16_t i = len; i < 60u; i++)
@@ -353,17 +354,20 @@ static void eth_write_frame(enet_state_t *st, const uint8_t *frame, uint16_t len
     if (len > ENET_MAX_FRAME)
         len = ENET_MAX_FRAME;
 
-    uint32_t eth_base = enet_slot_base(st->slot);
     uint32_t dma_stat = eth_rd32(eth_base, ETH_REG_DMA_CMD);
-    uint32_t dma_span = ((uint32_t)len + 15u) & ~15u;
-    uint32_t phys = 0u;
+    uint32_t mmu_key  = (dma_stat & ETH_DMA_MMU_MASK) | 1u;
+    if (st->dma_mmu_key != mmu_key)
+        enet_refresh_dma_phys(st, dma_stat);
 
-    if (!(dma_stat & ETH_DMA_BUSY) &&
-        enet_translate_span((uint32_t)(uintptr_t)frame, dma_span, dma_stat, &phys) &&
-        ((phys & 15u) == 0u)) {
-        eth_wr32(eth_base, ETH_REG_DMA_ADDR, phys);
+    if (!(dma_stat & ETH_DMA_BUSY) && st->tx_phys != 0xFFFFFFFFu) {
+        eth_wr32(eth_base, ETH_REG_DMA_ADDR, st->tx_phys);
         eth_wr32(eth_base, ETH_REG_DMA_CMD, ETH_DMA_TX | ETH_DMA_AUTO | (uint32_t)len);
-        while (eth_rd32(eth_base, ETH_REG_DMA_CMD) & ETH_DMA_BUSY) {
+        if (sync_wait) {
+            while (eth_rd32(eth_base, ETH_REG_DMA_CMD) & ETH_DMA_BUSY) {
+            }
+            st->tx_dma_pend = 0u;
+        } else {
+            st->tx_dma_pend = 1u;
         }
         st->tx_ok++;
         return;
@@ -374,41 +378,44 @@ static void eth_write_frame(enet_state_t *st, const uint8_t *frame, uint16_t len
         st->tx_pkt[i] = 0u;
 
     uint32_t words = (uint32_t)padded >> 2;
-    const u32_unaligned *src32 = (const u32_unaligned *)frame;
+    const u32_unaligned *src32 = (const u32_unaligned *)st->tx_pkt;
     volatile uint32_t *dst32 = (volatile uint32_t *)(uintptr_t)(eth_base + ETH_REG_BUF);
     for (uint32_t i = 0u; i < words; i++)
         dst32[i] = src32[i];
     eth_wr32(eth_base, ETH_REG_TX_PUSH, (uint32_t)len);
+    st->tx_dma_pend = 0u;
     st->tx_ok++;
 }
 
 static int eth_send_wds(enet_state_t *st, const uint8_t *wds)
 {
-    uint32_t eth_base = enet_slot_base(st->slot);
-    uint32_t t0 = sys_time_us();
-    while (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY)) {
-        if ((sys_time_us() - t0) > 20000u)
-            return ERR_CONTROL;
-    }
+    uint32_t eth_base = enet_eth_base(st);
 
     uint16_t sr = enet_irq_lock();
-    t0 = sys_time_us();
-    while (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY)) {
-        if ((sys_time_us() - t0) > 20000u) {
-            enet_irq_unlock(sr);
-            return ERR_CONTROL;
+    eth_wait_dma_idle(st, eth_base);
+
+    if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY)) {
+        uint32_t t0 = sys_time_us();
+        while (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY)) {
+            if ((sys_time_us() - t0) > 20000u) {
+                enet_irq_unlock(sr);
+                return ERR_CONTROL;
+            }
         }
     }
 
     uint16_t total = 0u;
     const uint8_t *p = wds;
+    uint8_t is32 = enet_mmu32();
 
     for (uint32_t seg = 0u; seg < 64u; seg++) {
         uint16_t slen = *(const uint16_t *)p;
         if (slen == 0u)
             break;
-        const uint8_t *sptr = (const uint8_t *)enet_clean_ptr(*(const uint8_t * const *)(p + 2u));
-        if (!sptr) {
+        uintptr_t sp = (uintptr_t)(*(const uint8_t * const *)(p + 2u));
+        if (!is32)
+            sp &= 0x00FFFFFFu;
+        if (!sp) {
             enet_irq_unlock(sr);
             return ERR_CONTROL;
         }
@@ -416,7 +423,7 @@ static int eth_send_wds(enet_state_t *st, const uint8_t *wds)
             enet_irq_unlock(sr);
             return ERR_EBUF_OVERFLOW;
         }
-        enet_copy_fast(st->tx_pkt + total, sptr, slen);
+        enet_memcpy_fast(st->tx_pkt + total, (const uint8_t *)sp, slen);
         total = (uint16_t)(total + slen);
         p += 6u;
     }
@@ -426,21 +433,19 @@ static int eth_send_wds(enet_state_t *st, const uint8_t *wds)
         return ERR_EBUF_SIZE;
     }
 
-    for (uint32_t i = 0u; i < 6u; i++)
-        st->tx_pkt[6u + i] = st->mac[i];
+    *(u32_unaligned *)(st->tx_pkt + 6u)  = *(const u32_unaligned *)(st->mac + 0u);
+    *(u16_unaligned *)(st->tx_pkt + 10u) = *(const u16_unaligned *)(st->mac + 4u);
 
-    eth_write_frame(st, st->tx_pkt, total);
+    eth_write_frame(st, eth_base, total, 0u);
     enet_irq_unlock(sr);
     return ERR_NO_ERR;
 }
 
-static uint16_t eth_pop_rx_into(enet_state_t *st, uint8_t *dst)
+static uint16_t eth_pop_rx_into(enet_state_t *st, uint32_t eth_base, uint8_t slot_idx)
 {
-    uint32_t eth_base = enet_slot_base(st->slot);
-    if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_RX_AVAIL))
-        return 0u;
-
     uint32_t info = eth_rd32(eth_base, ETH_REG_RX_INFO);
+    if ((int32_t)info >= 0) /* bit 31 = rx_avail_sys */
+        return 0u;
     uint16_t flen = (uint16_t)(info & 0x7FFu);
     if (flen < 14u || flen > ENET_MAX_FRAME) {
         eth_wr32(eth_base, ETH_REG_RX_POP, 1u);
@@ -448,12 +453,16 @@ static uint16_t eth_pop_rx_into(enet_state_t *st, uint8_t *dst)
         return 0u;
     }
 
+    eth_wait_dma_idle(st, eth_base);
+
+    uint8_t *dst      = st->rx_ring[slot_idx];
     uint32_t dma_stat = eth_rd32(eth_base, ETH_REG_DMA_CMD);
-    uint32_t dma_span = ((uint32_t)flen + 15u) & ~15u;
-    uint32_t phys = 0u;
-    if (!(dma_stat & ETH_DMA_BUSY) &&
-        enet_translate_span((uint32_t)(uintptr_t)dst, dma_span, dma_stat, &phys) &&
-        ((phys & 15u) == 0u)) {
+    uint32_t mmu_key  = (dma_stat & ETH_DMA_MMU_MASK) | 1u;
+    if (st->dma_mmu_key != mmu_key)
+        enet_refresh_dma_phys(st, dma_stat);
+
+    uint32_t phys = st->rx_phys[slot_idx];
+    if (!(dma_stat & ETH_DMA_BUSY) && phys != 0xFFFFFFFFu) {
         eth_wr32(eth_base, ETH_REG_DMA_ADDR, phys);
         eth_wr32(eth_base, ETH_REG_DMA_CMD, ETH_DMA_AUTO | (uint32_t)flen);
         while (eth_rd32(eth_base, ETH_REG_DMA_CMD) & ETH_DMA_BUSY) {
@@ -468,27 +477,24 @@ static uint16_t eth_pop_rx_into(enet_state_t *st, uint8_t *dst)
     }
 
     if ((info & ETH_RX_INFO_DDP_OK) != 0u && flen >= 26u) {
-        dst[24] = 0u;
-        dst[25] = 0u;
+        *(u16_unaligned *)(dst + 24u) = 0u;
     }
     st->rx_ok++;
     return flen;
 }
 
-static int mac_match(const uint8_t *a, const uint8_t *b)
+static inline int mac_match(const uint8_t *a, const uint8_t *b)
 {
-    for (uint32_t i = 0u; i < 6u; i++) {
-        if (a[i] != b[i])
-            return 0;
-    }
-    return 1;
+    return (*(const u32_unaligned *)a == *(const u32_unaligned *)b) &&
+           (*(const u16_unaligned *)(a + 4u) == *(const u16_unaligned *)(b + 4u));
 }
 
-static int rx_filter_accept(const enet_state_t *st, const uint8_t *dst)
+static inline int rx_filter_accept(const enet_state_t *st, const uint8_t *dst)
 {
     if (mac_match(dst, st->mac))
         return 1;
-    if ((dst[0] & dst[1] & dst[2] & dst[3] & dst[4] & dst[5]) == 0xFFu)
+    if ((*(const u32_unaligned *)dst == 0xFFFFFFFFu) &&
+        (*(const u16_unaligned *)(dst + 4u) == 0xFFFFu))
         return 1;
     if (dst[0] & 0x01u) {
         for (uint32_t i = 0u; i < ENET_MAX_MCAST; i++) {
@@ -504,17 +510,16 @@ static void enet_update_rx_irq(enet_state_t *st)
     if (!st)
         return;
 
-    uint8_t has_ph = 0u;
+    uint8_t cnt = 0u;
     for (uint32_t i = 0u; i < ENET_MAX_PHS; i++) {
-        if (st->phs[i].active) {
-            has_ph = 1u;
-            break;
-        }
+        if (st->phs[i].active)
+            cnt++;
     }
+    st->active_ph_cnt = cnt;
 
-    uint32_t eth_base = enet_slot_base(st->slot);
+    uint32_t eth_base = enet_eth_base(st);
     uint32_t ctrl = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN | ETH_CTRL_BE_BUF;
-    if (st->isr_installed && has_ph) {
+    if (st->isr_installed && cnt != 0u) {
         *(volatile uint8_t *)(uintptr_t)(enet_rbv_base() + 0x12u) =
             (uint8_t)(0x80u | (1u << (st->slot - 9u)));
         eth_wr32(eth_base, ETH_REG_CTRL, ctrl | ETH_CTRL_RX_IRQ);
@@ -523,11 +528,11 @@ static void enet_update_rx_irq(enet_state_t *st)
     }
 }
 
-static void enet_hw_drain_to_sw(enet_state_t *st)
+static inline void enet_hw_drain_to_sw(enet_state_t *st, uint32_t eth_base)
 {
     while (st->rx_q_cnt < ENET_SW_RX_SLOTS) {
         uint8_t tail = st->rx_q_tail;
-        uint16_t flen = eth_pop_rx_into(st, st->rx_ring[tail]);
+        uint16_t flen = eth_pop_rx_into(st, eth_base, tail);
         if (flen == 0u)
             break;
         st->rx_ring_len[tail] = flen;
@@ -542,20 +547,14 @@ static void enet_drain_rx(enet_state_t *st)
         return;
     st->in_rx_poll = 1u;
 
-    uint8_t has_ph = 0u;
-    for (uint32_t i = 0u; i < ENET_MAX_PHS; i++) {
-        if (st->phs[i].active) {
-            has_ph = 1u;
-            break;
-        }
-    }
-    if (!has_ph) {
+    if (st->active_ph_cnt == 0u) {
         enet_update_rx_irq(st);
         st->in_rx_poll = 0u;
         return;
     }
 
-    enet_hw_drain_to_sw(st);
+    uint32_t eth_base = enet_eth_base(st);
+    enet_hw_drain_to_sw(st, eth_base);
 
     for (uint32_t burst = 0u; burst < 16u && st->rx_q_cnt > 0u; burst++) {
         uint8_t cur = st->rx_q_head;
@@ -566,7 +565,7 @@ static void enet_drain_rx(enet_state_t *st)
         const uint8_t *pkt = st->rx_ring[cur];
         if (rx_filter_accept(st, pkt)) {
             /* eth_mac already strips the 4-byte Ethernet FCS; trim 802.3 padding */
-            uint16_t etype = ((uint16_t)pkt[12] << 8) | pkt[13];
+            uint16_t etype = *(const u16_unaligned *)(pkt + 12u);
             uint16_t payload_end = (etype <= 1500u && (uint16_t)(14u + etype) <= flen)
                                    ? (uint16_t)(14u + etype)
                                    : flen;
@@ -574,11 +573,16 @@ static void enet_drain_rx(enet_state_t *st)
 
             for (uint32_t i = 0u; i < ENET_MAX_PHS; i++) {
                 if (st->phs[i].active && st->phs[i].prot_type == match_type && st->phs[i].handler) {
-                    enet_copy_fast(st->rha, pkt, 14u);
+                    *(u32_unaligned *)(st->rha + 0u)  = *(const u32_unaligned *)(pkt + 0u);
+                    *(u32_unaligned *)(st->rha + 4u)  = *(const u32_unaligned *)(pkt + 4u);
+                    *(u32_unaligned *)(st->rha + 8u)  = *(const u32_unaligned *)(pkt + 8u);
+                    *(u16_unaligned *)(st->rha + 12u) = *(const u16_unaligned *)(pkt + 12u);
+                    uint16_t rem = (payload_end > 14u) ? (uint16_t)(payload_end - 14u) : 0u;
                     st->cur_rx_slot = cur;
                     st->rx_len      = payload_end;
                     st->rx_off      = 14u;
-                    uint16_t rem = (payload_end > 14u) ? (uint16_t)(payload_end - 14u) : 0u;
+                    st->rx_cur_ptr  = pkt + 14u;
+                    st->rx_rem      = rem;
                     enet_call_ph(st->phs[i].handler, etype, rem,
                                  st->rha + 14u, st->rha + 14u, st);
                     break;
@@ -586,7 +590,7 @@ static void enet_drain_rx(enet_state_t *st)
             }
         }
 
-        enet_hw_drain_to_sw(st);
+        enet_hw_drain_to_sw(st, eth_base);
     }
 
     st->in_rx_poll = 0u;
@@ -604,7 +608,7 @@ void enet_vbl_poll(enet_state_t *st)
 
 static int run_loopback_selftest(enet_state_t *st)
 {
-    uint32_t eth_base = enet_slot_base(st->slot);
+    uint32_t eth_base = enet_eth_base(st);
     if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_PHY_LINK))
         return 0;
     if (!(eth_rd32(eth_base, ETH_REG_STATUS) & ETH_STAT_TX_READY))
@@ -623,11 +627,11 @@ static int run_loopback_selftest(enet_state_t *st)
     for (uint32_t i = 18u; i < 60u; i++)
         st->tx_pkt[i] = (uint8_t)i;
 
-    eth_write_frame(st, st->tx_pkt, 60u);
+    eth_write_frame(st, eth_base, 60u, 1u);
 
     uint32_t t0 = sys_time_us();
     while ((sys_time_us() - t0) < 500u) {
-        uint16_t flen = eth_pop_rx_into(st, st->rx_ring[0]);
+        uint16_t flen = eth_pop_rx_into(st, eth_base, 0u);
         if (flen >= 60u &&
             st->rx_ring[0][12] == 0x90u && st->rx_ring[0][13] == 0x00u &&
             st->rx_ring[0][14] == 'P'   && st->rx_ring[0][15] == 'M' &&
@@ -641,6 +645,10 @@ static int run_loopback_selftest(enet_state_t *st)
 int16_t enet_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn, void *vbl_fn,
                          void *read_pkt_fn, void *read_rest_fn)
 {
+    _Static_assert(__builtin_offsetof(enet_state_t, rx_cur_ptr) == 16u,
+                   "rx_cur_ptr offset mismatch with slotA_drvr.S");
+    _Static_assert(__builtin_offsetof(enet_state_t, rx_rem) == 20u,
+                   "rx_rem offset mismatch with slotA_drvr.S");
     _Static_assert(__builtin_offsetof(enet_state_t, st_ptr) ==
                    __builtin_offsetof(enet_state_t, vbl_task) + 14u,
                    "vbl_trampoline st_ptr offset mismatch");
@@ -664,8 +672,10 @@ int16_t enet_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn, void *vbl_fn,
             return ERR_OPEN;
         st = (enet_state_t *)(((uintptr_t)raw + 15u) & ~(uintptr_t)15u);
 
-        st->magic = ENET_STATE_MAGIC;
-        st->slot  = slot;
+        st->magic       = ENET_STATE_MAGIC;
+        st->slot        = slot;
+        st->eth_base_32 = 0xF0000000u | ((uint32_t)slot << 24);
+        st->eth_base_24 = (uint32_t)slot << 20;
 
         /* Populate A4+0 (bra.s +4 -> JMP read_pkt_fn) and A4+2 (bra.s +8 -> JMP read_rest_fn) */
         *(uint16_t *)(st->ph_tramp + 0u)  = 0x6002u;
@@ -772,11 +782,12 @@ static int16_t enet_ctl_inner(uint8_t *pb, enet_state_t *st, uint16_t cs)
         uint16_t bsz = *(uint16_t *)(pb + 34u);
         if (!buf || bsz < 14u)
             return ERR_EBUF_SIZE;
-        uint16_t flen = eth_pop_rx_into(st, st->rx_ring[0]);
+        uint32_t eth_base = enet_eth_base(st);
+        uint16_t flen = eth_pop_rx_into(st, eth_base, 0u);
         if (flen == 0u)
             return ERR_NO_ERR;
         uint16_t copy_n = (flen > bsz) ? bsz : flen;
-        enet_copy_fast(buf, st->rx_ring[0], copy_n);
+        enet_memcpy_fast(buf, st->rx_ring[0], copy_n);
         *(uint16_t *)(pb + 36u) = copy_n;
         return (flen > bsz) ? ERR_EBUF_SIZE : ERR_NO_ERR;
     }
@@ -893,7 +904,7 @@ int16_t enet_driver_close(uint8_t *pb, uint8_t *dce)
     (void)pb;
     enet_state_t *st = g_active_from_pb(dce);
     if (st) {
-        eth_wr32(enet_slot_base(st->slot), ETH_REG_CTRL, 0u);
+        eth_wr32(enet_eth_base(st), ETH_REG_CTRL, 0u);
         if (st->isr_installed) {
             *(volatile uint8_t *)(uintptr_t)(enet_rbv_base() + 0x12u) =
                 (uint8_t)(1u << (st->slot - 9u));

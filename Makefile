@@ -459,7 +459,7 @@ SLOTA_DRVR_SRCS := \
 	fw/slotA_enet/enet_mac.c
 
 $(BUILD_DIR)/slotA_drvr.elf: $(BUILD_DIR) $(SLOTA_DRVR_SRCS) fw/common/panomac_dbg.h fw/slotA_enet/enet_state.h fw/slotA_enet/slotA_drvr.ld
-	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+	$(M68K_CC) -m68020 -O2 -mpcrel -ffreestanding -nostdlib -fno-builtin \
 		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
 		-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -Wall -Wextra -Werror \
 		-Wl,-T,fw/slotA_enet/slotA_drvr.ld $(SLOTA_DRVR_SRCS) -lgcc -o $@
