@@ -5,6 +5,7 @@
 #include "panomath_state.h"
 #include "../common/fp_math.h"
 #include "../common/mac_rd_client.h"
+#include "../common/mac_showinit.h"
 
 #define FPU_CS_INFO 100u
 
@@ -160,97 +161,6 @@ static uint16_t read_rom_sane_env(void)
     return env;
 }
 
-typedef struct __attribute__((packed)) {
-    uint32_t baseAddr;
-    int16_t  rowBytes;
-    int16_t  top, left, bottom, right;
-} qd_bitmap_t;
-
-typedef struct __attribute__((packed)) {
-    int16_t top, left, bottom, right;
-} qd_rect_t;
-
-static void show_init_icon(void)
-{
-    void **icn_h = mac_get_1resource(0x49434E23u /* 'ICN#' */, -4064);
-    if (!icn_h)
-        return;
-    if (mac_get_handle_size(icn_h) < 256) {
-        mac_release_resource(icn_h);
-        return;
-    }
-
-    void *old_port = 0;
-    void *wmgr_port = 0;
-    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA874\n\t" /* _GetPort */
-                      : : "r"(&old_port) : "d0", "d1", "d2", "a0", "a1", "memory");
-    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA910\n\t" /* _GetWMgrPort */
-                      : : "r"(&wmgr_port) : "d0", "d1", "d2", "a0", "a1", "memory");
-    if (!wmgr_port) {
-        mac_release_resource(icn_h);
-        return;
-    }
-
-    int16_t scr_b = *(const int16_t *)((const uint8_t *)wmgr_port + 20u); /* portRect.bottom */
-    int16_t scr_r = *(const int16_t *)((const uint8_t *)wmgr_port + 22u); /* portRect.right */
-    if (scr_r < 64 || scr_b < 64) {
-        mac_release_resource(icn_h);
-        return;
-    }
-
-    mac_hlock(icn_h);
-    const qd_bitmap_t *port_bits = (const qd_bitmap_t *)((const uint8_t *)wmgr_port + 2u);
-
-    volatile int16_t  *cur_x_p = (volatile int16_t *)0x092Cu;
-    volatile uint16_t *chk_p   = (volatile uint16_t *)0x092Eu;
-    int16_t  x = *cur_x_p;
-    uint16_t expected_chk = (uint16_t)((((uint16_t)x << 1) | ((uint16_t)x >> 15)) ^ 0x1021u);
-    if (*chk_p != expected_chk || x < 8 || x > (scr_r - 40))
-        x = 8;
-
-    qd_rect_t src_r = { 0, 0, 32, 32 };
-    qd_rect_t dst_r = { (int16_t)(scr_b - 40), x, (int16_t)(scr_b - 8), (int16_t)(x + 32) };
-
-    uintptr_t raw_addr = (uintptr_t)(*icn_h);
-    if ((*(volatile uint8_t *)0x0CB2u) == 0u)
-        raw_addr &= 0x00FFFFFFu;
-    qd_bitmap_t src_bm  = { (uint32_t)raw_addr, 4, 0, 0, 32, 32 };
-    qd_bitmap_t mask_bm = { (uint32_t)(raw_addr + 128u), 4, 0, 0, 32, 32 };
-
-    __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA873\n\t" /* _SetPort */
-                      : : "r"(wmgr_port) : "d0", "d1", "d2", "a0", "a1", "memory");
-    __asm__ volatile ("move.l #33, -(%%sp)\n\t.short 0xA862\n\t" /* _ForeColor(blackColor) */
-                      : : : "d0", "d1", "d2", "a0", "a1", "memory");
-    __asm__ volatile ("move.l #30, -(%%sp)\n\t.short 0xA863\n\t" /* _BackColor(whiteColor) */
-                      : : : "d0", "d1", "d2", "a0", "a1", "memory");
-    __asm__ volatile (
-        "move.l %0, -(%%sp)\n\t"
-        "move.l %1, -(%%sp)\n\t"
-        "move.l %2, -(%%sp)\n\t"
-        "move.l %3, -(%%sp)\n\t"
-        "move.l %4, -(%%sp)\n\t"
-        "move.l %5, -(%%sp)\n\t"
-        ".short 0xA817\n\t" /* _CopyMask */
-        :
-        : "r"(&src_bm), "r"(&mask_bm), "r"(port_bits), "r"(&src_r), "r"(&src_r), "r"(&dst_r)
-        : "d0", "d1", "d2", "a0", "a1", "memory"
-    );
-
-    if (old_port) {
-        __asm__ volatile ("move.l %0, -(%%sp)\n\t.short 0xA873\n\t"
-                          : : "r"(old_port) : "d0", "d1", "d2", "a0", "a1", "memory");
-    }
-
-    int16_t next_x = (int16_t)(x + 40);
-    if (next_x > (scr_r - 40))
-        next_x = 8;
-    *cur_x_p = next_x;
-    *chk_p   = (uint16_t)((((uint16_t)next_x << 1) | ((uint16_t)next_x >> 15)) ^ 0x1021u);
-
-    mac_hunlock(icn_h);
-    mac_release_resource(icn_h);
-}
-
 void panomath_init_main(void)
 {
     uint8_t keys[16];
@@ -344,5 +254,5 @@ void panomath_init_main(void)
     mac_set_tool_trap(0xA9EBu, st->fp68k_entry);
     mac_set_tool_trap(0xA9ECu, st->elems_entry);
 
-    show_init_icon();
+    mac_show_init_icon(-4064);
 }

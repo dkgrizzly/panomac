@@ -16,6 +16,8 @@ DEFAULT_CDEV_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomac_cdev")
 DEFAULT_APP_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomac_app")
 DEFAULT_INIT_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panoram_init")
 DEFAULT_MATH_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panomath_cdev")
+DEFAULT_FAST_CDEV_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panofast_cdev")
+DEFAULT_FAST_INIT_ICON_BASE = os.path.join(ROOT, "fw", "icons", "panofast_init")
 
 CDEV_CREATOR = b"PnMc"
 CDEV_TYPE = b"cdev"
@@ -32,6 +34,10 @@ INIT_NAME = b"PanoRAM"
 MATH_CREATOR = b"PMTH"
 MATH_TYPE = b"cdev"
 MATH_NAME = b"PanoMath"
+
+FAST_CREATOR = b"PNFS"
+FAST_TYPE = b"cdev"
+FAST_NAME = b"PanoFast"
 
 VOL_NAME = b"PanoMac Tools"
 MAC_EPOCH_STAMP = 0xA8000000
@@ -303,6 +309,70 @@ def build_panomath_rsrc_fork(
         (b"FREF", -4064, 0x00, fref),
         (b"BNDL", -4064, 0x00, bndl),
         (MATH_CREATOR, 0, 0x00, owner),
+        (b"vers", 1, 0x00, vers),
+    ])
+
+
+def build_panofast_ditl() -> bytes:
+    """Build Classic Mac DITL (-4064) for PanoFast I/O Accelerator Control Panel items 1..10."""
+    items = [
+        ((4, 98, 19, 312), 0x88, b"PanoFast I/O Accelerator"),
+        ((24, 98, 40, 290), 0x05, b"Fast 68020 _BlockMove"),
+        ((42, 98, 58, 320), 0x05, b"Coalesce Copy WaitNextEvent"),
+        ((64, 98, 79, 312), 0x88, b"Status: Checking..."),
+        ((82, 98, 97, 312), 0x88, b"BlockMove: 0"),
+        ((98, 98, 113, 312), 0x88, b"WNE Saved: 0"),
+        ((120, 98, 140, 200), 0x04, b"Reset Stats"),
+        ((120, 208, 140, 312), 0x04, b"Self-Test"),
+        ((148, 98, 164, 312), 0x88, b"Ready."),
+        ((174, 98, 190, 312), 0x88, b""),
+    ]
+    out = bytearray(struct.pack(">H", len(items) - 1))
+    for rect, kind, text in items:
+        out.extend(struct.pack(">IhhhhBB", 0, *rect, kind, len(text)))
+        out.extend(text)
+        if len(text) & 1:
+            out.append(0)
+    return bytes(out)
+
+
+def build_panofast_rsrc_fork(
+    cdev_code: bytes,
+    init_code: bytes,
+    engine_code: bytes,
+    cdev_icon_base: str = DEFAULT_FAST_CDEV_ICON_BASE,
+    init_icon_base: str = DEFAULT_FAST_INIT_ICON_BASE,
+    git_rev: str = "",
+) -> bytes:
+    """Assemble Classic Mac Resource Fork for PanoFast ('cdev' slider icon -4064, 'INIT' puzzle icon 128)."""
+    nrct = struct.pack(">Hhhhh", 1, -1, 87, 199, 322)
+    mach = struct.pack(">HH", 0x0000, 0xFFFF)
+    fref = struct.pack(">4sH", FAST_TYPE, 0) + b"\x00"
+    bndl = struct.pack(">4sHH4sHHh4sHHh", FAST_CREATOR, 0, 1, b"ICN#", 0, 0, -4064, b"FREF", 0, 0, -4064)
+    ver_b = _format_version(git_rev).encode("ascii")
+    owner = pstr(b"PanoFast " + ver_b)
+    vers = struct.pack(">BBBBH", 0x01, 0x00, 0x80, 0x00, 0x0000) + pstr(ver_b) + pstr(b"PanoFast " + ver_b + b" I/O Accelerator")
+    pref = struct.pack(">BB", 1, 1)
+    sysz = struct.pack(">I", 32768)
+
+    return assemble_rsrc_fork([
+        (b"cdev", -4064, 0x00, cdev_code),
+        (b"DITL", -4064, 0x00, build_panofast_ditl()),
+        (b"nrct", -4064, 0x00, nrct),
+        (b"mach", -4064, 0x00, mach),
+        (b"INIT", 128, 0x20, init_code),
+        (FAST_CREATOR, 128, 0x00, pref),
+        (FAST_CREATOR, 129, 0x20, engine_code),
+        (b"sysz", 0, 0x00, sysz),
+        (b"ICN#", -4064, 0x20, pnm_to_icn(cdev_icon_base + "_icn1.pnm")),
+        (b"icl4", -4064, 0x20, pnm_to_icl4(cdev_icon_base + "_icn4.pnm")),
+        (b"icl8", -4064, 0x20, pnm_to_icl8(cdev_icon_base + "_icn8.pnm")),
+        (b"ICN#", 128, 0x20, pnm_to_icn(init_icon_base + "_icn1.pnm")),
+        (b"icl4", 128, 0x20, pnm_to_icl4(init_icon_base + "_icn4.pnm")),
+        (b"icl8", 128, 0x20, pnm_to_icl8(init_icon_base + "_icn8.pnm")),
+        (b"FREF", -4064, 0x00, fref),
+        (b"BNDL", -4064, 0x00, bndl),
+        (FAST_CREATOR, 0, 0x00, owner),
         (b"vers", 1, 0x00, vers),
     ])
 
@@ -744,11 +814,34 @@ def self_test() -> None:
     if b"1.0 (abc1234)" not in m_parsed[b"vers"][0][1]:
         raise AssertionError("PanoMath vers git_rev missing")
 
+    dummy_pnfs = b"\x50\x4e\x46\x53\x00\x00\x00\x20\x00\x00\x00\x00" + dummy_init
+    fast_rsrc = build_panofast_rsrc_fork(dummy_cdev, dummy_init, dummy_pnfs, git_rev=test_rev)
+    f_parsed = parse_rsrc_fork(fast_rsrc)
+    for req_t in (b"cdev", b"DITL", b"nrct", b"mach", b"INIT", b"sysz", b"ICN#", b"icl4", b"icl8", b"FREF", b"BNDL", FAST_CREATOR, b"vers"):
+        if req_t not in f_parsed:
+            raise AssertionError(f"Missing PanoFast resource {req_t!r}")
+    pnfs_ids = {rid: pl for rid, pl in f_parsed[FAST_CREATOR]}
+    if pnfs_ids[128] != b"\x01\x01" or pnfs_ids[129] != dummy_pnfs or b"1.0 (abc1234)" not in pnfs_ids[0]:
+        raise AssertionError("PanoFast PNFS resource mismatch")
+    for icon_t, exp_sz in ((b"ICN#", 256), (b"icl4", 512), (b"icl8", 1024)):
+        icon_map = {rid: pl for rid, pl in f_parsed[icon_t]}
+        if -4064 not in icon_map or 128 not in icon_map:
+            raise AssertionError(f"PanoFast missing {icon_t!r} ID -4064 or 128")
+        if len(icon_map[-4064]) != exp_sz or len(icon_map[128]) != exp_sz:
+            raise AssertionError(f"PanoFast {icon_t!r} size mismatch")
+        if icon_map[-4064] == icon_map[128]:
+            raise AssertionError(f"PanoFast {icon_t!r} cdev slider and INIT puzzle icons must differ")
+    if struct.unpack_from(">I", f_parsed[b"sysz"][0][1], 0)[0] != 32768:
+        raise AssertionError("PanoFast sysz mismatch")
+    if b"1.0 (abc1234)" not in f_parsed[b"vers"][0][1]:
+        raise AssertionError("PanoFast vers git_rev missing")
+
     for name, ftype, creator, rsrc in (
         (CDEV_NAME, CDEV_TYPE, CDEV_CREATOR, cdev_rsrc),
         (APP_NAME, APP_TYPE, APP_CREATOR, app_rsrc),
         (INIT_NAME, INIT_TYPE, INIT_CREATOR, init_rsrc),
         (MATH_NAME, MATH_TYPE, MATH_CREATOR, math_rsrc),
+        (FAST_NAME, FAST_TYPE, FAST_CREATOR, fast_rsrc),
     ):
         mb = build_macbinary2(name, ftype, creator, rsrc)
         if len(mb) % 128 != 0 or mb[65:73] != ftype + creator:
@@ -846,6 +939,13 @@ def main() -> int:
     ap.add_argument("--math-icon-base", default=DEFAULT_MATH_ICON_BASE, help="Base path for PanoMath _icn{1,4,8}.pnm")
     ap.add_argument("--math-macbin-out", default=None, help="Output MacBinary II .bin path for PanoMath")
     ap.add_argument("--math-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for PanoMath")
+    ap.add_argument("--fast-cdev-bin", default=None, help="Flat compiled 68k PanoFast cdev code resource")
+    ap.add_argument("--fast-init-bin", default=None, help="Flat compiled 68k PanoFast INIT code resource")
+    ap.add_argument("--fast-engine-bin", default=None, help="Flat compiled 68k PanoFast engine resource")
+    ap.add_argument("--fast-cdev-icon-base", default=DEFAULT_FAST_CDEV_ICON_BASE, help="Base path for PanoFast cdev _icn{1,4,8}.pnm")
+    ap.add_argument("--fast-init-icon-base", default=DEFAULT_FAST_INIT_ICON_BASE, help="Base path for PanoFast INIT _icn{1,4,8}.pnm")
+    ap.add_argument("--fast-macbin-out", default=None, help="Output MacBinary II .bin path for PanoFast")
+    ap.add_argument("--fast-hqx-out", default=None, help="Output BinHex 4.0 .hqx path for PanoFast")
     ap.add_argument("--cdev-icon-base", default=DEFAULT_CDEV_ICON_BASE, help="Base path for cdev _icn{1,4,8}.pnm")
     ap.add_argument("--app-icon-base", default=DEFAULT_APP_ICON_BASE, help="Base path for app _icn{1,4,8}.pnm")
     ap.add_argument("--init-icon-base", default=DEFAULT_INIT_ICON_BASE, help="Base path for INIT _icn{1,4,8}.pnm")
@@ -890,6 +990,17 @@ def main() -> int:
         _write_output(args.math_macbin_out, build_macbinary2(MATH_NAME, MATH_TYPE, MATH_CREATOR, math_rsrc) if args.math_macbin_out else b"")
         _write_output(args.math_hqx_out, build_binhex4(MATH_NAME, MATH_TYPE, MATH_CREATOR, math_rsrc) if args.math_hqx_out else b"")
 
+    fast_rsrc = None
+    if args.fast_cdev_bin and args.fast_init_bin and args.fast_engine_bin:
+        fc = open(args.fast_cdev_bin, "rb").read()
+        fi = open(args.fast_init_bin, "rb").read()
+        fe = open(args.fast_engine_bin, "rb").read()
+        fast_rsrc = build_panofast_rsrc_fork(
+            fc, fi, fe, args.fast_cdev_icon_base, args.fast_init_icon_base, git_rev=git_rev
+        )
+        _write_output(args.fast_macbin_out, build_macbinary2(FAST_NAME, FAST_TYPE, FAST_CREATOR, fast_rsrc) if args.fast_macbin_out else b"")
+        _write_output(args.fast_hqx_out, build_binhex4(FAST_NAME, FAST_TYPE, FAST_CREATOR, fast_rsrc) if args.fast_hqx_out else b"")
+
     dsk = build_hfs_floppy(cdev_rsrc, app_rsrc, init_rsrc)
 
     _write_output(args.macbin_out, cdev_mb)
@@ -897,6 +1008,7 @@ def main() -> int:
     extra = f", app_rsrc={len(app_rsrc)} B" if app_rsrc is not None else ""
     extra += f", init_rsrc={len(init_rsrc)} B" if init_rsrc is not None else ""
     extra += f", math_rsrc={len(math_rsrc)} B" if math_rsrc is not None else ""
+    extra += f", fast_rsrc={len(fast_rsrc)} B" if fast_rsrc is not None else ""
     print(f"Generated {args.macbin_out} ({len(cdev_mb)} B) and {args.dsk_out} ({len(dsk)} B, cdev_rsrc={len(cdev_rsrc)} B{extra})")
     return 0
 

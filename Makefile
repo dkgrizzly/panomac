@@ -58,7 +58,7 @@ PANOMAC_M1_VERILOG := \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
         panomac-m4-xst-check panomac-m5-xst-check panomac-m6-xst-check panomac-m7-xst-check panomac-m8-xst-check \
         panomac-g1-bit spi-over-jtag-g1-bit panomac-g1-images test-romdisk-verilator \
-        panomac-cdev panomath-cdev test-cdev-unit test-panomath-unit test-panomath-m68k clean
+        panomac-cdev panomath-cdev panofast-cdev test-cdev-unit test-panomath-unit test-panomath-m68k test-panofast-m68k clean
 
 help:
 	@echo "PanoMac Targets:"
@@ -777,7 +777,9 @@ CDEV_ICONS := \
 	fw/icons/panomac_cdev_icn1.pnm fw/icons/panomac_cdev_icn4.pnm fw/icons/panomac_cdev_icn8.pnm \
 	fw/icons/panomac_app_icn1.pnm fw/icons/panomac_app_icn4.pnm fw/icons/panomac_app_icn8.pnm \
 	fw/icons/panoram_init_icn1.pnm fw/icons/panoram_init_icn4.pnm fw/icons/panoram_init_icn8.pnm \
-	fw/icons/panomath_cdev_icn1.pnm fw/icons/panomath_cdev_icn4.pnm fw/icons/panomath_cdev_icn8.pnm
+	fw/icons/panomath_cdev_icn1.pnm fw/icons/panomath_cdev_icn4.pnm fw/icons/panomath_cdev_icn8.pnm \
+	fw/icons/panofast_cdev_icn1.pnm fw/icons/panofast_cdev_icn4.pnm fw/icons/panofast_cdev_icn8.pnm \
+	fw/icons/panofast_init_icn1.pnm fw/icons/panofast_init_icn4.pnm fw/icons/panofast_init_icn8.pnm
 
 PMTH_ENGINE_CFLAGS := -m68020 -O2 -mpcrel -ffreestanding -nostdlib -fno-builtin \
 	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer \
@@ -828,7 +830,60 @@ $(BUILD_DIR)/panomath_cdev.bin: $(BUILD_DIR)/panomath_cdev.elf
 
 panomath-cdev: $(BUILD_DIR)/panomath_cdev.bin $(BUILD_DIR)/panomath_init.bin $(BUILD_DIR)/panomath_engine.bin
 
-panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin $(BUILD_DIR)/panomath_cdev.bin $(BUILD_DIR)/panomath_init.bin $(BUILD_DIR)/panomath_engine.bin $(CDEV_ICONS) tools/pnm2icn.py tools/mk_cdev_pkg.py
+PANOFAST_PROFILE ?= 0
+ifeq ($(PANOFAST_PROFILE),1)
+PNFS_PROF_DEF := -DPANOFAST_PROFILE=1
+else
+PNFS_PROF_DEF :=
+endif
+
+PNFS_ENGINE_CFLAGS := -m68020 -O2 -mpcrel -ffreestanding -nostdlib -fno-builtin \
+	-fno-jump-tables -fno-merge-constants -fomit-frame-pointer \
+	-ffunction-sections -fdata-sections --param=min-pagesize=0 \
+	$(PNFS_PROF_DEF) -Wall -Wextra -Werror
+
+$(BUILD_DIR)/pnfs_traps.o: fw/cdev_panofast/panofast_traps.S | $(BUILD_DIR)
+	$(M68K_CC) $(PNFS_ENGINE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/pnfs_prof.o: fw/cdev_panofast/panofast_prof.c fw/cdev_panofast/panofast_state.h | $(BUILD_DIR)
+	$(M68K_CC) $(PNFS_ENGINE_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/panofast_engine.elf: $(BUILD_DIR)/pnfs_traps.o $(BUILD_DIR)/pnfs_prof.o fw/cdev_panofast/pnfs.ld
+	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/cdev_panofast/pnfs.ld -Wl,--gc-sections \
+		$(BUILD_DIR)/pnfs_traps.o $(BUILD_DIR)/pnfs_prof.o -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panofast_engine.bin: $(BUILD_DIR)/panofast_engine.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/panofast_init.elf: $(BUILD_DIR) fw/cdev_panofast/init.ld fw/cdev_panofast/init_entry.S fw/cdev_panofast/panofast_init.c fw/cdev_panofast/panofast_state.h fw/common/mac_rd_client.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		$(PNFS_PROF_DEF) -Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panofast/init.ld fw/cdev_panofast/init_entry.S fw/cdev_panofast/panofast_init.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panofast_init.bin: $(BUILD_DIR)/panofast_init.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/panofast_cdev.elf: $(BUILD_DIR) fw/cdev_panofast/cdev.ld fw/cdev_panofast/cdev_entry.S fw/cdev_panofast/panofast_cdev.c fw/cdev_panofast/panofast_state.h
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-Wall -Wextra -Werror \
+		-Wl,-T,fw/cdev_panofast/cdev.ld fw/cdev_panofast/cdev_entry.S fw/cdev_panofast/panofast_cdev.c -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/panofast_cdev.bin: $(BUILD_DIR)/panofast_cdev.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+panofast-cdev: $(BUILD_DIR)/panofast_cdev.bin $(BUILD_DIR)/panofast_init.bin $(BUILD_DIR)/panofast_engine.bin
+
+test-panofast-m68k: $(BUILD_DIR) sim/host/test_panofast_m68k.c fw/cdev_panofast/panofast_traps.S
+	$(M68K_CC) -m68020 -O2 -static -DM68K_QEMU_TEST -Wall -Wextra -Werror \
+		sim/host/test_panofast_m68k.c fw/cdev_panofast/panofast_traps.S -o $(BUILD_DIR)/test_panofast_m68k
+	qemu-m68k $(BUILD_DIR)/test_panofast_m68k
+
+panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD_DIR)/panoram_init.bin $(BUILD_DIR)/panomath_cdev.bin $(BUILD_DIR)/panomath_init.bin $(BUILD_DIR)/panomath_engine.bin $(BUILD_DIR)/panofast_cdev.bin $(BUILD_DIR)/panofast_init.bin $(BUILD_DIR)/panofast_engine.bin $(CDEV_ICONS) tools/pnm2icn.py tools/mk_cdev_pkg.py
 	$(PYTHON) tools/mk_cdev_pkg.py --cdev-bin $(BUILD_DIR)/panomac_cdev.bin \
 		--macbin-out $(BUILD_DIR)/mactools/PanoMac.cdev.bin \
 		--cdev-hqx-out $(BUILD_DIR)/mactools/PanoMac.cdev.hqx \
@@ -844,6 +899,13 @@ panomac-cdev: $(BUILD_DIR)/panomac_cdev.bin $(BUILD_DIR)/panomac_app.bin $(BUILD
 		--math-icon-base fw/icons/panomath_cdev \
 		--math-macbin-out $(BUILD_DIR)/mactools/PanoMath.bin \
 		--math-hqx-out $(BUILD_DIR)/mactools/PanoMath.hqx \
+		--fast-cdev-bin $(BUILD_DIR)/panofast_cdev.bin \
+		--fast-init-bin $(BUILD_DIR)/panofast_init.bin \
+		--fast-engine-bin $(BUILD_DIR)/panofast_engine.bin \
+		--fast-cdev-icon-base fw/icons/panofast_cdev \
+		--fast-init-icon-base fw/icons/panofast_init \
+		--fast-macbin-out $(BUILD_DIR)/mactools/PanoFast.bin \
+		--fast-hqx-out $(BUILD_DIR)/mactools/PanoFast.hqx \
 		--cdev-icon-base fw/icons/panomac_cdev \
 		--app-icon-base fw/icons/panomac_app \
 		--init-icon-base fw/icons/panoram_init \
